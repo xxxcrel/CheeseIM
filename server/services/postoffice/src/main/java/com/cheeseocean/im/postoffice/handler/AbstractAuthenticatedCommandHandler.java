@@ -3,7 +3,7 @@ package com.cheeseocean.im.postoffice.handler;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.google.protobuf.InvalidProtocolBufferException;
 

@@ -50,6 +50,6 @@ flowchart LR
 
 ## 四、本地发送接入、出站背压与投递去重
 
-- **本地异步发送管线**：`ChatSendMessageHandler` 校验单连接在途并发上限（`max-inflight-sends-per-conn=16`）后，直接调用嵌入进程的 `LocalMessageSendService` → `MessageSendPipeline` → `QueueAdapter.sendAsync(INGRESS)`，零跨进程接入 Dubbo 跳；单聊/群聊发送权限代理提供短 TTL `BoundedLocalCache`（集群默认 15s）与单聊进程内 single-flight，拒绝与异常始终 fail-closed 透传。
+- **异步发送管线**：`ChatSendMessageHandler` 校验单连接在途并发上限（`max-inflight-sends-per-conn=16`）后，直接调用 `GatewayMessageSender` → `MessageSendPipeline` → `QueueAdapter.sendAsync(INGRESS)`；单聊/群聊发送权限代理提供短 TTL `BoundedLocalCache`（集群默认 15s）与单聊进程内 single-flight，拒绝与异常始终 fail-closed 透传。
 - **出站慢连接背压**：`OutboundBackpressureHandler`（`@Sharable`，`modules/postoffice.yml` 水位 `64/256 KiB`）检查 `channel.isActive() && channel.isWritable()`；不可写时立即释放 `ByteBuf`、失败 write promise 并关闭慢连接，阻止单慢连接 OOM 拖垮整节点。
 - **投递幂等去重**：`OnlineDispatcherImpl` 配合 `RedisDeliveryDedupStore`（本地 L1 终态短路 + Redis 单 key Lua `claim/commit/abort`，120s TTL），写结果回调由 `DeliveryWriteFinalizer` 卸载到专用完成池，绝不在 Netty EventLoop 执行 Redis 提交。

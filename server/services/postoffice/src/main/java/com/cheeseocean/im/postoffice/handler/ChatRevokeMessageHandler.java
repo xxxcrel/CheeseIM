@@ -7,7 +7,7 @@ import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.google.protobuf.InvalidProtocolBufferException;
 import org.apache.dubbo.config.annotation.DubboReference;

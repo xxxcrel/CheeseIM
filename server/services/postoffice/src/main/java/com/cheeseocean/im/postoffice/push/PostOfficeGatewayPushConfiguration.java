@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.core.gateway.LocalAwareGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalGatewayDeliveryHandler;
 import com.cheeseocean.im.common.core.gateway.NettyGatewayPushTransport;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
-import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
+import com.cheeseocean.im.postoffice.delivery.AsyncOnlineDispatcher;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;

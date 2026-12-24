@@ -12,10 +12,9 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenProperties;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -40,7 +39,7 @@ class ChatMessageHandlerAttachmentTokenTest {
     @Test
     void validAttachmentTokenShouldBeAcceptedAndStrippedBeforeIngress() {
         AttachmentTokenSigner signer = signer();
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         SendMessageResp resp = new SendMessageResp();
         resp.setAccepted(true);
         resp.setServerMsgId("srv-img-1");
@@ -67,7 +66,7 @@ class ChatMessageHandlerAttachmentTokenTest {
     @Test
     void missingOrMismatchedAttachmentTokenShouldBeRejectedWithZeroRpc() {
         AttachmentTokenSigner signer = signer();
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ChatSendMessageHandler  handler     = handler(sendService, signer);
 
         // 1. 缺失 token
@@ -101,7 +100,7 @@ class ChatMessageHandlerAttachmentTokenTest {
         return new AttachmentTokenSigner(props);
     }
 
-    private static ChatSendMessageHandler handler(LocalMessageSendService sendService, AttachmentTokenSigner signer) {
+    private static ChatSendMessageHandler handler(GatewayMessageSender sendService, AttachmentTokenSigner signer) {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         return new ChatSendMessageHandler(

@@ -14,16 +14,15 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.login.LoginLeaseHeartbeatBuffer;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
+import com.cheeseocean.im.postoffice.connection.LoginLeaseHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.server.BusinessMessageExecutor;
 import com.cheeseocean.im.postoffice.server.TcpServerHandler;
 import com.cheeseocean.im.postoffice.server.WsServerHandler;
-import com.cheeseocean.im.postoffice.service.RouteHeartbeatBuffer;
+import com.cheeseocean.im.postoffice.connection.RouteHeartbeatBuffer;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -87,7 +86,7 @@ class GatewayErrorMapperTest {
 
         ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), null);
         ChatSendMessageHandler sendHandler = new ChatSendMessageHandler(
-                guard, new ServerProperties(), mock(LocalMessageSendService.class), null, null);
+                guard, new ServerProperties(), mock(GatewayMessageSender.class), null, null);
         ChatReadMessageHandler readHandler = new ChatReadMessageHandler(guard);
         ChatDeliveryMessageHandler deliveryHandler = new ChatDeliveryMessageHandler(guard);
         ChatTypingMessageHandler typingHandler = new ChatTypingMessageHandler(guard);
@@ -112,7 +111,7 @@ class GatewayErrorMapperTest {
     void chatSendOversizedFrameAndAsyncExceptionShouldUse1702And1005WithoutClosing() {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ServerProperties props = new ServerProperties();
         props.getMessageLimits().setMaxEnvelopeBodyBytes(4);
         ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, props, sendService, null, null);

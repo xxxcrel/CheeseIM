@@ -1,5 +1,7 @@
-package com.cheeseocean.im.postoffice.connection;
+package com.cheeseocean.im.postoffice.ops;
 
+import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import io.netty.channel.embedded.EmbeddedChannel;

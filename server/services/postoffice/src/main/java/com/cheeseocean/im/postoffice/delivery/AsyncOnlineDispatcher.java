@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.api;
+package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;

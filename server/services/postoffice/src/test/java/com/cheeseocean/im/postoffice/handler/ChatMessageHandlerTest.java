@@ -10,10 +10,9 @@ import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -37,7 +36,7 @@ class ChatMessageHandlerTest {
 
     @Test
     void normalChatSendShouldReturnChatSendEnvelope() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         SendMessageResp response = new SendMessageResp();
@@ -54,7 +53,7 @@ class ChatMessageHandlerTest {
 
     @Test
     void invalidPrivateMessageShouldReturnErrorWithoutSending() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -67,7 +66,7 @@ class ChatMessageHandlerTest {
 
     @Test
     void nonSendableContentTypeShouldBeRejectedWithoutSending() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         Message message = message("user-2");
         message.setContentType(ContentType.SYSTEM_NOTIFY);
@@ -80,7 +79,7 @@ class ChatMessageHandlerTest {
 
     @Test
     void oversizedTextContentShouldBeRejectedWithoutSending() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         ServerProperties properties = properties();
         properties.getMessageLimits().setMaxTextBytes(4);
@@ -94,7 +93,7 @@ class ChatMessageHandlerTest {
 
     @Test
     void oversizedEnvelopeBodyShouldBeRejectedBeforeProtobufParsing() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         ServerProperties properties = properties();
         properties.getMessageLimits().setMaxEnvelopeBodyBytes(1);
@@ -109,7 +108,7 @@ class ChatMessageHandlerTest {
     @Test
     @SuppressWarnings("unchecked")
     void nullOrZeroCodeRejectionFromSendServiceShouldMapToInternalErrorNot1004() {
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -133,12 +132,12 @@ class ChatMessageHandlerTest {
         assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), zeroBody.get("code"));
     }
 
-    private static ChatSendMessageHandler handler(LocalMessageSendService sendService, ConnectionSessionGuard guard) {
+    private static ChatSendMessageHandler handler(GatewayMessageSender sendService, ConnectionSessionGuard guard) {
         return handler(sendService, guard, properties());
     }
 
     private static ChatSendMessageHandler handler(
-            LocalMessageSendService sendService, ConnectionSessionGuard guard,
+            GatewayMessageSender sendService, ConnectionSessionGuard guard,
             ServerProperties properties) {
         return new ChatSendMessageHandler(guard, properties, sendService, null, null);
     }

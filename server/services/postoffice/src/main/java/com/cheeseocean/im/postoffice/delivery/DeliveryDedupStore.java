@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.dedup;
+package com.cheeseocean.im.postoffice.delivery;
 
 import java.util.concurrent.CompletableFuture;
 

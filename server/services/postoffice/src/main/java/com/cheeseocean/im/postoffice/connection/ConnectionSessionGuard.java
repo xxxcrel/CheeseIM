@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.auth;
+package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 

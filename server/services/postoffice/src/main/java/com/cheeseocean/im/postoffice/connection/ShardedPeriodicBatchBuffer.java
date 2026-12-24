@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.concurrent;
+package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.concurrent.HashMix;

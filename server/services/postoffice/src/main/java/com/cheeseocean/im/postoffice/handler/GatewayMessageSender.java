@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.send;
+package com.cheeseocean.im.postoffice.handler;
 
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
@@ -13,7 +13,6 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
-import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
@@ -39,16 +38,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * 网关客户端上行消息唯一本地异步发送接入服务，直接嵌入 {@link MessageSendPipeline} 消除网关到接入层的跨进程 Dubbo 跳数。
+ * 网关上行消息发送器，基于 {@link MessageSendPipeline} 执行异步发送编排。
  *
- * <p>独立部署时 {@code MessageHistoryRepository} 为空，保持 {@code postoffice} 零数据库依赖；
- * all-in-one 模式下自动复用进程内仓储。前置 Redis 抢占/权限校验与后置 broker ACK 落盘均运行在
- * 独立有界线程池，不阻塞网关分片线程与 Kafka producer I/O 线程；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
+ * <p>前置 send-inbox 抢占/权限校验与后置 broker ACK 后的状态确认均运行在独立有界线程池，
+ * 避免阻塞网关命令分片线程与队列 producer 回调线程；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
  *
  * @author xxxcrel
  */
 @Component
-public class LocalMessageSendService {
+public class GatewayMessageSender {
 
     private final MessageSendPipeline pipeline;
     private final ThreadPoolExecutor prepareExecutor;
@@ -60,10 +58,9 @@ public class LocalMessageSendService {
     @DubboReference(check = false, retries = 0)
     private GroupMessageSendPermissionService groupMessageSendPermissionService;
 
-    public LocalMessageSendService(
+    public GatewayMessageSender(
             QueueAdapter queueAdapter,
             MessageSendInboxStore messageSendInboxStore,
-            ObjectProvider<MessageHistoryRepository> messageHistoryRepositoryProvider,
             ServerProperties serverProperties,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
@@ -79,7 +76,7 @@ public class LocalMessageSendService {
         this.pipeline = new MessageSendPipeline(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
-                messageHistoryRepositoryProvider == null ? null : messageHistoryRepositoryProvider.getIfAvailable(),
+                null,
                 () -> cachedPermissionProxy,
                 () -> cachedGroupPermissionProxy,
                 messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
@@ -88,12 +85,8 @@ public class LocalMessageSendService {
         this.completionExecutor = createCompletionPool(serverProperties);
     }
 
-    public SendMessageResp sendMessage(SendMessageReq req) {
-        return pipeline.sendMessage(req);
-    }
-
     /**
-     * 全链路异步发送消息：将前置 Redis 抢占/权限校验与后置 broker ACK 落盘均卸载出分片线程。
+     * 全链路异步发送消息：将前置 send-inbox 抢占/权限校验与后置 broker ACK 状态确认卸载出命令分片线程。
      */
     public CompletableFuture<SendMessageResp> sendMessageAsync(SendMessageReq req) {
         return pipeline.sendMessageAsync(req, prepareExecutor, completionExecutor);

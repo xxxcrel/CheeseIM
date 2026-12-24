@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.api;
+package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
@@ -12,8 +12,6 @@ import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
-import com.cheeseocean.im.postoffice.delivery.DeliveryWriteFinalizer;
 import io.netty.channel.ChannelFuture;
 import org.apache.dubbo.config.annotation.DubboService;
 

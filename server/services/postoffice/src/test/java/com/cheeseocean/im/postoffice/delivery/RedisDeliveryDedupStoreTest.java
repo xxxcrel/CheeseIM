@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.dedup;
+package com.cheeseocean.im.postoffice.delivery;
 
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;

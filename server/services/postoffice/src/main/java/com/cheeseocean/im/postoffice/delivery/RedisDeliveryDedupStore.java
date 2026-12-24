@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.dedup;
+package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.RedisKeys;

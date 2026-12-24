@@ -19,7 +19,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
+import com.cheeseocean.im.postoffice.delivery.DeliveryDedupStore;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
@@ -64,7 +64,7 @@ public class ConnectionManager {
 
     /**
      * 投递去重存储。
-     * 生产环境由 {@link com.cheeseocean.im.postoffice.dedup.RedisDeliveryDedupStore} 提供基于 Redis 的跨节点 claim/commit/abort 与 TTL 清理；
+     * 生产环境由 {@link com.cheeseocean.im.postoffice.delivery.RedisDeliveryDedupStore} 提供基于 Redis 的跨节点 claim/commit/abort 与 TTL 清理；
      * 未注入时退回 NO-OP 直接放行。
      */
     private final DeliveryDedupStore deliveryDedupStore;

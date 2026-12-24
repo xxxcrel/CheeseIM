@@ -1,10 +1,8 @@
-package com.cheeseocean.im.postoffice.service;
+package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
-import com.cheeseocean.im.postoffice.connection.ConnectionManager;
-import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

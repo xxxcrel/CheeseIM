@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.api;
+package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
@@ -13,8 +13,6 @@ import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.dedup.DeliveryDedupStore;
-import com.cheeseocean.im.postoffice.delivery.DeliveryWriteFinalizer;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.ByteBufUtil;

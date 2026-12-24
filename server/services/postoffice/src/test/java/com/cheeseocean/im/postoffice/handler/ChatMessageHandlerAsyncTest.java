@@ -14,10 +14,9 @@ import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import org.mockito.ArgumentCaptor;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -51,7 +50,7 @@ class ChatMessageHandlerAsyncTest {
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(brokerAck);
 
         MessageSendInboxStore inboxStore = mockInboxStore();
-        LocalMessageSendService localSend = createLocalSendService(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -92,7 +91,7 @@ class ChatMessageHandlerAsyncTest {
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(brokerAck);
 
         MessageSendInboxStore inboxStore = mockInboxStore();
-        LocalMessageSendService localSend = createLocalSendService(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -121,7 +120,7 @@ class ChatMessageHandlerAsyncTest {
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(firstAck);
 
         MessageSendInboxStore inboxStore = mockInboxStore();
-        LocalMessageSendService localSend = createLocalSendService(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -162,13 +161,12 @@ class ChatMessageHandlerAsyncTest {
         return store;
     }
 
-    private static LocalMessageSendService createLocalSendService(
+    private static GatewayMessageSender createGatewayMessageSender(
             QueueAdapter queueAdapter,
             MessageSendInboxStore inboxStore) {
-        LocalMessageSendService service = new LocalMessageSendService(
+        GatewayMessageSender service = new GatewayMessageSender(
                 queueAdapter,
                 inboxStore,
-                null,
                 new ServerProperties(),
                 null,
                 null);

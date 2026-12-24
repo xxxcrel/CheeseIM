@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
-import com.cheeseocean.im.postoffice.api.AsyncOnlineDispatcher;
+import com.cheeseocean.im.postoffice.delivery.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.kickoff.LocalKickoffExecutor;
 import io.netty.buffer.ByteBuf;

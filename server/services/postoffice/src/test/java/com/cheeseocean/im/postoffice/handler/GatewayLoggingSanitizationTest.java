@@ -19,12 +19,11 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.push.GatewayPushServerHandler;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -94,7 +93,7 @@ class GatewayLoggingSanitizationTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         ChatSendMessageHandler sendHandler = new ChatSendMessageHandler(
-                guard, new ServerProperties(), mock(LocalMessageSendService.class), null, null);
+                guard, new ServerProperties(), mock(GatewayMessageSender.class), null, null);
         UserConnection authConn = authenticatedConn("u1", "conn-parse-2");
 
         ClientEnvelope badSend = new ClientEnvelope();
@@ -119,7 +118,7 @@ class GatewayLoggingSanitizationTest {
     void chatSendAsyncNestedFailureShouldKeepRequestIdAndHideMessageBodyAndNestedExceptionMessages() {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
-        LocalMessageSendService sendService = mock(LocalMessageSendService.class);
+        GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         IllegalStateException cause = new IllegalStateException(
                 "https://s3.internal/media?X-Amz-Signature=SENSITIVE_SIGNED_URL");
         when(sendService.sendMessageAsync(any())).thenReturn(CompletableFuture.failedFuture(

@@ -16,10 +16,9 @@ import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
-import com.cheeseocean.im.postoffice.auth.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.send.LocalMessageSendService;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -32,7 +31,7 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * 聊天消息处理器。
- * 负责校验客户端上行聊天消息，经 {@link LocalMessageSendService} 异步入队 INGRESS。
+ * 负责校验客户端上行聊天消息，经 {@link GatewayMessageSender} 异步入队 INGRESS。
  *
  * @author xxxcrel
  */
@@ -45,20 +44,20 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
 
     private final ConnectionSessionGuard connectionSessionGuard;
     private final ServerProperties.MessageLimitsConfig messageLimits;
-    private final LocalMessageSendService localMessageSendService;
+    private final GatewayMessageSender gatewayMessageSender;
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MeterRegistry meterRegistry;
 
     public ChatSendMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
             ServerProperties serverProperties,
-            LocalMessageSendService localMessageSendService,
+            GatewayMessageSender gatewayMessageSender,
             ObjectProvider<AttachmentTokenSigner> attachmentTokenSignerProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
         this.connectionSessionGuard = connectionSessionGuard;
         this.messageLimits = serverProperties.getMessageLimits();
-        this.localMessageSendService = Objects.requireNonNull(
-                localMessageSendService, "localMessageSendService must not be null");
+        this.gatewayMessageSender = Objects.requireNonNull(
+                gatewayMessageSender, "gatewayMessageSender must not be null");
         this.attachmentTokenSigner = attachmentTokenSignerProvider == null
                 ? null
                 : attachmentTokenSignerProvider.getIfAvailable();
@@ -115,7 +114,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             acquiredInflight = true;
 
             SendMessageReq sendReq = new SendMessageReq(msgData);
-            CompletableFuture<SendMessageResp> sendFuture = localMessageSendService.sendMessageAsync(sendReq);
+            CompletableFuture<SendMessageResp> sendFuture = gatewayMessageSender.sendMessageAsync(sendReq);
             return sendFuture.handle((deliveryResult, throwable) -> {
                 try {
                     if (throwable != null) {

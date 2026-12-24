@@ -62,7 +62,7 @@ sequenceDiagram
 
 ## 2. 网关线程分池与背压隔离
 
-`AbstractGatewayChannelHandler` 是 TCP 与 WebSocket 通道共享的入站调度基类，Netty EventLoop 仅负责编解码、空闲检测、快心跳判断与最终回写，所有可能触发 Redis/Dubbo/MQ 的操作均通过 `BusinessMessageExecutor` 与 `LocalMessageSendService` 分池执行：
+`AbstractGatewayChannelHandler` 是 TCP 与 WebSocket 通道共享的入站调度基类，Netty EventLoop 仅负责编解码、空闲检测、快心跳判断与最终回写，所有可能触发 Redis/Dubbo/MQ 的操作均通过 `BusinessMessageExecutor` 与 `GatewayMessageSender` 分池执行：
 
 ```mermaid
 flowchart TD
@@ -97,9 +97,9 @@ flowchart TD
 
 ### 2.2 异步发送与投递完成池
 
-1. **上行发送两段池（`LocalMessageSendService`）**：
+1. **上行发送两段池（`GatewayMessageSender`）**：
    - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 Redis `send-inbox` 抢占与 `postbook` 权限查询。
-   - `completionExecutor`（`postoffice-send-completion-*`）：默认 `max(4, CPU * 2)` 线程 / `50,000` 队列，负责 Broker ACK 后的 `markAccepted` / `release`，避免阻塞 Kafka producer I/O 线程。
+   - `completionExecutor`（`postoffice-send-completion-*`）：默认 `max(4, CPU * 2)` 线程 / `50,000` 队列，负责 Broker ACK 后的 `markAccepted` / `release` 状态确认，避免阻塞队列 producer I/O 线程。
 2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
    - 默认 `max(8, CPU * 2)` 线程 / `50,000` 队列，所有 `OnlineDispatcherImpl` 写入回执的 Redis 去重 `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待。
 

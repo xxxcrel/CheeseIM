@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.auth;
+package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import org.springframework.beans.factory.annotation.Autowired;

@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.api;
+package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.junit.jupiter.api.Test;

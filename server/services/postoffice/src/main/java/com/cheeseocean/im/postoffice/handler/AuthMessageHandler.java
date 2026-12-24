@@ -14,7 +14,7 @@ import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
-import com.cheeseocean.im.postoffice.auth.AuthAdmissionLimiter;
+import com.cheeseocean.im.postoffice.connection.AuthAdmissionLimiter;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.slf4j.Logger;

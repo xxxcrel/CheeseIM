@@ -1,4 +1,4 @@
-package com.cheeseocean.im.postoffice.send;
+package com.cheeseocean.im.postoffice.handler;
 
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
@@ -158,7 +158,7 @@ class P007GatewayGroupPermissionCacheTest {
             GroupMessageSendPermissionService remote,
             ServerProperties.SendPermissionCacheConfig config) throws Exception {
         Class<?> proxyClass = Class.forName(
-                "com.cheeseocean.im.postoffice.send.LocalMessageSendService$ShortTtlGroupChatPermissionProxy");
+                "com.cheeseocean.im.postoffice.handler.GatewayMessageSender$ShortTtlGroupChatPermissionProxy");
         Constructor<?> ctor = proxyClass.getDeclaredConstructor(
                 Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
         ctor.setAccessible(true);
@@ -170,7 +170,7 @@ class P007GatewayGroupPermissionCacheTest {
             MessageSendPermissionService remote,
             ServerProperties.SendPermissionCacheConfig config) throws Exception {
         Class<?> proxyClass = Class.forName(
-                "com.cheeseocean.im.postoffice.send.LocalMessageSendService$ShortTtlSingleChatPermissionProxy");
+                "com.cheeseocean.im.postoffice.handler.GatewayMessageSender$ShortTtlSingleChatPermissionProxy");
         Constructor<?> ctor = proxyClass.getDeclaredConstructor(
                 Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
         ctor.setAccessible(true);
