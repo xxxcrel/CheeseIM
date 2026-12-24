@@ -441,6 +441,33 @@ public class LocalObjectStorageProvider implements ObjectStorageProvider {
     }
 
     @Override
+    public void ensureBucketExists(String bucket) {
+        if (bucket == null || bucket.isBlank()) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "bucket must not be blank");
+        }
+        String normalized = bucket.trim();
+        Path bucketObjectsDir = objectsDir.resolve(normalized).normalize();
+        Path bucketMetaDir = metaDir.resolve(normalized).normalize();
+        if (!bucketObjectsDir.startsWith(objectsDir)
+                || bucketObjectsDir.equals(objectsDir)
+                || !bucketMetaDir.startsWith(metaDir)
+                || bucketMetaDir.equals(metaDir)) {
+            throw new ObjectStorageException(
+                    ObjectStorageErrorCode.INVALID_ARGUMENT,
+                    "Bucket path escapes storage root: " + bucket);
+        }
+        try {
+            Files.createDirectories(bucketObjectsDir);
+            Files.createDirectories(bucketMetaDir);
+        } catch (IOException ex) {
+            throw new ObjectStorageException(
+                    ObjectStorageErrorCode.IO_ERROR,
+                    "Failed to initialize local bucket directory: " + normalized,
+                    ex);
+        }
+    }
+
+    @Override
     public ObjectStorageHealthStatus healthCheck() {
         Instant now = Instant.now();
         boolean healthy = Files.isDirectory(rootDir) && Files.isWritable(rootDir);

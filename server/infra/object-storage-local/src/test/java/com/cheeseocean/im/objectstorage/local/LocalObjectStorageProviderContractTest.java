@@ -137,4 +137,16 @@ class LocalObjectStorageProviderContractTest extends AbstractObjectStorageProvid
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("root-path");
     }
+
+    @Test
+    void shouldEnsureLocalBucketDirectoriesAndRejectTraversal() {
+        localProvider.ensureBucketExists("cheeseim-avatar");
+        assertThat(tempDir.resolve("objects").resolve("cheeseim-avatar")).isDirectory();
+        assertThat(tempDir.resolve("meta").resolve("cheeseim-avatar")).isDirectory();
+
+        assertThatThrownBy(() -> localProvider.ensureBucketExists("../escape"))
+                .isInstanceOf(ObjectStorageException.class)
+                .extracting(ex -> ((ObjectStorageException) ex).getErrorCode())
+                .isEqualTo(ObjectStorageErrorCode.INVALID_ARGUMENT);
+    }
 }

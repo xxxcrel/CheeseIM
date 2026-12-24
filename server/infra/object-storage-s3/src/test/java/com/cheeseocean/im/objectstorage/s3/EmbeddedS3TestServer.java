@@ -23,9 +23,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,6 +48,8 @@ final class EmbeddedS3TestServer implements AutoCloseable {
     private final Map<String, StoredObject> objects = new ConcurrentHashMap<>();
     private final Map<String, MultipartSession> multiparts = new ConcurrentHashMap<>();
     private final AtomicBoolean bucketAvailable = new AtomicBoolean(true);
+    private final Set<String> missingBuckets = ConcurrentHashMap.newKeySet();
+    private final AtomicInteger createBucketCount = new AtomicInteger();
 
     EmbeddedS3TestServer() throws IOException {
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -59,6 +63,18 @@ final class EmbeddedS3TestServer implements AutoCloseable {
 
     void setBucketAvailable(boolean available) {
         bucketAvailable.set(available);
+    }
+
+    void markBucketMissing(String bucket) {
+        missingBuckets.add(bucket);
+    }
+
+    boolean isBucketMissing(String bucket) {
+        return missingBuckets.contains(bucket);
+    }
+
+    int getCreateBucketCount() {
+        return createBucketCount.get();
     }
 
     @Override
@@ -75,12 +91,19 @@ final class EmbeddedS3TestServer implements AutoCloseable {
 
             int slash = path.indexOf('/');
             if (slash < 0 || slash == path.length() - 1) {
+                String bucketName = slash < 0 ? decode(path) : decode(path.substring(0, slash));
                 if ("HEAD".equals(method)) {
-                    if (bucketAvailable.get()) {
+                    if (bucketAvailable.get() && !missingBuckets.contains(bucketName)) {
                         sendEmpty(exchange, 200);
                     } else {
                         sendEmpty(exchange, 404);
                     }
+                    return;
+                }
+                if ("PUT".equals(method) && !bucketName.isEmpty()) {
+                    createBucketCount.incrementAndGet();
+                    missingBuckets.remove(bucketName);
+                    sendEmpty(exchange, 200);
                     return;
                 }
                 sendXml(exchange, 200, "<ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Buckets/></ListAllMyBucketsResult>");

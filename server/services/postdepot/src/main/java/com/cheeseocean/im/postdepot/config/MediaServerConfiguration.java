@@ -3,6 +3,7 @@ package com.cheeseocean.im.postdepot.config;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.core.business.repository.MediaRepository;
+import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProperties;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageProviderRegistry;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenProperties;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
@@ -12,6 +13,7 @@ import com.cheeseocean.im.postdepot.service.ImageThumbnailGenerator;
 import com.cheeseocean.im.postdepot.service.MagicBytesDetector;
 import com.cheeseocean.im.postdepot.service.MediaAccessAuthorizer;
 import com.cheeseocean.im.postdepot.service.MediaBackgroundScheduler;
+import com.cheeseocean.im.postdepot.service.MediaBucketInitializer;
 import com.cheeseocean.im.postdepot.service.MediaOrphanCleanupService;
 import com.cheeseocean.im.postdepot.service.MediaReconciliationService;
 import com.cheeseocean.im.postdepot.service.MediaTaskWorkerService;
@@ -75,6 +77,16 @@ public class MediaServerConfiguration {
                 firstOrNull(historyQueryServiceProvider),
                 firstOrNull(conversationPermissionServiceProvider),
                 mediaProperties);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "cheeseim.object-storage", name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(MediaBucketInitializer.class)
+    public MediaBucketInitializer mediaBucketInitializer(
+            ObjectStorageProviderRegistry providerRegistry,
+            ObjectStorageProperties objectStorageProperties,
+            MediaProperties mediaProperties) {
+        return new MediaBucketInitializer(providerRegistry, objectStorageProperties, mediaProperties);
     }
 
     @Bean

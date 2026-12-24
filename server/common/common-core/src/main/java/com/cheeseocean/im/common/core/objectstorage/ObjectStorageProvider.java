@@ -114,6 +114,16 @@ public interface ObjectStorageProvider {
     void copyObject(CopyObjectRequest request);
 
     /**
+     * 确保目标 Bucket 已存在；不存在时按存储实现语义幂等创建。
+     *
+     * <p>默认实现为空操作；需要显式初始化 Bucket 的存储实现应覆写此方法。</p>
+     *
+     * @param bucket 目标 Bucket 名称
+     */
+    default void ensureBucketExists(String bucket) {
+    }
+
+    /**
      * 执行对象存储健康探针检查，不抛未受检异常，将失败详情收敛于返回模型。
      */
     ObjectStorageHealthStatus healthCheck();

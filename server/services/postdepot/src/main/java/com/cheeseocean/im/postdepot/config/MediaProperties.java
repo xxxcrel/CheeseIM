@@ -95,6 +95,8 @@ public class MediaProperties {
      * 默认为头像分配独立 Bucket（{@code cheeseim-avatar}），可进一步指定独立 Profile 与公共只读 CDN 域名。
      */
     public static class Storage {
+        /** 启动时是否自动检查并创建已配置的 Bucket（开发/自建 MinIO 可开启，生产公有云建议关闭并由运维预建）。 */
+        private boolean autoCreateBuckets = false;
         /** 头像专用对象存储 Bucket 名称。 */
         private String avatarBucket = "cheeseim-avatar";
         /** 头像公共只读访问基地址（如 CDN 域名）；为空时回退签名 URL。 */
@@ -105,6 +107,14 @@ public class MediaProperties {
         private Map<MediaType, String> profileByType = new EnumMap<>(MediaType.class);
         /** 按媒体类型覆盖的对象存储 Bucket 映射。 */
         private Map<MediaType, String> bucketByType = new EnumMap<>(MediaType.class);
+
+        public boolean isAutoCreateBuckets() {
+            return autoCreateBuckets;
+        }
+
+        public void setAutoCreateBuckets(boolean autoCreateBuckets) {
+            this.autoCreateBuckets = autoCreateBuckets;
+        }
 
         public String getAvatarBucket() {
             return avatarBucket;

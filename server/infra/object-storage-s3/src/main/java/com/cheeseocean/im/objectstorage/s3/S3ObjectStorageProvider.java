@@ -26,6 +26,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
@@ -418,6 +419,36 @@ public class S3ObjectStorageProvider implements ObjectStorageProvider, AutoClose
     }
 
     @Override
+    public void ensureBucketExists(String bucket) {
+        if (bucket == null || bucket.isBlank()) {
+            throw new ObjectStorageException(ObjectStorageErrorCode.INVALID_ARGUMENT, "bucket must not be blank");
+        }
+        String normalized = bucket.trim();
+        try {
+            s3Client.headBucket(HeadBucketRequest.builder().bucket(normalized).build());
+            return;
+        } catch (S3Exception ex) {
+            if (!isBucketNotFound(ex)) {
+                throw translateException("headBucket", ex);
+            }
+        } catch (SdkException ex) {
+            throw translateException("headBucket", ex);
+        }
+
+        try {
+            s3Client.createBucket(CreateBucketRequest.builder().bucket(normalized).build());
+            CommonLoggers.POSTDEPOT.info("event=s3_bucket_created profile={} bucket={}", profile, normalized);
+        } catch (S3Exception ex) {
+            if (isBucketAlreadyExists(ex)) {
+                return;
+            }
+            throw translateException("createBucket", ex);
+        } catch (SdkException ex) {
+            throw translateException("createBucket", ex);
+        }
+    }
+
+    @Override
     public ObjectStorageHealthStatus healthCheck() {
         Instant now = Instant.now();
         try {
@@ -507,6 +538,23 @@ public class S3ObjectStorageProvider implements ObjectStorageProvider, AutoClose
     private static boolean isNoSuchUpload(S3Exception ex) {
         String code = ex.awsErrorDetails() == null ? null : ex.awsErrorDetails().errorCode();
         return "NoSuchUpload".equalsIgnoreCase(code);
+    }
+
+    private static boolean isBucketNotFound(S3Exception ex) {
+        if (ex.statusCode() == 404) {
+            return true;
+        }
+        String code = ex.awsErrorDetails() == null ? null : ex.awsErrorDetails().errorCode();
+        return "NoSuchBucket".equalsIgnoreCase(code) || "NotFound".equalsIgnoreCase(code);
+    }
+
+    private static boolean isBucketAlreadyExists(S3Exception ex) {
+        if (ex.statusCode() == 409) {
+            return true;
+        }
+        String code = ex.awsErrorDetails() == null ? null : ex.awsErrorDetails().errorCode();
+        return "BucketAlreadyOwnedByYou".equalsIgnoreCase(code)
+                || "BucketAlreadyExists".equalsIgnoreCase(code);
     }
 
     private static boolean isInvalidRange(S3Exception ex) {

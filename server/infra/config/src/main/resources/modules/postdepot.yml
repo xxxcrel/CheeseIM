@@ -2,6 +2,7 @@
 cheeseim:
   media:
     storage:
+      auto-create-buckets: ${CHEESEIM_MEDIA_AUTO_CREATE_BUCKETS:false}
       avatar-bucket: ${CHEESEIM_MEDIA_AVATAR_BUCKET:cheeseim-avatar}
       avatar-public-base-url: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_BASE_URL:}
       avatar-public-url-ttl-seconds: ${CHEESEIM_MEDIA_AVATAR_PUBLIC_URL_TTL_SECONDS:86400}

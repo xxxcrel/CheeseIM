@@ -168,6 +168,21 @@ class S3ObjectStorageProviderContractTest extends AbstractObjectStorageProviderC
                 .hasMessageContaining("scheme and host");
     }
 
+    @Test
+    void shouldCreateMissingBucketIdempotently() {
+        String missingBucket = "cheeseim-avatar-init";
+        server.markBucketMissing(missingBucket);
+        assertThat(server.isBucketMissing(missingBucket)).isTrue();
+
+        s3Provider.ensureBucketExists(missingBucket);
+        assertThat(server.isBucketMissing(missingBucket)).isFalse();
+        assertThat(server.getCreateBucketCount()).isEqualTo(1);
+
+        // 二次调用应仅通过 headBucket 命中并跳过 createBucket
+        s3Provider.ensureBucketExists(missingBucket);
+        assertThat(server.getCreateBucketCount()).isEqualTo(1);
+    }
+
     private String sendPut(String url, Map<String, String> headers, byte[] content) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
