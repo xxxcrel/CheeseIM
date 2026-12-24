@@ -3,8 +3,10 @@ package service
 import (
 	"fmt"
 	"net/url"
+	"runtime"
 	"sync"
 
+	"github.com/cheeseim/cheesedesk/internal/appicon"
 	"github.com/cheeseim/cheesedesk/internal/config"
 	"github.com/cheeseim/cheesedesk/internal/core"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -15,17 +17,19 @@ import (
 
 // DeskRuntime 作为 Wails v3 桌面壳的薄运行时适配器，核心状态与业务逻辑统一委托给 internal/core.Runtime。
 type DeskRuntime struct {
-	mu          sync.RWMutex
-	core        *core.Runtime
-	app         *application.App
-	mainWindow  *application.WebviewWindow
-	dockSvc     *dock.DockService
-	notifySvc   *notifications.NotificationService
-	ctxMenuMu   sync.Mutex
-	convCtxMenu *application.ContextMenu
-	msgCtxMenu  *application.ContextMenu
-	quitting    bool
-	unsubCore   func()
+	mu             sync.RWMutex
+	core           *core.Runtime
+	app            *application.App
+	tray           *application.SystemTray
+	mainWindow     *application.WebviewWindow
+	dockSvc        *dock.DockService
+	notifySvc      *notifications.NotificationService
+	ctxMenuMu      sync.Mutex
+	convCtxMenu    *application.ContextMenu
+	msgCtxMenu     *application.ContextMenu
+	winIconCleanup func()
+	quitting       bool
+	unsubCore      func()
 }
 
 // NewDeskRuntime 创建持有共享 core.Runtime 的 Wails 桌面运行时。
@@ -120,14 +124,62 @@ func (r *DeskRuntime) bridgeCoreEvents(ch <-chan core.Event, app *application.Ap
 	}
 }
 
+// AttachTray 绑定系统托盘实例，便于在 Windows/Linux 切换应用图标时同步托盘图标。
+func (r *DeskRuntime) AttachTray(tray *application.SystemTray) {
+	r.mu.Lock()
+	r.tray = tray
+	r.mu.Unlock()
+}
+
+// ApplyAppIcon 依据预设标识实时更新运行期应用图标：
+// macOS 通过 Wails app.SetIcon 切换 Dock 与 Cmd+Tab；Windows/Linux 同步系统托盘图标；
+// Windows 额外经 WM_SETICON 刷新主窗口标题栏与任务栏图标。
+func (r *DeskRuntime) ApplyAppIcon(iconID string) {
+	id := appicon.Normalize(iconID)
+	bigPNG := appicon.PNG(id)
+	trayPNG := appicon.TrayPNG(id)
+
+	r.mu.RLock()
+	app := r.app
+	tray := r.tray
+	win := r.mainWindow
+	r.mu.RUnlock()
+
+	if app != nil && len(bigPNG) > 0 {
+		app.SetIcon(bigPNG)
+	}
+	if tray != nil && runtime.GOOS != "darwin" && len(trayPNG) > 0 {
+		tray.SetIcon(trayPNG)
+	}
+	if win != nil {
+		if hwnd := win.NativeWindow(); hwnd != nil {
+			nextCleanup := applyWindowIconWindows(hwnd, bigPNG, trayPNG)
+			if nextCleanup != nil {
+				r.mu.Lock()
+				prevCleanup := r.winIconCleanup
+				r.winIconCleanup = nextCleanup
+				r.mu.Unlock()
+				if prevCleanup != nil {
+					prevCleanup()
+				}
+			}
+		}
+	}
+}
+
 // Preferences 返回当前桌面偏好配置快照。
 func (r *DeskRuntime) Preferences() config.Preferences {
 	return r.core.Preferences()
 }
 
-// SavePreferences 持久化桌面偏好配置。
+// SavePreferences 持久化桌面偏好配置，并在应用图标变更时实时生效。
 func (r *DeskRuntime) SavePreferences(prefs config.Preferences) (config.Preferences, error) {
-	return r.core.SavePreferences(prefs)
+	prevIcon := r.core.Preferences().AppIcon
+	saved, err := r.core.SavePreferences(prefs)
+	if err == nil && saved.AppIcon != prevIcon {
+		r.ApplyAppIcon(saved.AppIcon)
+	}
+	return saved, err
 }
 
 // SetReleaseWebViewOnClose 控制关闭主窗口时是否销毁 WebView 以压低托盘内存占用。
@@ -146,9 +198,14 @@ func (r *DeskRuntime) MarkQuitting() {
 	r.quitting = true
 	unsub := r.unsubCore
 	r.unsubCore = nil
+	iconCleanup := r.winIconCleanup
+	r.winIconCleanup = nil
 	r.mu.Unlock()
 	if unsub != nil {
 		unsub()
+	}
+	if iconCleanup != nil {
+		iconCleanup()
 	}
 	r.core.Close()
 }
@@ -183,6 +240,10 @@ func (r *DeskRuntime) ShowOrCreateMainWindow() *application.WebviewWindow {
 			TitleBar:                application.MacTitleBarHiddenInset,
 		},
 		URL: "/",
+	})
+
+	win.RegisterHook(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		r.ApplyAppIcon(r.core.Preferences().AppIcon)
 	})
 
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {

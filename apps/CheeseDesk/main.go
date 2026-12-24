@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cheeseim/cheesedesk/internal/appicon"
 	"github.com/cheeseim/cheesedesk/internal/config"
 	"github.com/cheeseim/cheesedesk/internal/service"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,6 +29,7 @@ func main() {
 
 	mediaDir := filepath.Join(cfg.DataDir, "media-cache")
 	mediaServer := http.StripPrefix("/local-media/", http.FileServer(http.Dir(mediaDir)))
+	appIconServer := http.StripPrefix("/app-icons/", appicon.Handler())
 
 	dockSvc := dock.New()
 	notifySvc := notifications.New()
@@ -52,6 +54,10 @@ func main() {
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if strings.HasPrefix(r.URL.Path, "/local-media/") {
 						mediaServer.ServeHTTP(w, r)
+						return
+					}
+					if strings.HasPrefix(r.URL.Path, "/app-icons/") {
+						appIconServer.ServeHTTP(w, r)
 						return
 					}
 					next.ServeHTTP(w, r)
@@ -87,7 +93,12 @@ func main() {
 	tray.OnClick(func() {
 		rt.ShowOrCreateMainWindow()
 	})
+	rt.AttachTray(tray)
+	rt.ApplyAppIcon(rt.Preferences().AppIcon)
 
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		rt.ApplyAppIcon(rt.Preferences().AppIcon)
+	})
 	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
 		rt.ShowOrCreateMainWindow()
 	})

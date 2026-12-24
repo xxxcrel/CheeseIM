@@ -34,6 +34,7 @@ import {
   resolveEffectiveTheme,
   useDeskStore,
 } from "./stores/deskStore";
+import { AppIconSettingsSection } from "./components/AppIconSettingsSection";
 
 function parsePopoutConversationId(): string | null {
   const hash = window.location.hash || "";
@@ -289,6 +290,7 @@ export const App: React.FC = () => {
       showReleaseWebViewToggle: true,
       allowPopoutWindow: !popoutConvId,
       immersiveMacTitlebar: isMacDesktop,
+      renderAppearanceExtra: () => <AppIconSettingsSection />,
       onOpenPopout: (conversationId, title) => {
         void WindowService.OpenPopoutConversation(conversationId, title).catch((err) => {
           showToast("error", `打开独立窗口失败: ${String(err)}`);

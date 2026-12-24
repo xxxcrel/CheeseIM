@@ -102,6 +102,8 @@ export interface UIPreferences {
   soundEnabled: boolean;
   /** 舞台或聊天画布背景（Web 端用于舞台，桌面端用于登录页与聊天背景） */
   wallpaper?: WallpaperMode;
+  /** 桌面端应用图标预设标识（可选，默认 obsidian） */
+  appIcon?: string;
   /** 是否开启 WebGL2 液态玻璃（Liquid Glass）交互控件（默认关闭） */
   liquidGlass?: boolean;
   /** 桌面端系统通知开关（可选） */

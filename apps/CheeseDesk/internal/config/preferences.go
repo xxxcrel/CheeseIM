@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/cheeseim/cheesedesk/internal/appicon"
 )
 
 // Preferences 描述 CheeseDesk 桌面端持久化的外观、交互、通知与内存偏好设置。
@@ -12,6 +14,8 @@ type Preferences struct {
 	Theme string `json:"theme"`
 	// Locale 支持 zh-CN / en-US。
 	Locale string `json:"locale"`
+	// AppIcon 控制桌面端应用图标预设标识（默认 obsidian）。
+	AppIcon string `json:"appIcon"`
 	// Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
 	Wallpaper string `json:"wallpaper"`
 	// LiquidGlass 控制是否启用 WebGL2 液态玻璃交互控件（默认关闭）。
@@ -35,6 +39,7 @@ func DefaultPreferences() Preferences {
 	return Preferences{
 		Theme:                 "dark",
 		Locale:                "zh-CN",
+		AppIcon:               appicon.DefaultID,
 		Wallpaper:             "mist",
 		LiquidGlass:           false,
 		Density:               "comfortable",
@@ -59,6 +64,7 @@ func (p Preferences) Normalize() Preferences {
 	default:
 		p.Locale = d.Locale
 	}
+	p.AppIcon = appicon.Normalize(p.AppIcon)
 	if p.Wallpaper == "" {
 		p.Wallpaper = d.Wallpaper
 	}

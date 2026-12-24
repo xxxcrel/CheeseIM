@@ -14,6 +14,15 @@ export interface DeskUserProfile {
   avatarUrl: string;
 }
 
+export interface DeskAppIconPreset {
+  id: string;
+  name: string;
+  nameEn: string;
+  group: "classic" | "style" | string;
+  description: string;
+  descriptionEn: string;
+}
+
 /**
  * CheeseDesk 群管理、个人资料头像与在线设备 Wails 运行时桥接层。
  */
@@ -99,4 +108,9 @@ export async function deskUploadAvatarBytes(
 export async function deskListOnlineDevices(): Promise<OnlineDeviceRecord[]> {
   const res = await Call.ByName(`${SETTINGS_SERVICE_PREFIX}.ListOnlineDevices`);
   return Array.isArray(res) ? (res as OnlineDeviceRecord[]) : [];
+}
+
+export async function deskListAppIcons(): Promise<DeskAppIconPreset[]> {
+  const res = await Call.ByName(`${SETTINGS_SERVICE_PREFIX}.ListAppIcons`);
+  return Array.isArray(res) ? (res as DeskAppIconPreset[]) : [];
 }

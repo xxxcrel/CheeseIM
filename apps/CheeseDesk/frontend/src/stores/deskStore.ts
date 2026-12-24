@@ -93,6 +93,7 @@ const defaultEndpoints: EndpointConfig = {
 const defaultPreferences: UIPreferences = {
   theme: "dark",
   locale: "zh-CN",
+  appIcon: "obsidian",
   wallpaper: "mist",
   liquidGlass: false,
   density: "comfortable",
@@ -101,6 +102,22 @@ const defaultPreferences: UIPreferences = {
   desktopNotifications: true,
   releaseWebViewOnClose: true,
 };
+
+function syncAppIconFavicon(appIcon?: string): void {
+  if (typeof document === "undefined") return;
+  const iconId = (appIcon || defaultPreferences.appIcon || "obsidian").trim();
+  const href = `/app-icons/${encodeURIComponent(iconId)}.png`;
+  let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  if (!link) {
+    link = document.createElement("link");
+    link.rel = "icon";
+    link.type = "image/png";
+    document.head.appendChild(link);
+  }
+  if (link.getAttribute("href") !== href) {
+    link.setAttribute("href", href);
+  }
+}
 
 let toastSeq = 1;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -335,6 +352,7 @@ function mapGoPreferences(raw?: GoPreferences | null, releaseOverride?: boolean)
   return {
     theme,
     locale: normalizeAppLocale(raw?.locale),
+    appIcon: raw?.appIcon || defaultPreferences.appIcon,
     wallpaper: normalizeWallpaperMode(raw?.wallpaper, "mist"),
     liquidGlass: Boolean(raw?.liquidGlass ?? defaultPreferences.liquidGlass),
     density,
@@ -350,6 +368,7 @@ function toGoPreferences(prefs: UIPreferences): GoPreferences {
   return {
     theme: prefs.theme,
     locale: normalizeAppLocale(prefs.locale),
+    appIcon: prefs.appIcon || lastGoPreferences?.appIcon || defaultPreferences.appIcon || "obsidian",
     wallpaper: prefs.wallpaper || "mist",
     liquidGlass: Boolean(prefs.liquidGlass),
     density: prefs.density,
@@ -504,6 +523,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
 
       const mergedPrefs = mapGoPreferences(rawPrefs, releaseMode);
       applyVisualPreferences(mergedPrefs);
+      syncAppIconFavicon(mergedPrefs.appIcon);
 
       const endpoints: EndpointConfig = {
         apiBaseUrl: defaults?.apiBaseUrl || get().endpoints.apiBaseUrl,
@@ -567,11 +587,14 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   updatePreferences: async (patch) => {
     const next: UIPreferences = { ...get().preferences, ...patch };
     applyVisualPreferences(next);
+    syncAppIconFavicon(next.appIcon);
     set({ preferences: next });
     try {
       const saved = await SettingsService.SavePreferences(toGoPreferences(next));
       lastGoPreferences = saved;
-      set({ preferences: mapGoPreferences(saved) });
+      const mapped = mapGoPreferences(saved);
+      syncAppIconFavicon(mapped.appIcon);
+      set({ preferences: mapped });
     } catch (err) {
       get().showErrorToast?.(err);
     }

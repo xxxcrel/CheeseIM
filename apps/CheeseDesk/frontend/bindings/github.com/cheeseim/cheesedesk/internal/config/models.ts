@@ -20,6 +20,11 @@ export class Preferences {
     "locale": string;
 
     /**
+     * AppIcon 控制桌面端应用图标预设标识（默认 obsidian）。
+     */
+    "appIcon": string;
+
+    /**
      * Wallpaper 控制登录页与聊天画布背景（none / mist / dune / forest / stone / fjord / arch / alpine / ocean / dyn-* / solid-*）。
      */
     "wallpaper": string;
@@ -66,6 +71,9 @@ export class Preferences {
         }
         if (!("locale" in $$source)) {
             this["locale"] = "";
+        }
+        if (!("appIcon" in $$source)) {
+            this["appIcon"] = "";
         }
         if (!("wallpaper" in $$source)) {
             this["wallpaper"] = "";

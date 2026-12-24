@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/cheeseim/cheesedesk/internal/appicon"
 	"github.com/cheeseim/cheesedesk/internal/config"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
@@ -34,6 +35,10 @@ func (s *SettingsService) GetPreferences() config.Preferences {
 
 func (s *SettingsService) SavePreferences(prefs config.Preferences) (config.Preferences, error) {
 	return s.rt.SavePreferences(prefs)
+}
+
+func (s *SettingsService) ListAppIcons() []appicon.Preset {
+	return appicon.List()
 }
 
 func (s *SettingsService) GetUserReceiveOption() (int, error) {
