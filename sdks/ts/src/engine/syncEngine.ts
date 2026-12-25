@@ -86,6 +86,23 @@ export function sortConversations(list: ConversationRecord[]): ConversationRecor
   });
 }
 
+function deliveryStateRank(state?: MessageRecord["deliveryState"]): number {
+  switch (state) {
+    case "sending":
+      return 1;
+    case "broker_accepted":
+      return 2;
+    case "committed":
+      return 3;
+    case "delivered":
+      return 4;
+    case "read":
+      return 5;
+    default:
+      return 0;
+  }
+}
+
 /**
  * 合并并去重同一会话的消息列表：优先按 serverMsgId / clientMsgId 合并，按 seq 升序排列。
  */
@@ -119,6 +136,12 @@ export function mergeConversationMessages(
           seq: msg.seq > 0 ? msg.seq : prev.seq,
           serverMsgId: msg.serverMsgId || prev.serverMsgId,
           clientMsgId: msg.clientMsgId || prev.clientMsgId,
+          deliveryState:
+            msg.deliveryState === "failed"
+              ? "failed"
+              : deliveryStateRank(msg.deliveryState) >= deliveryStateRank(prev.deliveryState)
+                ? msg.deliveryState
+                : prev.deliveryState,
           text: msg.revoked || prev.revoked ? "" : msg.text || prev.text,
           revoked: msg.revoked || prev.revoked,
           revokeOperatorUserId: msg.revokeOperatorUserId || prev.revokeOperatorUserId,
@@ -129,14 +152,14 @@ export function mergeConversationMessages(
         }
       : { ...msg };
 
-    // 根据对端高水位派生发送方消息状态
+    // 根据服务端已定序 seq 与对端高水位派生发送方消息状态
     if (merged.senderId === selfUserId && merged.seq > 0 && merged.deliveryState !== "failed") {
       if (peerReadSeq >= merged.seq) {
         merged.deliveryState = "read";
       } else if (peerDeliveredSeq >= merged.seq) {
         merged.deliveryState = "delivered";
-      } else if (merged.deliveryState === "sending") {
-        merged.deliveryState = "broker_accepted";
+      } else if (deliveryStateRank(merged.deliveryState) < deliveryStateRank("committed")) {
+        merged.deliveryState = "committed";
       }
     }
 
@@ -1597,7 +1620,12 @@ export class CheeseSyncEngine {
       sendTime: raw.sendTime || raw.createTime || Date.now(),
       createTime: raw.createTime || raw.sendTime || Date.now(),
       status: raw.status ?? MessageStatus.DELIVERED,
-      deliveryState: raw.senderId === this.session.userId ? "broker_accepted" : "delivered",
+      deliveryState:
+        raw.senderId === this.session.userId
+          ? (raw.seq ?? 0) > 0
+            ? "committed"
+            : "broker_accepted"
+          : "delivered",
       revoked,
       replyToMsgId: attrs?.replyToMsgId,
       replyToPreview: attrs?.replyToPreview,

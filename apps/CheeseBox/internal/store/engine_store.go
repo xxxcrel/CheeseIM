@@ -654,6 +654,9 @@ func (s *JSONEngineStore) applyControlToEngineMsgLocked(conversationID string, m
 		} else if deliveredSeq := s.ps.deliveredSeqByConv[conversationID]; deliveredSeq >= m.Sequence &&
 			m.DeliveryState != string(sdktypes.MessageDeliveryRead) {
 			m.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
+		} else if m.DeliveryState != "failed" &&
+			deliveryStateRank(m.DeliveryState) < deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+			m.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
 		}
 	}
 	return m
@@ -743,10 +746,12 @@ func deliveryStateRank(state string) int {
 		return 1
 	case string(sdktypes.MessageDeliveryBrokerAccepted):
 		return 2
-	case string(sdktypes.MessageDeliveryDelivered):
+	case string(sdktypes.MessageDeliveryCommitted):
 		return 3
-	case string(sdktypes.MessageDeliveryRead):
+	case string(sdktypes.MessageDeliveryDelivered):
 		return 4
+	case string(sdktypes.MessageDeliveryRead):
+		return 5
 	default:
 		return 0
 	}

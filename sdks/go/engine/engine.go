@@ -1720,7 +1720,7 @@ func (e *Engine) toMessageRecord(conversationID string, msg sdktypes.Message, cu
 	self := currentUserID != "" && msg.SenderID == currentUserID
 	deliveryState := ""
 	if self && msg.Sequence > 0 {
-		deliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+		deliveryState = string(sdktypes.MessageDeliveryCommitted)
 	}
 	return MessageRecord{
 		ID:             id,

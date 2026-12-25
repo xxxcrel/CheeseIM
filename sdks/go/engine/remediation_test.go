@@ -189,8 +189,82 @@ func TestEngineOfflineControlFiltersSelfEventsAndPreservesPeerWatermarksAcrossFu
 	if saved[1].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
 		t.Fatalf("seq=9 state = %q, want delivered", saved[1].DeliveryState)
 	}
-	if saved[2].DeliveryState != string(sdktypes.MessageDeliveryBrokerAccepted) {
-		t.Fatalf("seq=10 state = %q, want broker_accepted (self control events must not corrupt peer watermark)", saved[2].DeliveryState)
+	if saved[2].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("seq=10 state = %q, want committed (self control events must not corrupt peer watermark)", saved[2].DeliveryState)
+	}
+}
+
+func TestMemoryStoreMergesCommittedStateAcrossSendAckAndChatRecv(t *testing.T) {
+	store := NewMemoryStore()
+	convID := "s:u1:u2"
+
+	// 1. 正常顺序：sending -> CHAT_SEND_ACK (broker_accepted) -> CHAT_RECV 回显 (committed)
+	if _, err := store.UpsertMessages(convID, []MessageRecord{{
+		ID:            "cli-1",
+		ConversationID: convID,
+		ClientMsgID:   "cli-1",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "hello",
+		DeliveryState: string(sdktypes.MessageDeliverySending),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(sending) error = %v", err)
+	}
+	acked, ok, err := store.ApplySendAck("cli-1", "srv-1")
+	if err != nil || !ok {
+		t.Fatalf("ApplySendAck() ok=%v err=%v", ok, err)
+	}
+	if acked.DeliveryState != string(sdktypes.MessageDeliveryBrokerAccepted) {
+		t.Fatalf("after ApplySendAck state = %q, want broker_accepted", acked.DeliveryState)
+	}
+	committed, err := store.UpsertMessages(convID, []MessageRecord{{
+		ID:            "srv-1",
+		ConversationID: convID,
+		Sequence:      12,
+		ClientMsgID:   "cli-1",
+		ServerMsgID:   "srv-1",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "hello",
+		DeliveryState: string(sdktypes.MessageDeliveryCommitted),
+	}})
+	if err != nil {
+		t.Fatalf("UpsertMessages(committed) error = %v", err)
+	}
+	if committed[0].DeliveryState != string(sdktypes.MessageDeliveryCommitted) || committed[0].Sequence != 12 {
+		t.Fatalf("after CHAT_RECV echo got %+v, want committed seq=12", committed[0])
+	}
+
+	// 2. 乱序到达：CHAT_RECV 回显先于 CHAT_SEND_ACK 到达，ApplySendAck 不得回退为 broker_accepted
+	if _, err := store.UpsertMessages(convID, []MessageRecord{
+		{
+			ID:            "cli-2",
+			ConversationID: convID,
+			ClientMsgID:   "cli-2",
+			SenderID:      "u1",
+			Self:          true,
+			Content:       "early-echo",
+			DeliveryState: string(sdktypes.MessageDeliverySending),
+		},
+		{
+			ID:            "srv-2",
+			ConversationID: convID,
+			Sequence:      15,
+			ServerMsgID:   "srv-2",
+			SenderID:      "u1",
+			Self:          true,
+			Content:       "early-echo",
+			DeliveryState: string(sdktypes.MessageDeliveryCommitted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages(out-of-order) error = %v", err)
+	}
+	mergedAck, ok, err := store.ApplySendAck("cli-2", "srv-2")
+	if err != nil || !ok {
+		t.Fatalf("ApplySendAck(out-of-order) ok=%v err=%v", ok, err)
+	}
+	if mergedAck.Sequence != 15 || mergedAck.DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("out-of-order ApplySendAck got %+v, want committed seq=15", mergedAck)
 	}
 }
 

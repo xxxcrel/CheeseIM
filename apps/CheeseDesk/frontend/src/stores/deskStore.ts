@@ -164,12 +164,13 @@ function normalizeDeliveryState(raw?: string, seq?: number): MessageDeliveryStat
   switch (raw) {
     case "sending":
     case "broker_accepted":
+    case "committed":
     case "delivered":
     case "read":
     case "failed":
       return raw;
     default:
-      return (seq ?? 0) > 0 ? "broker_accepted" : "sending";
+      return (seq ?? 0) > 0 ? "committed" : "sending";
   }
 }
 

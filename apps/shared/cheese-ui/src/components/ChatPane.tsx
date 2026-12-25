@@ -123,6 +123,17 @@ function DeliveryBadge({
       </span>
     );
   }
+  if (state === "broker_accepted") {
+    return (
+      <span
+        title="已受理"
+        className="inline-flex items-center"
+        style={{ color: "var(--ink-tertiary)" }}
+      >
+        <Check size={14} strokeWidth={2.2} />
+      </span>
+    );
+  }
   return (
     <span
       title="已发送"

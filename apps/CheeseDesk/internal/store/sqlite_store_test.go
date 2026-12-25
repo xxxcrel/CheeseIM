@@ -203,8 +203,8 @@ func TestSQLiteStoreControlSnapshotRestoredAcrossRestartAndDelete(t *testing.T) 
 	if saved[2].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
 		t.Fatalf("seq=8 state = %q, want delivered", saved[2].DeliveryState)
 	}
-	if saved[3].DeliveryState != string(sdktypes.MessageDeliveryBrokerAccepted) {
-		t.Fatalf("seq=9 state = %q, want broker_accepted", saved[3].DeliveryState)
+	if saved[3].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("seq=9 state = %q, want committed", saved[3].DeliveryState)
 	}
 }
 
@@ -244,7 +244,7 @@ func TestSQLiteStoreControlSnapshotFailureDoesNotCommitCursor(t *testing.T) {
 	saved, _ := st.UpsertMessages("s:u1:u2", []engine.MessageRecord{
 		{ID: "srv-12", ConversationID: "s:u1:u2", Sequence: 12, ServerMsgID: "srv-12", Self: true, DeliveryState: string(sdktypes.MessageDeliveryBrokerAccepted)},
 	})
-	if saved[0].DeliveryState != string(sdktypes.MessageDeliveryBrokerAccepted) {
+	if saved[0].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
 		t.Fatalf("rolled-back read watermark leaked into message state: %+v", saved[0])
 	}
 }

@@ -133,6 +133,7 @@ export type ConnectionStatus =
 export type MessageDeliveryState =
   | "sending"
   | "broker_accepted"
+  | "committed"
   | "delivered"
   | "read"
   | "failed";

@@ -1134,4 +1134,63 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
 
     await engine.stop();
   });
+
+  it("merges self CHAT_RECV echo into committed state and never regresses on late broker_accepted", () => {
+    const initial = [
+      {
+        localId: "cli-commit-1",
+        conversationId: "s:u1:u2",
+        seq: 0,
+        clientMsgId: "cli-commit-1",
+        serverMsgId: "srv-commit-1",
+        senderId: "u1",
+        senderName: "u1",
+        receiverId: "u2",
+        groupId: "",
+        contentType: 101,
+        chatType: 1,
+        text: "hello",
+        sendTime: 1000,
+        createTime: 1000,
+        status: MessageStatus.ACCEPTED,
+        deliveryState: "broker_accepted" as const,
+        revoked: false,
+      },
+    ];
+
+    const afterEcho = mergeConversationMessages(
+      initial,
+      [
+        {
+          ...initial[0],
+          localId: "srv-commit-1",
+          seq: 42,
+          status: MessageStatus.DELIVERED,
+          deliveryState: "committed" as const,
+        },
+      ],
+      "u1",
+      0,
+      0,
+    );
+    expect(afterEcho).toHaveLength(1);
+    expect(afterEcho[0].seq).toBe(42);
+    expect(afterEcho[0].deliveryState).toBe("committed");
+
+    // 迟到的 broker_accepted 不得把 committed 回退
+    const afterLateAck = mergeConversationMessages(
+      afterEcho,
+      [{ ...initial[0], deliveryState: "broker_accepted" as const }],
+      "u1",
+      0,
+      0,
+    );
+    expect(afterLateAck[0].deliveryState).toBe("committed");
+
+    // 对端送达与已读水位继续推进状态
+    const afterDelivered = mergeConversationMessages(afterLateAck, [], "u1", 42, 0);
+    expect(afterDelivered[0].deliveryState).toBe("delivered");
+    const afterRead = mergeConversationMessages(afterDelivered, [], "u1", 42, 42);
+    expect(afterRead[0].deliveryState).toBe("read");
+  });
 });

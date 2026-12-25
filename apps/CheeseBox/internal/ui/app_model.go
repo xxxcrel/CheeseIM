@@ -1365,7 +1365,7 @@ func renderDeliveryCheckmark(item domain.MessageItem, theme Theme) string {
 	switch item.DeliveryState {
 	case "sending":
 		return theme.subtleStyle().Render("⋯")
-	case "broker_accepted":
+	case "broker_accepted", "committed":
 		return theme.hintStyle().Render("✓")
 	case "delivered":
 		return theme.hintStyle().Render("✓✓")

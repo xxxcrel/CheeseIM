@@ -91,6 +91,7 @@ type MessageDeliveryState string
 const (
 	MessageDeliverySending        MessageDeliveryState = "sending"
 	MessageDeliveryBrokerAccepted MessageDeliveryState = "broker_accepted"
+	MessageDeliveryCommitted      MessageDeliveryState = "committed"
 	MessageDeliveryDelivered      MessageDeliveryState = "delivered"
 	MessageDeliveryRead           MessageDeliveryState = "read"
 )

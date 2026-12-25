@@ -1036,6 +1036,9 @@ func (s *SQLiteStore) applyDecorationsTx(tx *sql.Tx, msg *engine.MessageRecord) 
 		} else if peerDelivered > 0 && msg.Sequence <= peerDelivered &&
 			msg.DeliveryState != string(sdktypes.MessageDeliveryRead) {
 			msg.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
+		} else if msg.DeliveryState != "failed" &&
+			deliveryPriority(msg.DeliveryState) < deliveryPriority(string(sdktypes.MessageDeliveryCommitted)) {
+			msg.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
 		}
 	}
 	if msg.ServerMsgID != "" {
@@ -1265,10 +1268,12 @@ func deliveryPriority(state string) int {
 		return 1
 	case string(sdktypes.MessageDeliveryBrokerAccepted):
 		return 2
-	case string(sdktypes.MessageDeliveryDelivered):
+	case string(sdktypes.MessageDeliveryCommitted):
 		return 3
-	case string(sdktypes.MessageDeliveryRead):
+	case string(sdktypes.MessageDeliveryDelivered):
 		return 4
+	case string(sdktypes.MessageDeliveryRead):
+		return 5
 	default:
 		return 0
 	}
