@@ -11,8 +11,8 @@ description: 前台柜台（无状态 HTTP 控制面入口）：双通道安全�
 
 <YouWillLearn>
 - `postdesk` 的最小化运行时装配边界与 8 大 Controller 路由分组
-- 关键路径一：C 端 `/api/**` 请求从 `RequestIdMdcFilter` 到 Controller 的完整拦截链与“零双次验签”机制
-- 关键路径二：S2S 管理面 `/api/server/**` 的双密钥常量时间鉴权、CIDR 白名单与防放大边界
+- C 端 `/api/**` 请求从 `RequestIdMdcFilter` 到 Controller 的完整拦截链与“零双次验签”机制
+- S2S 管理面 `/api/server/**` 的双密钥常量时间鉴权、CIDR 白名单与防放大边界
 - 防伪造 `Bearer` 绕过的两级固定窗口限流（含 Redis 故障 fail-open 单探针恢复）与写幂等释放语义
 - 展示层 200 条分片聚合降级、入参硬上限与 15 个全量禁重试 Dubbo 共享引用装配
 </YouWillLearn>
@@ -108,7 +108,7 @@ classDiagram
 
 ---
 
-## 2. 关键路径一：C 端拦截流水线与“零双次验签”
+## 2. C 端拦截流水线与“零双次验签”
 
 所有 C 端请求（`/api/**` 且非 `/api/server/**`）按严格优先级依次穿过 2 层 Servlet Filter 与 3 层 Spring MVC Interceptor：
 
@@ -171,7 +171,7 @@ sequenceDiagram
 
 ---
 
-## 3. 关键路径二：S2S 管理面（`/api/server/**`）安全隔离
+## 3. S2S 管理面（`/api/server/**`）安全隔离
 
 `/api/server/**` 为外部业务后端提供服务端集成能力，与 C 端流量完全隔离：
 
@@ -197,7 +197,7 @@ flowchart TD
 
 ---
 
-## 4. 关键技术实现一：两级防绕过限流与 Fail-Open 恢复探测
+## 4. 两级防绕过限流与 Fail-Open 恢复探测
 
 `ApiRateLimitFilter`（IP 维度）与 `ApiUserRateLimitInterceptor`（用户维度）各自持有独立的 `RedisFixedWindowRateLimiter` 实例：
 
@@ -209,7 +209,7 @@ flowchart TD
 
 ---
 
-## 5. 关键技术实现二：展示分片聚合、入参防护与全量禁重试 Dubbo
+## 5. 展示分片聚合、入参防护与全量禁重试 Dubbo
 
 ### 5.1 展示层分片聚合与资料降级
 

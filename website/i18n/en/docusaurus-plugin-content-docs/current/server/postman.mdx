@@ -11,9 +11,9 @@ description: Intranet online delivery and control-event compensation service fea
 
 <YouWillLearn>
 - `postman`'s architectural role and intranet fault-domain isolation from public vendor push SDKs
-- Critical path 1: batched `DELIVERY` consumption, single-pass route lookup, per-node coalesced direct push, and four-way outcome convergence
+- Batched `DELIVERY` consumption, single-pass route lookup, per-node coalesced direct push, and four-way outcome convergence
 - Multi-channel binary direct push (`NettyGatewayPushTransport`), split disconnect/timeout circuit breaking, AIMD flow control, and synchronous targeted redelivery
-- Critical path 2: real-time online control notifications and 64-shard multi-bucket outbox compensation
+- Real-time online control notifications and 64-shard multi-bucket outbox compensation
 - Configuration matrix, readiness probes, metrics, and architectural guardrails
 </YouWillLearn>
 
@@ -101,7 +101,7 @@ classDiagram
 
 ---
 
-## 2. Critical Path 1: Batched `DELIVERY` Online Push & Outcome Convergence
+## 2. Batched `DELIVERY` Online Push & Outcome Convergence
 
 `DeliveryEventListener` consumes `TopicNames.DELIVERY` (cluster default: `128` partitions, `concurrency=8`, `batchSize=200`, `groupByKey=false`), collapsing per-message route lookups and network calls into a single batch pipeline:
 
@@ -160,7 +160,7 @@ For each target user of a message, `DeliveryEventListener` aggregates outcomes a
 
 ---
 
-## 3. Core Implementation 1: Multi-Channel Binary Coalesced Direct Push
+## 3. Multi-Channel Binary Coalesced Direct Push
 
 `NettyGatewayPushTransport` (in `common-core`, wired by `PostManGatewayPushConfiguration`) maintains persistent multiplexed TCP connections directly to each `postoffice` node's `GatewayPushServer` (default `:5149`).
 
@@ -195,7 +195,7 @@ flowchart LR
 
 ---
 
-## 4. Core Implementation 2: Split Circuit Breaking, AIMD & Synchronous Redelivery
+## 4. Split Circuit Breaking, AIMD & Synchronous Redelivery
 
 ### 4.1 Split Disconnect/Timeout Circuit Breaker & AIMD (`NodeSession`)
 
@@ -245,7 +245,7 @@ flowchart TD
 
 ---
 
-## 5. Critical Path 2: Online Control Notifications & Sharded Outbox Compensation
+## 5. Online Control Notifications & Sharded Outbox Compensation
 
 Read receipts (`CHAT_READ`), delivery receipts (`CHAT_DELIVERY`), recalls (`CHAT_REVOKE`), typing indicators (`CHAT_TYPING`), and supergroup `SEQ_NUDGE` hints flow through `postman` to online devices and **never trigger offline push**:
 

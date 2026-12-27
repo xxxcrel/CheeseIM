@@ -11,9 +11,9 @@ description: 名录账簿（业务状态与社交关系中心）：会话增量�
 
 <YouWillLearn>
 - `postbook` 在七服务架构中的业务域归属、核心子包与协作关系
-- 关键路径一：会话增量同步（版本锚点/晚提交宽限期）与同步期有界自愈续扫
-- 关键路径二：消息同步补拉、可见水位解析真源（含 `SUPER_GROUP` 适配）与冷未读批量回算
-- 关键路径三：送达高水位（`CHAT_DELIVERY`）与已读高水位（`CHAT_READ`）的写后缓冲与 outbox 闭环
+- 会话增量同步（版本锚点/晚提交宽限期）与同步期有界自愈续扫
+- 消息同步补拉、可见水位解析真源（含 `SUPER_GROUP` 适配）与冷未读批量回算
+- 送达高水位（`CHAT_DELIVERY`）与已读高水位（`CHAT_READ`）的写后缓冲与 outbox 闭环
 - 访问权限与发送权限分离模型、群成员版本化事务（超限自动升格 `SUPER_GROUP`）与写后缓存失效机制
 </YouWillLearn>
 
@@ -90,7 +90,7 @@ classDiagram
 
 ---
 
-## 2. 关键路径一：会话增量同步、版本游标与有界自愈
+## 2. 会话增量同步、版本游标与有界自愈
 
 ### 2.1 会话元数据三件套
 
@@ -146,7 +146,7 @@ sequenceDiagram
 
 ---
 
-## 3. 关键路径二：消息同步补拉、可见水位与精确未读
+## 3. 消息同步补拉、可见水位与精确未读
 
 `ConversationSyncServiceImpl` 串联 `ConversationVisibilityResolver` 与 `postmaster` 的 `MessageHistoryQueryService`（显式配置 `retries = 0`），为客户端重连补洞与未读统计提供受控边界：
 
@@ -173,7 +173,7 @@ flowchart TD
 
 ---
 
-## 4. 关键路径三：送达高水位与已读高水位状态机
+## 4. 送达高水位与已读高水位状态机
 
 设备级 `CHAT_DELIVERY`（`DeliveryStateServiceImpl`）与账号级 `CHAT_READ`（`ReadStateServiceImpl`）共用“**Redis Lua 单调推进 + 分片异步批落库 + 控制事件 outbox 与在线直推**”模型：
 
@@ -220,7 +220,7 @@ sequenceDiagram
 
 ---
 
-## 5. 关键技术实现一：访问权限与发送权限分离模型
+## 5. 访问权限与发送权限分离模型
 
 `postbook` 对“读取/会话访问”与“高频消息发送”采用完全不同的缓存策略，避免安全边界与高吞吐互相妥协：
 
@@ -232,7 +232,7 @@ sequenceDiagram
 
 ---
 
-## 6. 关键技术实现二：群成员版本化事务、删建串行与写后缓存失效
+## 6. 群成员版本化事务、删建串行与写后缓存失效
 
 ```mermaid
 flowchart LR

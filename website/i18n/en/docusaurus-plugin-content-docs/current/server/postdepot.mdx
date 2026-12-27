@@ -11,8 +11,8 @@ description: Media lifecycle and object-storage management service featuring pre
 
 <YouWillLearn>
 - Object-storage SPI isolation and decoupling between physical `MediaObject`s and message `AttachmentMetadata` references
-- Critical path 1: presigned PUT/Multipart upload, 16 KiB `MagicBytesDetector` inspection, `MediaObject` state machine, and zero-RPC `attachmentToken` verification
-- Critical path 2: fail-closed batched download grants (up to 50 items), thumbnail variant fallback, and anti-XSS `Content-Disposition` headers
+- Presigned PUT/Multipart upload, 16 KiB `MagicBytesDetector` inspection, `MediaObject` state machine, and zero-RPC `attachmentToken` verification
+- Fail-closed batched download grants (up to 50 items), thumbnail variant fallback, and anti-XSS `Content-Disposition` headers
 - Async anti-decompression-bomb thumbnail generation, expired-session/orphan cleanup, storage drift reconciliation, and optional bucket initialization
 - Configuration matrix, probes, Micrometer metrics, and architectural guardrails
 </YouWillLearn>
@@ -110,7 +110,7 @@ classDiagram
 
 ---
 
-## 2. Critical Path 1: Presigned Direct Upload, Magic Bytes & Zero-RPC Send Auth
+## 2. Presigned Direct Upload, Magic Bytes & Zero-RPC Send Auth
 
 ### 2.1 End-to-End Upload & Zero-RPC Send Sequence
 
@@ -178,7 +178,7 @@ stateDiagram-v2
 
 ---
 
-## 3. Critical Path 2: Fail-Closed Batched Download Authorization
+## 3. Fail-Closed Batched Download Authorization
 
 `postdepot` exposes a **50-item batch download grant** endpoint (`POST /api/im/media/download-urls`) supporting `variant=ORIGINAL | THUMBNAIL` (falling back seamlessly to the original when a thumbnail is not yet `AVAILABLE`):
 
@@ -220,7 +220,7 @@ sequenceDiagram
 
 ---
 
-## 4. Core Implementation: Async Thumbnails, Orphan Cleanup & Reconciliation
+## 4. Async Thumbnails, Orphan Cleanup & Reconciliation
 
 ```mermaid
 flowchart LR

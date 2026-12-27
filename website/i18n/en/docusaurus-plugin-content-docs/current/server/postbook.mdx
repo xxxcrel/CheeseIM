@@ -11,9 +11,9 @@ description: Business state and social directory service featuring incremental c
 
 <YouWillLearn>
 - `postbook`'s business-domain boundaries, subpackages, and core collaborators
-- Critical path 1: incremental conversation sync (version anchor & late-commit grace window) and bounded sync-time self-healing
-- Critical path 2: message gap pulling, unified visibility resolution (including `SUPER_GROUP` support), and batched cold unread recount
-- Critical path 3: `CHAT_DELIVERY` and `CHAT_READ` high-watermark write-behind buffers and control-event outbox loop
+- Incremental conversation sync (version anchor & late-commit grace window) and bounded sync-time self-healing
+- Message gap pulling, unified visibility resolution (including `SUPER_GROUP` support), and batched cold unread recount
+- `CHAT_DELIVERY` and `CHAT_READ` high-watermark write-behind buffers and control-event outbox loop
 - Split access vs. send permission models, versioned group transactions (auto-upgrade to `SUPER_GROUP`), and post-commit cache invalidation
 </YouWillLearn>
 
@@ -90,7 +90,7 @@ classDiagram
 
 ---
 
-## 2. Critical Path 1: Incremental Conversation Sync & Bounded Self-Healing
+## 2. Incremental Conversation Sync & Bounded Self-Healing
 
 ### 2.1 Conversation Metadata Entities
 
@@ -146,7 +146,7 @@ If a stale Redis `conv:view_ready` token caused a conversation view to be skippe
 
 ---
 
-## 3. Critical Path 2: Message Range Pull, Visibility Resolution & Exact Unread
+## 3. Message Range Pull, Visibility Resolution & Exact Unread
 
 `ConversationSyncServiceImpl` combines `ConversationVisibilityResolver` with `postmaster`'s `MessageHistoryQueryService` (`retries = 0`) under strict anti-amplification budgets:
 
@@ -173,7 +173,7 @@ flowchart TD
 
 ---
 
-## 4. Critical Path 3: Delivery & Read High-Watermark State Machines
+## 4. Delivery & Read High-Watermark State Machines
 
 Device-level `CHAT_DELIVERY` (`DeliveryStateServiceImpl`) and user-level `CHAT_READ` (`ReadStateServiceImpl`) share a **Redis Lua monotonic progression + sharded write-behind persistence + control-event outbox** architecture:
 
@@ -220,7 +220,7 @@ sequenceDiagram
 
 ---
 
-## 5. Core Implementation 1: Split Access vs. Send Permission Models
+## 5. Split Access vs. Send Permission Models
 
 | Permission Service | Callers & Scope | Caching Strategy & Invariants |
 | --- | --- | --- |
@@ -230,7 +230,7 @@ sequenceDiagram
 
 ---
 
-## 6. Core Implementation 2: Group Membership Transactions, Delete Serialization & Post-Commit Invalidation
+## 6. Group Membership Transactions, Delete Serialization & Post-Commit Invalidation
 
 ```mermaid
 flowchart LR

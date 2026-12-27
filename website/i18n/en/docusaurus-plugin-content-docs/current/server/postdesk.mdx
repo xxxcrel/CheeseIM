@@ -11,8 +11,8 @@ description: Stateless HTTP control-plane gateway featuring isolated C-end and S
 
 <YouWillLearn>
 - `postdesk`'s minimal stateless runtime boundary and 8 REST controller groups
-- Critical path 1: C-end `/api/**` filter/interceptor chain and single-pass HS256 verification reuse
-- Critical path 2: S2S `/api/server/**` dual-secret constant-time authentication, CIDR allowlisting, and anti-amplification guards
+- C-end `/api/**` filter/interceptor chain and single-pass HS256 verification reuse
+- S2S `/api/server/**` dual-secret constant-time authentication, CIDR allowlisting, and anti-amplification guards
 - Anti-bypass two-tier fixed-window rate limiting (with fail-open single-probe recovery) and write-idempotency failure release
 - 200-item sharded display enrichment, input caps, and 15 zero-retry shared Dubbo references
 </YouWillLearn>
@@ -108,7 +108,7 @@ classDiagram
 
 ---
 
-## 2. Critical Path 1: C-End Interceptor Pipeline & Single-Pass HMAC Reuse
+## 2. C-End Interceptor Pipeline & Single-Pass HMAC Reuse
 
 Every C-end request (`/api/**` excluding `/api/server/**`) traverses 2 Servlet Filters and 3 Spring MVC Interceptors in strict precedence order:
 
@@ -171,7 +171,7 @@ sequenceDiagram
 
 ---
 
-## 3. Critical Path 2: S2S Admin Channel (`/api/server/**`) Isolation
+## 3. S2S Admin Channel (`/api/server/**`) Isolation
 
 ```mermaid
 flowchart TD
@@ -195,7 +195,7 @@ flowchart TD
 
 ---
 
-## 4. Core Implementation 1: Anti-Bypass Two-Tier Rate Limiting & Fail-Open Recovery
+## 4. Anti-Bypass Two-Tier Rate Limiting & Fail-Open Recovery
 
 `ApiRateLimitFilter` (IP tier) and `ApiUserRateLimitInterceptor` (user tier) each own an isolated `RedisFixedWindowRateLimiter`:
 
@@ -207,7 +207,7 @@ flowchart TD
 
 ---
 
-## 5. Core Implementation 2: Sharded Display Enrichment, Input Caps & Zero-Retry Dubbo
+## 5. Sharded Display Enrichment, Input Caps & Zero-Retry Dubbo
 
 ### 5.1 200-Item Sharded Display Enrichment & Graceful Degradation
 

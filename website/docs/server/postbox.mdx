@@ -11,7 +11,7 @@ description: 零数据库依赖的独立离线推送服务：三道防误推抑�
 
 <YouWillLearn>
 - `postbox` 与 `postman` 拆分的网络边界、零 DB 依赖与故障域隔离设计
-- 关键路径一：`OFFLINE_PUSH` 批消费、三道防误推抑制与毒消息精准隔离
+- `OFFLINE_PUSH` 批消费、三道防误推抑制与毒消息精准隔离
 - 纯 Redis 单键 Lua 租约状态机、`ownerToken` 围栏与 `AMBIGUOUS` 冷却恢复机制
 - 双线程池物理隔离、单厂商 `Semaphore` 并发舱壁与多端全量派发策略
 - 五厂商通道路由、规范透传载荷、失效 Token 自动摘除与全生命周期清理机制
@@ -109,7 +109,7 @@ classDiagram
 
 ---
 
-## 2. 关键路径一：`OFFLINE_PUSH` 批消费与三道防误推抑制
+## 2. `OFFLINE_PUSH` 批消费与三道防误推抑制
 
 `OfflinePushEventListener` 消费 `TopicNames.OFFLINE_PUSH` 时，将消息解析、批内去重、在线复检、租约认领与并发厂商派发串联为一条确定性可重试流水线：
 
@@ -170,7 +170,7 @@ sequenceDiagram
 
 ---
 
-## 3. 关键技术实现一：纯 Redis 租约状态机与 `ownerToken` 围栏
+## 3. 纯 Redis 租约状态机与 `ownerToken` 围栏
 
 ### 3.1 单 Key 数据结构设计
 
@@ -211,7 +211,7 @@ stateDiagram-v2
 
 ---
 
-## 4. 关键技术实现二：双线程池隔离、单厂商舱壁与多端全量派发
+## 4. 双线程池隔离、单厂商舱壁与多端全量派发
 
 ```mermaid
 flowchart LR
@@ -237,7 +237,7 @@ flowchart LR
 
 ---
 
-## 5. 关键技术实现三：五厂商路由、规范载荷与坏 Token 自愈
+## 5. 五厂商路由、规范载荷与坏 Token 自愈
 
 ### 5.1 Android OEM 精准路由与规范透传载荷
 
@@ -258,7 +258,7 @@ flowchart LR
 
 ---
 
-## 6. 关键路径二：设备 Token 全生命周期治理
+## 6. 设备 Token 全生命周期治理
 
 `DeviceTokenServiceImpl` 在 Redis 中维护三键索引，覆盖**注册换号解绑、读路径节流续期、厂商报错自愈摘除与定时过期清理**完整生命周期：
 

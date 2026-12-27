@@ -11,7 +11,7 @@ description: Zero-DB standalone offline push service with three-tier false-push 
 
 <YouWillLearn>
 - Network egress isolation, zero-DB operation, and fault-domain separation between `postbox` and `postman`
-- Critical path 1: batched `OFFLINE_PUSH` consumption, three-tier false-push suppression, and poison-record isolation
+- Batched `OFFLINE_PUSH` consumption, three-tier false-push suppression, and poison-record isolation
 - Pure Redis single-key Lua lease state machine, `ownerToken` fencing, and `AMBIGUOUS` cooldown recovery
 - Dual thread-pool isolation, per-vendor `Semaphore` bulkheads, and full multi-device dispatch
 - Five-vendor OEM routing, canonical notification payloads, dead-token auto-eviction, and token lifecycle cleanup
@@ -109,7 +109,7 @@ classDiagram
 
 ---
 
-## 2. Critical Path 1: Batched `OFFLINE_PUSH` Consumption & Three-Tier Suppression
+## 2. Batched `OFFLINE_PUSH` Consumption & Three-Tier Suppression
 
 `OfflinePushEventListener` connects protobuf decoding, batch deduplication, online route re-checking, lease acquisition, and concurrent vendor dispatch into a deterministic retryable pipeline:
 
@@ -170,7 +170,7 @@ sequenceDiagram
 
 ---
 
-## 3. Core Implementation 1: Pure Redis Lease State Machine & `ownerToken` Fencing
+## 3. Pure Redis Lease State Machine & `ownerToken` Fencing
 
 ### 3.1 Single-Key Redis Schema
 
@@ -211,7 +211,7 @@ stateDiagram-v2
 
 ---
 
-## 4. Core Implementation 2: Dual Thread Pools, Per-Vendor Bulkheads & Multi-Device Dispatch
+## 4. Dual Thread Pools, Per-Vendor Bulkheads & Multi-Device Dispatch
 
 ```mermaid
 flowchart LR
@@ -236,7 +236,7 @@ flowchart LR
 
 ---
 
-## 5. Core Implementation 3: Five-Vendor Routing, Canonical Payloads & Dead-Token Pruning
+## 5. Five-Vendor Routing, Canonical Payloads & Dead-Token Pruning
 
 ### 5.1 Android OEM Routing & Canonical Payload Fields
 
@@ -257,7 +257,7 @@ When any vendor returns the invalid-token markers above, `OfflinePushServiceImpl
 
 ---
 
-## 6. Critical Path 2: Device-Token Lifecycle Management
+## 6. Device-Token Lifecycle Management
 
 `DeviceTokenServiceImpl` maintains a three-key Redis index covering registration/re-binding, throttled active renewal, dead-token eviction, and scheduled expiration cleanup:
 

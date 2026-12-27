@@ -11,8 +11,8 @@ description: 包裹仓（媒体生命周期与对象存储管理服务）：预�
 
 <YouWillLearn>
 - `postdepot` 的对象存储 SPI 隔离边界、物理对象与消息引用解耦模型
-- 关键路径一：预签名单传/分片上传、`MagicBytesDetector` 头部魔数校验、`MediaObject` 状态机与 `attachmentToken` 零 RPC 发送鉴权
-- 关键路径二：会话级 fail-closed 批量下载授权（最多 50 条）、缩略图变体回落与防 XSS 响应头策略
+- 预签名单传/分片上传、`MagicBytesDetector` 头部魔数校验、`MediaObject` 状态机与 `attachmentToken` 零 RPC 发送鉴权
+- 会话级 fail-closed 批量下载授权（最多 50 条）、缩略图变体回落与防 XSS 响应头策略
 - 异步缩略图加工（抗解压炸弹）、过期分片与未引用孤儿清理、一致性抽检对账与启动建桶开关
 - 配置矩阵、端口探针、Micrometer 指标与架构红线
 </YouWillLearn>
@@ -110,7 +110,7 @@ classDiagram
 
 ---
 
-## 2. 关键路径一：预签名直传、魔数校验与零 RPC 发送鉴权
+## 2. 预签名直传、魔数校验与零 RPC 发送鉴权
 
 ### 2.1 端到端上传与零 RPC 发送时序
 
@@ -178,7 +178,7 @@ stateDiagram-v2
 
 ---
 
-## 3. 关键路径二：会话级 Fail-Closed 批量下载鉴权
+## 3. 会话级 Fail-Closed 批量下载鉴权
 
 聊天窗口打开时往往需同时加载多条图片或文件消息。`postdepot` 提供单次上限 **50 条** 的批量授权接口（`POST /api/im/media/download-urls`），并支持按 `variant=ORIGINAL | THUMBNAIL` 请求衍生缩略图：
 
@@ -222,7 +222,7 @@ sequenceDiagram
 
 ---
 
-## 4. 关键技术实现：异步加工、孤儿清理与一致性对账
+## 4. 异步加工、孤儿清理与一致性对账
 
 `MediaBackgroundScheduler` 统一编排三类后台治理任务，严格隔离实时收发链路：
 

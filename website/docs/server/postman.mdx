@@ -11,9 +11,9 @@ description: 纯内网在线投递与控制通知补偿服务：DELIVERY 批消�
 
 <YouWillLearn>
 - `postman` 在七服务架构中的职责边界与纯内网故障域隔离设计
-- 关键路径一：`DELIVERY` 批消费、批量路由聚合、按节点合帧直推与四类结果收敛
+- `DELIVERY` 批消费、批量路由聚合、按节点合帧直推与四类结果收敛
 - 多通道二进制直推（`NettyGatewayPushTransport`）、断链/超时分离熔断、AIMD 流控与同步定向重投
-- 关键路径二：在线控制通知实时直推与 64 分片多桶 outbox 补偿机制
+- 在线控制通知实时直推与 64 分片多桶 outbox 补偿机制
 - 集群参数矩阵、健康探针与关键观测指标
 </YouWillLearn>
 
@@ -101,7 +101,7 @@ classDiagram
 
 ---
 
-## 2. 关键路径一：`DELIVERY` 批量在线投递与结果收敛
+## 2. `DELIVERY` 批量在线投递与结果收敛
 
 `DeliveryEventListener` 消费 `TopicNames.DELIVERY`（集群默认 `128` 分区、`concurrency=8`、`batchSize=200`、`groupByKey=false`），将原本逐条执行的路由查询与网络 I/O 收敛为单批流水线：
 
@@ -160,7 +160,7 @@ sequenceDiagram
 
 ---
 
-## 3. 关键技术实现一：多通道二进制合帧直连推流
+## 3. 多通道二进制合帧直连推流
 
 `NettyGatewayPushTransport`（位于 `common-core`，由 `PostManGatewayPushConfiguration` 装配）取代高开销的逐条 RPC，直接与各 `postoffice` 节点的 `GatewayPushServer`（默认 `:5149`）维持内网持久 TCP 多路复用连接。
 
@@ -195,7 +195,7 @@ flowchart LR
 
 ---
 
-## 4. 关键技术实现二：分离熔断、AIMD 流控与同步定向重投
+## 4. 分离熔断、AIMD 流控与同步定向重投
 
 ### 4.1 断链/超时分离熔断与 AIMD 在途限流（`NodeSession`）
 
@@ -245,7 +245,7 @@ flowchart TD
 
 ---
 
-## 5. 关键路径二：在线控制通知直推与多桶分片 Outbox 补偿
+## 5. 在线控制通知直推与多桶分片 Outbox 补偿
 
 除聊天消息外，已读回执（`CHAT_READ`）、送达回执（`CHAT_DELIVERY`）、消息撤回（`CHAT_REVOKE`）、输入中（`CHAT_TYPING`）与超级群序号提示（`SEQ_NUDGE`）均经 `postman` 推送至在线端，**全部不触发离线推送**：
 
