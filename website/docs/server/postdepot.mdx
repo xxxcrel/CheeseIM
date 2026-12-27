@@ -1,34 +1,296 @@
 ---
 title: postdepot
-description: 包裹仓（媒体与对象存储管理服务）：预签名直传直下、Magic Bytes 校验、会话访问鉴权、异步缩略图加工与孤儿清理。
+description: 包裹仓（媒体生命周期与对象存储管理服务）：预签名直传直下、Magic Bytes 魔数校验、零 RPC 附件令牌、会话级 Fail-Closed 批量下载鉴权及异步缩略图与孤儿治理。
 ---
 
 # postdepot <StatusBadge status="validated" />
 
 <Intro>
-`postdepot` 是 CheeseIM 邮局域的**包裹仓**，负责富媒体与附件对象的完整生命周期管理。它以**数据面与控制面分离**为核心原则：客户端通过短期预签名 URL 直接向对象存储（S3 兼容或本地开发适配器）上传与下载大文件，不经 `postdesk` 或 `postoffice` 代理大文件字节流。
+`postdepot`（包裹仓）是 CheeseIM 负责富媒体与附件对象全生命周期管理的独立服务。它严格遵循**数据面与控制面分离**与**存储可插拔零厂商泄漏**原则：客户端通过短期预签名 URL 直接向对象存储（S3 兼容或本地开发适配器）上传与下载大文件，不经 `postdesk` 或 `postoffice` 代理大文件字节流；上传完成后签发短期 HS256 `attachmentToken` 供 `postoffice` 零 RPC 本地验签，下载时串联 `postmaster` 与 `postbook` 执行会话级 fail-closed 实时鉴权。
 </Intro>
 
-## 核心职责
+<YouWillLearn>
+- `postdepot` 的对象存储 SPI 隔离边界、物理对象与消息引用解耦模型
+- 关键路径一：预签名单传/分片上传、`MagicBytesDetector` 头部魔数校验、`MediaObject` 状态机与 `attachmentToken` 零 RPC 发送鉴权
+- 关键路径二：会话级 fail-closed 批量下载授权（最多 50 条）、缩略图变体回落与防 XSS 响应头策略
+- 异步缩略图加工（抗解压炸弹）、过期分片与未引用孤儿清理、一致性抽检对账与启动建桶开关
+- 配置矩阵、端口探针、Micrometer 指标与架构红线
+</YouWillLearn>
 
-1. **上传会话与短期附件令牌**：
-   - 通过 `MediaServiceImpl` 导出 `@DubboService MediaService`，承接单次上传与分片上传会话创建、分片预签名授权与完成确认；
-   - 对象确认可用后签发短期 HS256 `attachmentToken`（默认 10 分钟 TTL），供 `postoffice` 零 RPC 本地验签，阻断未授权或伪造附件进入 `INGRESS`。
-2. **Magic Bytes 真实类型校验**：
-   - `MagicBytesDetector` 读取对象头部魔数校验真实 MIME 类型，拒绝客户端伪造 `Content-Type` 绕过安全策略。
-3. **会话级下载鉴权（Fail-Closed）**：
-   - `ImConversationMediaAccessAuthorizer` 串联 `postmaster`（附件归属与撤回态快照）与 `postbook`（`ConversationPermissionService` 实时成员权限），撤回消息或非会话成员一律拒绝签发下载链接。
-4. **异步媒体加工与治理**：
-   - `MediaTaskWorkerService` 结合 `DistributedLeaseLock` 与 `ImageThumbnailGenerator` 异步生成受控尺寸缩略图，支持指数退避重试；
-   - `MediaOrphanCleanupService` 与 `MediaReconciliationService` 定期对账残留分片并清理超期未引用对象（先删物理对象再置 `DELETED`）。
+---
 
-## 模块边界与装配
+## 1. 架构定位、对象存储 SPI 与协作者划分
 
-- **入口类**：`com.cheeseocean.im.postdepot.PostDepot`
-- **默认端口**：HTTP `18086`（内部）/ Management `19086` / Dubbo `20886`
-- **存储域**：`cheeseim.storage.enabled-domains: business`（`im_media_object` / `im_media_upload_session` 表）
-- **对象存储 SPI**：编译期仅依赖 `common-core` `ObjectStorageProvider` 端口，运行期经 `runtimeOnly` 装配 `object-storage-s3` 或 `object-storage-local`（由 `verifyObjectStorageArchitectureBoundary` 门禁强制校验）。
+`postdepot` 复用了 `business` 存储域保存媒体元数据（`im_media_object`、`im_media_upload_session`、`im_media_variant`、`im_media_task`），而消息与附件的上下文引用关系（`im_attachment_metadata`）与撤回态（`im_message_mutation`）仍归口 [`postmaster`](/docs/server/postmaster) 历史域，会话实时访问权限归口 [`postbook`](/docs/server/postbook)。
+
+- **对象存储 SPI 零厂商泄漏**：编译期仅依赖 `common-core` 的 `ObjectStorageProvider` SPI 与 `ObjectStorageProviderRegistry`，严禁在源码中 import `com.cheeseocean.im.objectstorage.*` 或任何 AWS / MinIO SDK（由 `verifyObjectStorageArchitectureBoundary` Gradle 门禁强制拦截）。运行期通过 `runtimeOnly` 装配 `object-storage-s3`（AWS SDK v2 统一适配 Ceph RGW / MinIO / S3 / OSS / COS，支持内网 `endpoint` 与外网 `public-endpoint` 分离）或 `object-storage-local`（本地联调）。
+- **头像与聊天附件分桶隔离**：支持按 `MediaType` 路由至独立 `storageProfile` 或 Bucket；`AVATAR` 默认隔离写入 `cheeseim-avatar` 桶（并可选配置公开 CDN 前缀 `avatar-public-base-url`），私密聊天附件始终写入私有桶并通过短期预签名 URL 授权访问。
+
+| 核心组件 | 所在位置 | 职责边界 |
+| --- | --- | --- |
+| `MediaServiceImpl` | `postdepot/service` | 导出 `@DubboService MediaService`：创建单传/分片上传会话、签发分片授权、幂等完成确认、签发短期 `attachmentToken`、单条/批量下载授权与媒体删除 |
+| `ImConversationMediaAccessAuthorizer` | `postdepot/service` | 双段 fail-closed 下载鉴权器：联合 `postmaster` 查附件归属与撤回态、联合 `postbook` 实时校验会话权限 |
+| `MagicBytesDetector` | `postdepot/service` | 仅读取对象头部 `16 KiB` 字节探测真实 MIME（PNG / JPEG / GIF / WebP / BMP / HEIC / AVIF / MP4 / WebM / OGG / MP3 / WAV / FLAC / PDF / ZIP / GZIP），拦截 HTML/SVG/Script 伪装攻击 |
+| `MediaTaskWorkerService` | `postdepot/service` | 多实例水平扩展的异步媒体加工 worker：数据库原子租约认领、缩略图变体生成、指数退避重试与 `DEAD` 收敛 |
+| `ImageThumbnailGenerator` | `postdepot/service` | 纯 JDK 无头缩放器（`java.awt.headless=true`），解码前先校验像素总数防解压炸弹，保留 Alpha 透明通道 |
+| `MediaOrphanCleanupService` | `postdepot/service` | 中止过期 `OPEN` 分片会话（`abortMultipartUpload`）并清理超宽限期的 `EXPIRED`/`FAILED` 物理对象与变体 |
+| `MediaReconciliationService` | `postdepot/service` | 1) 经 `postmaster` 二次确认后清理超宽限期的未引用聊天附件（跳过 `AVATAR`，查询失败 fail-closed）；2) 抽检 `AVAILABLE` 对象物理存在性与字节长度并上报漂移指标 |
+| `MediaBackgroundScheduler` | `postdepot/service` | 统一驱动三类后台任务：高频 Worker（数据库租约并发）与低频 Cleanup / Reconciliation（`DistributedLeaseLock` 55s 互斥） |
+| `MediaBucketInitializer` | `postdepot/service` | 可选启动建桶器（默认 `auto-create-buckets=false` 遵循生产最小权限，开启时幂等初始化全部已配置 Bucket） |
+| `PostDepotDiagnosticsProvider` | `postdepot/ops` | 只读诊断接口，按 `mediaId` 返回媒体类型、状态、大小与 MIME（绝不返回预签名 URL 或文件内容） |
+
+```mermaid
+classDiagram
+    class MediaServiceImpl {
+        +createUpload(cmd) MediaUploadPlanResult
+        +createUploadPartGrants(tenant, user, uploadId, parts)
+        +completeUpload(tenant, user, uploadId, parts) MediaCompleteUploadResult
+        +abortUpload(tenant, user, uploadId)
+        +createDownloadGrants(tenant, user, mediaIds, variant)
+        +deleteMedia(tenant, user, mediaId)
+    }
+    class MediaAccessAuthorizer {
+        <<interface>>
+        +authorizeBatch(tenant, user, objects) Map~String, Boolean~
+    }
+    class ImConversationMediaAccessAuthorizer {
+        -historyQueryService: MessageHistoryQueryService
+        -conversationPermissionService: ConversationPermissionService
+    }
+    class MagicBytesDetector {
+        +detectMimeType(header) Optional~String~
+        +validateAndResolveMime(mediaType, declaredMime, header) Optional~String~
+    }
+    class AttachmentTokenSigner {
+        +issue(mediaId, ownerId, tenantId, contentType) String
+        +parseAndVerify(token) AttachmentTokenClaims
+    }
+    class ObjectStorageProviderRegistry {
+        +getProvider(profile) ObjectStorageProvider
+    }
+    class ObjectStorageProvider {
+        <<SPI interface>>
+        +createUploadPlan(req)
+        +createUploadPartPlan(req)
+        +completeMultipartUpload(req)
+        +headObject(key)
+        +readRange(key, offset, len)
+        +createDownloadGrant(req)
+        +deleteObject(key)
+    }
+    class MediaTaskWorkerService {
+        +enqueueThumbnailTaskIfEligible(mediaObject)
+        +processDueTasks(nowMs) int
+    }
+    class MediaOrphanCleanupService {
+        +expireOpenUploadSessions(nowMs) int
+        +purgeExpiredOrFailedObjects(nowMs) int
+    }
+    class MediaReconciliationService {
+        +reconcileAvailableObjects(nowMs)
+        +purgeUnreferencedChatAttachments(nowMs) int
+    }
+    class MediaBackgroundScheduler {
+        +pollMediaTasks()
+        +runCleanup()
+        +runReconciliation()
+    }
+
+    MediaServiceImpl --> ObjectStorageProviderRegistry : 解析 Profile -> SPI
+    ObjectStorageProviderRegistry --> ObjectStorageProvider : S3 / Local 实现
+    MediaServiceImpl --> MagicBytesDetector : 16KB 魔数校验
+    MediaServiceImpl --> AttachmentTokenSigner : 签发短期附件令牌
+    MediaServiceImpl --> MediaAccessAuthorizer : 批量下载鉴权
+    MediaServiceImpl --> MediaTaskWorkerService : 上传完成入队缩略图
+    ImConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
+    MediaBackgroundScheduler --> MediaTaskWorkerService : 5s 轮询 (DB 租约)
+    MediaBackgroundScheduler --> MediaOrphanCleanupService : 60s 清理 (分布式锁)
+    MediaBackgroundScheduler --> MediaReconciliationService : 60s 孤儿 / 300s 对账
+```
+
+---
+
+## 2. 关键路径一：预签名直传、魔数校验与零 RPC 发送鉴权
+
+### 2.1 端到端上传与零 RPC 发送时序
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as IM Client
+    participant PD as postdesk (/api/im/media)
+    participant DEP as postdepot (MediaServiceImpl)
+    participant S as ObjectStorageProvider (S3 / Local)
+    participant PO as postoffice (ChatSend)
+    participant PM as postmaster (History)
+
+    C->>PD: POST /uploads (mediaType, fileSize, mimeType, Idempotency-Key)
+    PD->>DEP: MediaService.createUpload (retries=0)
+    DEP->>DEP: 校验类型大小上限、选 PUT 或 MULTIPART (≥ 10 MiB, 8 MiB/片)
+    DEP->>S: createUploadPlan (生成分层键 tenant/type/yyyy/MM/mediaId)
+    S-->>DEP: UploadPlan (providerUploadId 仅内部落库，不外泄)
+    DEP->>DEP: PersistenceTransactionExecutor 提交 MediaObject(UPLOADING) + Session(OPEN)
+    DEP-->>C: mediaId + uploadId + uploadMode + presigned uploadUrl
+
+    opt MULTIPART 分片上传
+        C->>PD: POST /uploads/{uploadId}/parts (单批 ≤ 20 片)
+        PD->>DEP: createUploadPartGrants -> 返回各片预签名 PUT URL
+    end
+    C->>S: 客户端直传对象字节流 (PUT / UploadPart, 绕过业务服务)
+    S-->>C: 200 OK (ETag)
+
+    C->>PD: POST /uploads/{uploadId}/complete (parts?)
+    PD->>DEP: completeUpload (已 AVAILABLE 幂等重放直接重签令牌)
+    DEP->>S: completeMultipart (如需) -> headObject (核验真实大小) -> readRange(0, 16KB)
+    DEP->>DEP: MagicBytesDetector 探测真实 MIME (拦截伪造 HTML/SVG/Script)
+    DEP->>DEP: 原子更新 MediaObject(AVAILABLE) + Session(COMPLETED)，入队缩略图任务
+    DEP-->>C: MediaObjectInfo + 短期 HS256 attachmentToken (TTL 600s)
+
+    C->>PO: TCP/WS CHAT_SEND (携带 attachmentId + attachmentToken)
+    Note over PO: 本地 HS256 零 RPC 验签 attachmentToken (校验 ownerId / mediaId / contentType / exp)
+    PO->>PM: INGRESS -> commitBatch 写入历史与 im_attachment_metadata
+```
+
+### 2.2 `MediaObject` 生命周期状态机
+
+数据库与对象存储不引入分布式 2PC 事务，而是通过 `MediaObjectStatus` 状态机与后台对账/清理实现最终一致：
+
+```mermaid
+stateDiagram-v2
+    [*] --> UPLOADING : "createUpload\n(同步创建 Session OPEN)"
+    UPLOADING --> VERIFYING : "completeUpload 开始核验\n(并发重入返回 MESSAGE_IN_PROGRESS)"
+    VERIFYING --> AVAILABLE : "headObject + MagicBytes 校验通过\n(Session 置 COMPLETED)"
+    VERIFYING --> FAILED : "文件超限 / 魔数不合法 / 存储异常\n(Session 置 ABORTED)"
+    UPLOADING --> FAILED : "abortUpload 主动取消\n(中止分片上传)"
+    UPLOADING --> EXPIRED : "上传会话超 2h 未完成\n(Cleanup 中止分片并收敛)"
+    AVAILABLE --> DELETING : "deleteMedia 或超 24h 未引用清理"
+    EXPIRED --> DELETING : "超 24h 宽限期清理"
+    FAILED --> DELETING : "超 24h 宽限期清理"
+    DELETING --> DELETED : "先删变体与主物理对象，再置 DELETED"
+    DELETING --> FAILED : "物理删除异常，留待后续清理重试"
+```
+
+### 2.3 安全与校验细节
+
+1. **按类型分级的上传体积上限**：图片/语音 `50 MiB`、视频 `1 GiB`、普通文件 `10 GiB`、头像 `10 MiB`；当文件 `≥ 10 MiB` 且底层 Provider 支持分片时自动切换 `MULTIPART`（默认分片 `8 MiB`，自动按 Provider `maxPartCount` 向上对齐分片尺寸）。
+2. **Magic Bytes 真实格式校验**：`VERIFYING` 阶段仅拉取对象前 `16 KiB` 字节（不下载大文件本体），对 `IMAGE` / `AVATAR` / `VOICE` / `VIDEO` 强制要求真实魔数匹配对应大类（允许 `VOICE` 兼容 `audio/webm` / `audio/mp4` 容器），并检测 `<!doctype html`、`<html`、`<svg`、`<script` 等主动标记脚本，拒绝客户端伪造扩展名或 `Content-Type`；通过后以对象存储真实 `contentLength` 与服务端探测的 `mimeType` 回写元数据。
+3. **零 RPC 短期附件令牌（`AttachmentTokenSigner`）**：聊天附件置 `AVAILABLE` 后签发短期 HS256 `attachmentToken`（默认 `600s` TTL，支持 `secret` / `previous-secret` 双密钥轮换），供 `postoffice` 在热发送链路本地验证上传者归属、媒体 ID 与内容类型，零新增 Dubbo / 对象存储 RPC。
+
+---
+
+## 3. 关键路径二：会话级 Fail-Closed 批量下载鉴权
+
+聊天窗口打开时往往需同时加载多条图片或文件消息。`postdepot` 提供单次上限 **50 条** 的批量授权接口（`POST /api/im/media/download-urls`），并支持按 `variant=ORIGINAL | THUMBNAIL` 请求衍生缩略图：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as IM Client
+    participant PD as postdesk
+    participant DEP as postdepot (MediaServiceImpl)
+    participant AUTH as ImConversationMediaAccessAuthorizer
+    participant PM as postmaster (MessageHistoryQueryService)
+    participant PB as postbook (ConversationPermissionService)
+    participant S as ObjectStorageProvider
+
+    C->>PD: POST /api/im/media/download-urls (mediaIds ≤ 50, variant?)
+    PD->>DEP: createDownloadGrants(tenant, userId, mediaIds, variant)
+    DEP->>DEP: 批量加载 MediaObject，过滤 tenant 匹配且状态为 AVAILABLE 的候选集
+    DEP->>AUTH: authorizeBatch(tenant, userId, candidates)
+    Note over AUTH: AVATAR 直接放行；其余进入聊天附件双段鉴权
+    AUTH->>PM: findAttachmentAccessInfos(attachmentIds) (批量查归属会话与撤回态)
+    PM-->>AUTH: Map(mediaId -> conversationId, revoked)
+    Note over AUTH: 未绑定消息仅放行 ownerId，已撤回且开启拦截则拒绝，其余去重收集 conversationIds
+    loop 逐会话实时校验 (零正授权缓存，异常 fail-closed)
+        AUTH->>PB: ConversationPermissionService.check(tenant, userId, convId)
+        PB-->>AUTH: allowed / denied
+    end
+    AUTH-->>DEP: 返回逐项鉴权决策
+    opt variant=THUMBNAIL 且已放行
+        DEP->>DEP: 批量查询 AVAILABLE 的 THUMBNAIL 变体 (未就绪自动回落原图)
+    end
+    DEP->>S: 为放行项签发短期 Presigned GET (TTL 600s) 并注入安全 Content-Disposition
+    DEP-->>C: 逐项返回 downloadUrl + expiresAt (或错误码)
+    C->>S: 客户端直连对象存储 / CDN 下载文件
+```
+
+- **Fail-Closed 鉴权语义**：`postmaster` 或 `postbook` 任一下游 RPC 不可用或抛异常时，一律返回拒绝，绝不降级放行；已撤回消息附件默认禁止签发新链接（`block-revoked-attachments=true`）；退群或被踢成员即时丧失历史附件下载权限。
+- **防存储型 XSS 下载响应头**：
+  - `IMAGE`、`AVATAR`、`VOICE` 及缩略图变体（`THUMBNAIL`）签发 `Content-Disposition: inline`；
+  - `VIDEO` 与 `FILE` 强制签发 `Content-Disposition: attachment; filename*=UTF-8''<encoded>`（文件名经路径穿越 `/`、`\` 与控制字符清洗），阻断浏览器直接渲染上传的 HTML/SVG 触发存储型 XSS。
+- **头像公开直出优化**：配置 `cheeseim.media.storage.avatar-public-base-url` 时，`AVATAR` 直接返回长缓存 CDN 地址（默认 TTL `86,400s`），不消耗对象存储预签名计算。
+
+---
+
+## 4. 关键技术实现：异步加工、孤儿清理与一致性对账
+
+`MediaBackgroundScheduler` 统一编排三类后台治理任务，严格隔离实时收发链路：
+
+```mermaid
+flowchart LR
+    SCH["MediaBackgroundScheduler"] --> W["1. 异步缩略图 Worker\n每 5s 轮询 (无全局锁)"]
+    SCH --> CL["2. 过期与孤儿清理\n每 60s (DistributedLeaseLock 55s)"]
+    SCH --> RC["3. 存储一致性对账\n每 300s (DistributedLeaseLock 55s)"]
+
+    W --> W1["claimDueTasks DB 原子租约 (60s, 20条/批)\n多实例天然水平并发"]
+    W1 --> W2["ImageThumbnailGenerator\n解码前校验 ≤ 40MP 防解压炸弹\n输入 ≤ 20 MiB -> 缩放 ≤ 320px"]
+    W2 --> W3["putObject(_thumb) + 落 im_media_variant\n失败 5s -> 300s 指数退避 (上限 5 次收敛 DEAD)"]
+
+    CL --> C1["expireOpenUploadSessions\n中止超 2h 分片上传 -> EXPIRED"]
+    CL --> C2["purgeExpiredOrFailedObjects\n清理超 24h EXPIRED/FAILED 对象与变体 -> DELETED"]
+    CL --> C3["purgeUnreferencedChatAttachments\n跳过 AVATAR，经 postmaster 确认无引用后再删\n(postmaster 不可用严格 fail-closed)"]
+
+    RC --> R1["reconcileAvailableObjects (100条/批)\nheadObject 抽检存在性与字节长度\n仅输出漂移指标，不做破坏性删除"]
+```
+
+1. **抗解压炸弹的无头缩略图流水线**：
+   - `IMAGE` / `AVATAR` 完成上传并置 `AVAILABLE` 后，由 `MediaTaskWorkerService.enqueueThumbnailTaskIfEligible` 通过 `saveTaskIfAbsent` 幂等入队（入队失败仅记告警，绝不阻断主上传返回）。
+   - `ImageThumbnailGenerator` 在真正分配像素缓冲区（`reader.read(0)`）前先通过 `ImageReader.getWidth/getHeight` 检查总像素数不超过 `40,000,000`（40MP），且拉取源图严格限制 `max-thumbnail-input-bytes = 20 MiB`，防止恶意高压缩比图片炸弹引发 OOM；等比缩放到最长边 `≤ 320px`（带透明通道输出 PNG，否则 JPEG），并顺便补齐原图缺失的 `width`/`height` 元数据。
+   - 失败按 `base=5s → max=300s` 指数退避重试，达 `5` 次收敛 `DEAD`；缩略图不可用时下载接口自动回落原图，不影响主业务。
+2. **先删物理对象再置 `DELETED`**：无论是主动 `deleteMedia`、清理过期/失败对象，还是清理超宽限期的未引用聊天附件，均按 `DELETING` → 删除所有关联 `MediaVariant` 物理对象 → 删除主 `MediaObject` 物理对象 → 置 `DELETED` 的顺序执行，物理删除异常时保留状态供后续重试，杜绝存储泄漏。
+3. **可选启动建桶（`MediaBucketInitializer`）**：生产公有云应用账号通常无建桶权限，因此 `auto-create-buckets` 默认 `false`；开发或自建 MinIO/Ceph 环境设为 `true` 时，启动完成自动幂等初始化所有已引用的 `(storageProfile, bucket)` 组合。
+
+---
+
+## 5. 配置矩阵、探针、指标与架构红线
+
+### 5.1 运行形态与探针
+
+- **进程装配**：独立启动类 `PostDepot` 加载 `application-postdepot.yml`（合并 `base/storage.yml`、`base/object-storage.yml`、`shared/attachment-token.yml`、`modules/postdepot.yml` 与 `profiles/cluster.yml`）。
+- **端口与存储域**：内部 HTTP `18086`、管理端口 `19086`、Dubbo `20886`；存储域启用 `cheeseim.storage.enabled-domains: business`，`/actuator/health/readiness` 检查 `readinessState,storage,redis`。
+
+### 5.2 核心参数对照表
+
+| 配置键 | 默认值 | 说明 |
+| --- | --- | --- |
+| `cheeseim.object-storage.default-profile` / `providers.primary.provider` | `primary` / `s3` | 默认对象存储逻辑 Profile 与实现类型（`s3` / `local`） |
+| `cheeseim.media.storage.auto-create-buckets` | `false` | 启动时是否自动建桶（生产默认关闭） |
+| `cheeseim.media.storage.avatar-bucket` | `cheeseim-avatar` | 头像独立隔离桶（可选配 `avatar-public-base-url` 与 `86400s` 公开缓存） |
+| `cheeseim.media.attachment-token.ttl-seconds` | `600` | 短期 HS256 附件发送令牌 TTL（支持 `secret` / `previous-secret` 轮换） |
+| `cheeseim.media.upload.max-{image,voice,video,file,avatar}-bytes` | `50M / 50M / 1G / 10G / 10M` | 五类媒体单文件体积上限 |
+| `cheeseim.media.upload.multipart-threshold-bytes` / `part-size-bytes` | `10 MiB` / `8 MiB` | 分片阈值与默认分片大小（单次最多授权 `20` 片） |
+| `cheeseim.media.upload.session-expiration-seconds` | `7200` | 上传会话有效期（2 小时） |
+| `cheeseim.media.download.url-expiration-seconds` / `max-batch-size` | `600` / `50` | 预签名下载链接 TTL（10 分钟）与单次批量上限 |
+| `cheeseim.media.download.block-revoked-attachments` | `true` | 消息撤回后是否禁止签发新下载链接 |
+| `cheeseim.media.cleanup.interval-ms` / `unreferenced-grace-seconds` | `60000` / `86400` | 孤儿与过期会话清理周期（60s）与未引用宽限期（24h） |
+| `cheeseim.media.worker.poll-interval-ms` / `lease-millis` / `max-retries` | `5000` / `60000` / `5` | 缩略图 worker 轮询、租约与最大重试（退避 `5s~300s`） |
+| `cheeseim.media.worker.thumbnail-max-dimension` / `max-input-bytes` / `max-input-pixels` | `320px` / `20 MiB` / `40MP` | 缩略图边长上限与抗解压炸弹输入限制 |
+| `cheeseim.media.reconcile.interval-ms` / `batch-size` | `300000` / `100` | 数据库与对象存储一致性巡检周期（5 分钟）与每批抽检量 |
+
+### 5.3 关键指标与架构红线
+
+- **Micrometer 指标**：`cheeseim_media_upload_total{media_type,mode,result}`、`cheeseim_media_download_grant_total{result}`、`cheeseim_media_task_total{task_type,result}`、`cheeseim_media_task_duration`、`cheeseim_media_orphan_cleanup_total{result}`、`cheeseim_media_reconcile_scanned_total`、`cheeseim_media_reconcile_drift_total{reason}`。
+
+<Pitfall title="不可破坏的架构红线">
+1. 生产链路严禁经 `postdesk`、`postoffice` 或 `postdepot` 代理大文件字节流，客户端必须通过短期预签名 URL 直传/直下对象存储；禁止在消息载荷中存储永久对象 URL、存储密钥或 `providerUploadId`。
+2. `postdepot` 源码严禁直接 import `com.cheeseocean.im.objectstorage.*` 或任何云厂商 SDK（由 `verifyObjectStorageArchitectureBoundary` 门禁校验）。
+3. 严禁使用 `@Transactional`，所有多表原子操作统一经 `PersistenceTransactionExecutor` 提交；未引用附件清理在 `postmaster` 不可用时必须严格 fail-closed。
+</Pitfall>
+
+---
 
 ## 相关文档
 
 - 权威设计源：`server/services/postdepot/ARCH.md` 与 `server/docs/architecture/MEDIA_STORAGE.md`
+- 存储适配层：[可插拔存储层](/docs/server/storage)
+- 上下游关联：[postdesk 深度设计](/docs/server/postdesk) · [postoffice 深度设计](/docs/server/postoffice) · [postmaster 深度设计](/docs/server/postmaster) · [postbook 深度设计](/docs/server/postbook)

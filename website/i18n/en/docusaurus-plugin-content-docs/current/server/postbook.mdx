@@ -1,30 +1,288 @@
 ---
 title: postbook
-description: Core business service managing users, friends, blacklist, groups, incremental conversation sync, read/delivery watermarks, and real-time permission checks.
+description: Business state and social directory service featuring incremental conversation sync with bounded self-healing, unified visibility resolution, read/delivery watermark state machines, split access/send permissions, and versioned group membership transactions.
 ---
 
 # postbook <StatusBadge status="validated" />
 
 <Intro>
-`postbook` is CheeseIM's hub for business state and social relationships, acting as a Dubbo provider for users, friends, blacklists, groups, conversation metadata, and the control-event outbox.
+`postbook` is CheeseIM's core business-state and social-relationship service. Exposed as a Dubbo provider, it owns user profiles and security watermarks, bidirectional friendships and blacklists, groups with versioned membership snapshots, private conversation views and incremental version sync, device-level delivery and user-level read high-watermarks, control-event outboxes, and real-time permission checks.
 </Intro>
 
-## Core Responsibilities
+<YouWillLearn>
+- `postbook`'s business-domain boundaries, subpackages, and core collaborators
+- Critical path 1: incremental conversation sync (version anchor & late-commit grace window) and bounded sync-time self-healing
+- Critical path 2: message gap pulling, unified visibility resolution (including `SUPER_GROUP` support), and batched cold unread recount
+- Critical path 3: `CHAT_DELIVERY` and `CHAT_READ` high-watermark write-behind buffers and control-event outbox loop
+- Split access vs. send permission models, versioned group transactions (auto-upgrade to `SUPER_GROUP`), and post-commit cache invalidation
+</YouWillLearn>
 
-1. **Social & Group Domains**: Maintains user profiles, bidirectional friendships and request workflows, blacklist blocks, group metadata, and membership snapshots versioned by `(groupId, membershipVersion)` (supporting both normal groups and super groups).
-2. **Zero-Cache Real-Time Permission Checks**: Exposes a single aggregated permission RPC for the gateway send path that checks sender ban status, blacklists, friendship status, and group membership/mute status in real time, guaranteeing that blocks and group kicks take effect immediately.
-3. **Incremental Conversation Sync & Version Log**: `ConversationVersionSyncCoordinator` merges read-state changes and updated conversation IDs, performing permission filtering in a single `filterAccessible` call; the underlying version cursor is advanced in batches via `JdbcConversationVersionLogRepository.appendBatch`.
-4. **Read/Delivery State & Async Control-Event Outbox**: `ReadStateAsyncEventWriter` coalesces small recipient fanouts (≤200) into batched writes to the control-event table (`appendBatch`) and falls back to per-item writes on failure, preventing high-frequency read receipts from overwhelming the database.
-5. **History Pull Guardrails**: `ConversationSyncServiceImpl` caps total messages returned across multi-conversation backfill requests (`MAX_TOTAL_PULLED_MESSAGES = 500`), preventing oversized payloads and long transactions during reconnect storms.
-6. **Post-Commit Cache Invalidation Compensation**: `PostCommitCacheInvalidator` invalidates Redis cache entries in batches after transaction commit; if a batch invalidation fails, the entire batch is enqueued into a backoff compensation queue instead of degrading into thousands of serial `evict` calls.
+---
 
-## Storage & Dependency Boundaries
+## 1. Architectural Positioning & Collaborators
 
-- `cheeseim.storage.enabled-domains: business` (connects only to the business database; never writes message history chunks directly)
-- `HistoryQueryService` caps history queries at `findCommittedMaxSeq` in the same read view and applies deletion and membership visibility limits.
-- Exposes Dubbo RPC and internal management probes (listener ports configurable; `readiness` checks `readinessState,storage,redis`)
+`postbook` connects exclusively to the `business` storage domain (PostgreSQL primary; MySQL / MongoDB adapters). It **does not store message history** (owned by [`postmaster`](/docs/server/postmaster)), **does not manage persistent client connections** (owned by [`postoffice`](/docs/server/postoffice)), and **never accepts HTTP DTOs** (confined to [`postdesk`](/docs/server/postdesk)).
+
+| Package / Component | Responsibility |
+| --- | --- |
+| `ConversationServiceImpl` + collaborators | Conversation facade coordinating `ConversationViewCache` (`PostCommitCacheInvalidator`), `ConversationVersionSyncCoordinator` (incremental/full sync), `ConversationSettingsMutationService` (view creation, serialized deletion, bounded self-healing), and `ConversationControlEventPublisher` |
+| `ConversationSyncServiceImpl` + `ConversationVisibilityResolver` | `maxSeq` queries, read snapshots, batched cold unread recount, and multi-conversation range pulls; `ConversationVisibilityResolver` acts as the single visibility source of truth across single, batch, pull, read, and delivery paths |
+| `ReadStateServiceImpl` / `DeliveryStateServiceImpl` | User-level `CHAT_READ` and device-level `CHAT_DELIVERY` monotonic watermark progression, sharded write-behind persistence (`ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter`), and control-event outbox dispatch (`ReadStateAsyncEventWriter` / `DeliveryNotificationBatchDispatcher` / `ControlEventDeliveredBatchWriter`) |
+| `ConversationPermissionServiceImpl` | Single source of truth for conversation access permissions: zero positive-grant caching, real-time fail-closed validation of `s:/n:` ownership and `g:/ng:` membership plus `group_member_epoch` open intervals |
+| `MessageSendPermissionServiceImpl` / `GroupMessageSendPermissionServiceImpl` | Send-permission aggregators: direct-chat single-RPC aggregation (blacklist short-circuit + global/conversation receive options); group-chat L1 + single-flight + L2 versioned cache for group status, membership, mute state, and fanout type |
+| `GroupMembershipCommandServiceImpl` / `GroupMembershipQueryServiceImpl` | Unified write/read entry points for group lifecycle and membership; atomically updates members, `group_member_epoch`, `membershipVersion`, and normal-group conversation views in one local transaction, auto-upgrading to `SUPER_GROUP` past threshold |
+| `FriendRelationServiceImpl` / `UserServiceImpl` / `UserSecurityServiceImpl` | Bidirectional friendship write-fanout, unidirectional blacklists, user profiles/global receive options, and ban/revocation watermarks |
+| `PostBookDiagnosticsProvider` | Read-only diagnostics exposing user security state (`banned`, `tokenVersion`, `revokedBeforeMs`) without plaintext leakage |
+
+```mermaid
+classDiagram
+    class ConversationServiceImpl {
+        +syncConversations(userId, versionId, version, idHash)
+        +deleteConversation(userId, conversationId)
+        +setConversations(userId, reqs)
+    }
+    class ConversationVersionSyncCoordinator {
+        +syncConversations(owner, versionId, version, idHash)
+        -resolveFullSyncSafeVersion(owner, anchor, now)
+    }
+    class ConversationSettingsMutationService {
+        +ensureSingleChatConversations(reqs)
+        +createGroupConversationsInCurrentTransaction(groupId, convId, members, plan)
+        +deleteConversation(owner, convId)
+        +reconcileMissingViewsForUser(owner)
+    }
+    class ConversationSyncServiceImpl {
+        +getConversationMaxSeqs(userId, convIds)
+        +getConversationReadSnapshots(userId, convIds)
+        +pullMessagesBySeqRanges(userId, ranges, limit)
+    }
+    class ConversationVisibilityResolver {
+        +resolveSingle(userId, convId, historySvc)
+        +resolveBatch(userId, convIds, historySvc)
+    }
+    class ReadStateServiceImpl {
+        +acknowledge(userId, convId, readSeq)
+    }
+    class DeliveryStateServiceImpl {
+        +acknowledge(userId, deviceId, convId, maxDeliveredSeq, opId)
+    }
+    class ConversationPermissionServiceImpl {
+        +check(req) PermissionCheckResult
+        +filterAccessible(userId, convIds) Set~String~
+    }
+    class GroupMembershipCommandServiceImpl {
+        +createGroup(group, members)
+        +inviteMembers(groupId, operator, members)
+        +dismissGroup(groupId)
+    }
+    class GroupMessageSendPermissionServiceImpl {
+        +check(req) GroupMessageSendPermissionResult
+    }
+
+    ConversationServiceImpl --> ConversationVersionSyncCoordinator : Incremental & full sync
+    ConversationServiceImpl --> ConversationSettingsMutationService : View lifecycle mutations
+    ConversationVersionSyncCoordinator --> ConversationPermissionServiceImpl : Real-time permission filter
+    ConversationSyncServiceImpl --> ConversationVisibilityResolver : Visible watermarks & version ranges
+    ReadStateServiceImpl --> ConversationVisibilityResolver : Auth & upper-bound clamp
+    DeliveryStateServiceImpl --> ConversationVisibilityResolver : Auth & upper-bound clamp
+    GroupMembershipCommandServiceImpl --> ConversationSettingsMutationService : In-tx normal-group views
+```
+
+---
+
+## 2. Critical Path 1: Incremental Conversation Sync & Bounded Self-Healing
+
+### 2.1 Conversation Metadata Entities
+
+| Entity | Primary Key / Retention | Purpose |
+| --- | --- | --- |
+| `UserConversation` | `(ownerUserId, conversationId)` | Private per-user conversation view (pin, mute, unread snapshot, cleanup settings); `findAll` hard-capped at `5,000` rows |
+| `ConversationVersionCursor` | `ownerUserId` (never expires) | Atomically allocates monotonic per-user versions and persists `(versionId, latestVersion, updatedAt)` anchor independently of log retention |
+| `ConversationVersionLog` | `(ownerUserId, versionId, version)`, default `30d` retention | Change stream (`INSERT` / `UPDATE` / `DELETE` / `READ_STATE_UPDATED`) with `(ownerUserId, idempotencyKey)` uniqueness to suppress duplicate version bumps |
+
+- **Write-amplification control**: Single-record writes atomically increment the cursor without a probe read; group creation and batch invites use `createIfAbsentBatch` and `ConversationVersionLogRepository.appendBatch` inside one local transaction instead of O(N) serial DB round-trips.
+
+### 2.2 Incremental Sync & Late-Commit Grace Window
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client / postdesk
+    participant CS as ConversationServiceImpl
+    participant MUT as ConversationSettingsMutationService
+    participant SYNC as ConversationVersionSyncCoordinator
+    participant PERM as ConversationPermissionServiceImpl
+    participant DB as Business Storage (Cursor / Log / View)
+
+    C->>CS: syncConversations(userId, versionId, version, idHash)
+    CS->>MUT: reconcileMissingViewsForUser(userId) bounded continuation scan
+    Note over MUT: At most 2 pages (200 each), 400 raw items, 200 repair candidates, independent CAS checkpoint after commits
+    CS->>SYNC: syncConversations(userId, versionId, version, idHash)
+    SYNC->>DB: Load ConversationVersionAnchor and current idHash
+    alt versionId mismatch / out-of-range version / same version with idHash mismatch
+        SYNC->>SYNC: resolveFullSyncSafeVersion (stop before active 5s late-commit tail gap)
+        SYNC->>DB: findAll(userId) (cap 5,000)
+        SYNC->>PERM: filterAccessible real-time permission filter
+        SYNC-->>C: full=true snapshot + safe version
+    else Valid incremental window
+        SYNC->>DB: findAfter(versionId, version, limit=200)
+        alt Gap > 2,000 versions or hole older than 5s grace window
+            SYNC->>PERM: Fallback to full sync with real-time filter
+            SYNC-->>C: full=true snapshot
+        else Contiguous prefix valid (or hole within 5s grace window)
+            SYNC->>PERM: Filter incremental entries in real time
+            SYNC-->>C: full=false (insert / update / delete / readStateChangedIds)
+        end
+    end
+```
+
+### 2.3 Bounded Sync-Time Self-Healing (`reconcileMissingViewsForUser`)
+
+If a stale Redis `conv:view_ready` token caused a conversation view to be skipped, the sync entry point repairs missing views directly from persisted business facts:
+
+1. **Primary-key continuation scan**: Resumes from the per-user checkpoint in `(user_id, conversation_id)` sync-point order, capped at **2 pages of 200 rows (400 raw entries)** and **200 repair candidates** per request, wrapping around at the tail so newly inserted earlier entries remain reachable.
+2. **Eligibility & concurrency isolation**: Keeps missing views where `max_seq > max(deleted_seq, min_seq)` or hot `uc:max` exceeds a non-zero `deleted_seq`; validates real-time permissions and `NORMAL_GROUP` type before opening the write transaction, then locks `sync_point` rows (`lockByKeys`) inside the transaction to re-check delete/clear boundaries before conditional view insert + `INSERT` version log.
+3. **Decoupled checkpoint advance**: Each page's view and log transaction commits first; only after all pages succeed does a single revision-CAS write advance the checkpoint. Any error preserves the prior cursor and crash replays remain idempotent.
+
+---
+
+## 3. Critical Path 2: Message Range Pull, Visibility Resolution & Exact Unread
+
+`ConversationSyncServiceImpl` combines `ConversationVisibilityResolver` with `postmaster`'s `MessageHistoryQueryService` (`retries = 0`) under strict anti-amplification budgets:
+
+```mermaid
+flowchart TD
+    REQ["pullMessagesBySeqRanges(userId, ranges, limitPerConv)"] --> VIS["ConversationVisibilityResolver.resolveBatch\nReal-time ownership & group membership filter"]
+    VIS --> AUTH{"Authorized AND\nvalid seq range?"}
+    AUTH -->|"No (fail-closed)"| EMPTY["Return empty list + completed=true\nDo not leak conversation existence"]
+    AUTH -->|"Yes"| CAP1{"Planned conversations ≥ 50?"}
+    CAP1 -->|"Yes"| TRUNC1["Mark completed=false\nfor client follow-up batch"]
+    CAP1 -->|"No"| CLAMP["Clamp visible window:\nbegin = max(req.begin, minSeq + 1)\nend = min(req.end, publishedMaxSeq)\nattach group_member_epoch ranges"]
+    CLAMP --> HIST["Call postmaster MessageHistoryQueryService (retries=0)\nper-conversation limit ≤ 200"]
+    HIST --> CAP2{"Accumulated response hits\n500 messages OR 2 MiB byte budget?"}
+    CAP2 -->|"Yes"| TRUNC2["Truncate at real coveredEndSeq\nMark remaining conversations completed=false"]
+    CAP2 -->|"No"| DONE["Return messages with real coveredEndSeq / completed"]
+```
+
+- **Single visibility source of truth (`ConversationVisibilityResolver`)**:
+  - Read paths never read `ConversationSequenceRepository.getMaxSeq` (uncommitted upper bound); all reads clamp to `publishedMaxSeq`.
+  - **Row-less `SUPER_GROUP` support**: Ignores stale per-user `uc:max` / `sync_point.max_seq` and legacy `uc:unread`, validating `conv:pubState` against `group_member_epoch` visible version ranges (falling back to `MessageHistoryQueryService.findMaxPersistedSeq/Batch`). Active supergroup members can query watermarks, pull history, and ACK read/delivery even without a persisted `UserConversation` row.
+- **Batched cold unread recount (`getConversationReadSnapshots`)**:
+  - Regular conversations read hot unread counts first (including exact `0`). When hot unread is missing and `maxSeq > readSeq`, up to **20 cold conversations** per request are coalesced into a single `MessageHistoryQueryService.countUnreadMessagesBatch` (`retries = 0`) call and backfilled via CAS `warmUnreadState`.
+  - `SUPER_GROUP` skips `warmUnreadState` and runs batched exact recount over visible member version ranges.
+
+---
+
+## 4. Critical Path 3: Delivery & Read High-Watermark State Machines
+
+Device-level `CHAT_DELIVERY` (`DeliveryStateServiceImpl`) and user-level `CHAT_READ` (`ReadStateServiceImpl`) share a **Redis Lua monotonic progression + sharded write-behind persistence + control-event outbox** architecture:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PO as postoffice (statusExecutor)
+    participant SVC as ReadStateServiceImpl / DeliveryStateServiceImpl
+    participant VIS as ConversationVisibilityResolver
+    participant R as Redis (Lua Monotonic Watermark)
+    participant DBW as ShardedAsyncBatchWriter (ReadSeq / DeliverySeq)
+    participant EVW as ReadStateAsyncEventWriter / DeliveryNotificationBatchDispatcher
+    participant DB as Business Storage (outbox / sync_point)
+    participant PMN as postman (ControlNotificationDispatcher)
+
+    PO->>SVC: acknowledge(userId, convId, seq)
+    SVC->>VIS: Real-time auth and publishedMaxSeq upper bound
+    SVC->>R: Monotonic Lua advance (bounded = min(reqSeq, publishedMaxSeq))
+    alt Stale out-of-order ACK (bounded below current watermark)
+        SVC-->>PO: Short-circuit unchanged
+    else Watermark advanced OR same-watermark idempotent repair (reqSeq ≥ current)
+        SVC->>DBW: Enqueue sharded write-behind buffer (max aggregation per userId)
+        SVC->>EVW: Enqueue async control-event writer (deterministic key read:{u}:{c}:{seq})
+        SVC-->>PO: Return updated watermark ACK immediately
+        par Async batch persistence & online notification
+            DBW->>DB: 15ms batch flush via GREATEST / $max (zero unreadCount only when caught up)
+        and
+            EVW->>DB: appendBatch to conversation_control_event (7d TTL)
+            EVW->>PMN: dispatchBatch online direct push
+            alt All online targets accepted
+                EVW->>DB: ControlEventDeliveredBatchWriter batch-marks DELIVERED
+            else Any offline or failed target
+                Note over EVW,DB: Remains PENDING for postman ControlEventDeliveryScheduler & /control-events
+            end
+        end
+    end
+```
+
+### Key Engineering Invariants
+
+1. **Zero history scan on group partial reads**: `ReadStateServiceImpl.acknowledge` calls `postmaster.countUnreadMessages` synchronously only for partial private-chat reads. **Group partial reads skip history scans** to prevent active large groups from saturating history storage, and group read notifications sync only to the reader's own devices.
+2. **Sender hotspot spreading & strict error propagation**: `DeliveryNotificationBatchDispatcher` shards by `senderUserId|conversationId` to break single-sender hotspots before calling `dispatchBatch`. Outbox write failures propagate to trigger `ShardedAsyncBatchWriter` backoff retries (`ReadStateAsyncEventWriter` retries failed per-item DB writes up to 3 times) rather than silently dropping offline sender receipts.
+3. **Graceful-shutdown drain cap**: All 5 `ShardedAsyncBatchWriter` instances (`ReadSeq`, `DeliverySeq`, `ReadStateAsyncEvent`, `DeliveryNotification`, `ControlEventDelivered`) cap per-writer shutdown wait at **`5s`** so sequential draining fits cleanly inside Kubernetes's 30s termination grace period.
+
+---
+
+## 5. Core Implementation 1: Split Access vs. Send Permission Models
+
+| Permission Service | Callers & Scope | Caching Strategy & Invariants |
+| --- | --- | --- |
+| **`ConversationPermissionServiceImpl`** | Conversation reads/sync, read/delivery ACK, history pull, `postdepot` download auth | **Zero positive caching, real-time fail-closed**: O(1) canonical ownership check for `s:/n:`; live `group_member` query (`findInGroups` using `(user_id, group_id)` covering index) plus open `group_member_epoch` check (`leftVersionExclusive == Long.MAX_VALUE`) for `g:/ng:`. Kicks/leaves take effect immediately; storage errors deny |
+| **`MessageSendPermissionServiceImpl`** | `postoffice` / `postmaster` direct-chat send gate | **In-process single aggregation**: Checks blacklist first (short-circuiting `BLOCK` before fetching receive options), then loads target global and conversation receive options in one Dubbo RPC |
+| **`GroupMessageSendPermissionServiceImpl`** | `postoffice` single-sender / `postmaster` batched per-group send gate | **L1 + Single-Flight + L2 versioned cache**:<br/>1) `GroupPermissionMetadataCache` caches group existence, status, `groupType`, and `membershipVersion` (L1 `3s ± 20%` jitter + single-flight + L2 `30s` Redis) and verifies group status first;<br/>2) Per-sender snapshots cache under `group:send-permission:v2:{group-send:<sha256>}:{membershipVersion}:{senderSha256}` (TTL `30s`), sharing a per-group Redis Cluster hash tag for single-slot batch `MGET`; membership mutations bump `membershipVersion` to isolate stale keys naturally |
+
+---
+
+## 6. Core Implementation 2: Group Membership Transactions, Delete Serialization & Post-Commit Invalidation
+
+```mermaid
+flowchart LR
+    CMD["GroupMembershipCommandServiceImpl\ncreate / invite / kick / quit / dismiss"] --> CHECK{"NORMAL_GROUP AND\nmember count > 500?"}
+    CHECK -->|"Yes"| UPGRADE["Auto-upgrade to SUPER_GROUP in same tx\nForbid all-member view fanout"]
+    CHECK -->|"No"| NORMAL["Keep NORMAL_GROUP"]
+    UPGRADE --> TX["PersistenceTransactionExecutor single local tx\nUpdate Group + GroupMember + GroupMemberEpoch\nIncrement membershipVersion"]
+    NORMAL --> TX
+    TX -->|"NORMAL_GROUP create / join only"| VIEW["In-tx call ConversationSettingsMutationService\ncreateIfAbsentBatch + appendBatch INSERT logs"]
+    TX -->|"afterCommit"| EVICT["Evict GroupPermissionMetadataCache\n+ PostCommitCacheInvalidator per-region evict\n(failures enqueue bounded exponential retry)"]
+    VIEW --> EVICT
+```
+
+1. **Auto-upgrade & zero cross-RPC split-brain**: When group creation or member addition pushes a `NORMAL_GROUP` beyond `cheeseim.business.group.normal-max-members` (default `500`), it upgrades atomically to read-fanout `SUPER_GROUP` inside the same local transaction. Normal groups create initial/new member views in-process inside that transaction via `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction`, eliminating cross-RPC partial-commit windows.
+2. **Bidirectional friendship atomicity**: `FriendRelationServiceImpl.acceptFriendRequest` updates request status and writes both directional edges inside one `PersistenceTransactionExecutor` transaction, dispatching notifications and cache invalidations after commit.
+3. **Delete vs. message-driven creation serialization**: `ConversationSettingsMutationService.deleteConversation` records `deleted_seq` solely from the user's own provable progress (never reading global `conv:maxSeq` or mutating `max_seq`), pre-writes `DEL:*` before commit to block concurrent `conv:view_ready` writes (cleaning up in `finally` on rollback), and writes `D:*` after commit. Message-driven creation locks `sync_point` rows (`lockByKeys`) inside the write transaction and enforces `triggerSeq > max(deleted_seq, min_seq)`.
+4. **Post-commit cache invalidation & stampede protection**:
+   - All business caches go through `common-core` `CacheStore` (`CacheRegion`: user profile/receiveOpt `5m`, friendships `10m`, conversation views `12h`); `RedisCacheRegion` embeds in-process single-flight coalescing and `±10%` TTL jitter for TTLs `≥ 10s`.
+   - `PostCommitCacheInvalidator` isolates invalidations per region after commit, coalescing failed `(region, key)` entries into a bounded exponential-backoff retry queue without rolling back committed transactions.
+
+---
+
+## 7. Configuration Matrix, Probes & Guardrails
+
+### 7.1 Runtime & Probes
+
+- **Bootstrap**: `PostBook` loads `application-postbook.yml` (importing `base/storage.yml` and `profiles/cluster.yml`).
+- **Ports & storage domain**: HTTP `18085`, management `19085`, Dubbo `20885`; `cheeseim.storage.enabled-domains: business`, `/actuator/health/readiness` checks `readinessState,storage,redis`.
+
+### 7.2 Key Bounds & Defaults
+
+| Parameter / Constant | Default | Purpose |
+| --- | --- | --- |
+| `cheeseim.business.group.normal-max-members` | `500` | Write-fanout member cap before auto-upgrading to `SUPER_GROUP` |
+| `cheeseim.storage.retention.version-log-days` | `30` | Retention days for `conversation_version_log` |
+| `cheeseim.delivery-state.control-event-ttl-days` | `7` | Retention days for delivery/read control-event outbox |
+| `VERSION_SYNC_LIMIT` / `MAX_PAGINATED_INCREMENTAL_GAP` | `200` / `2,000` | Incremental sync page size and max paginated catch-up span |
+| `MAX_SYNC_RECONCILE_PAGES` / `MAX_SYNC_RECONCILE_LIMIT` | `2` / `200` | Bounded self-healing page limit and repair candidate budget |
+| `MAX_PULL_CONVERSATIONS_PER_CALL` / `MAX_TOTAL_PULLED_MESSAGES` / byte budget | `50` / `500` / `2 MiB` | Triple anti-amplification budget on `pullMessagesBySeqRanges` (`limit ≤ 200` per conv) |
+| `MAX_COLD_UNREAD_RECOUNTS_PER_CALL` | `20` | Max cold conversations recounted per read-snapshot call |
+| `UserConversationRepository.findAll` cap | `5,000` | Hard upper bound on full conversation listing per user |
+
+<Pitfall title="Non-Negotiable Architectural Guardrails">
+1. Never use `@Transactional` or import `org.springframework.transaction.*` in `postbook` (enforced by `verifyBusinessStorageArchitectureBoundary`); wrap all multi-entity writes in `PersistenceTransactionExecutor.execute(...)`.
+2. Never inject raw Redis clients into business services; use `CacheStore.region(...)`. Never add positive-grant caching to `ConversationPermissionServiceImpl`.
+3. Never read `ConversationSequenceRepository.getMaxSeq` on read paths or read global `conv:maxSeq` during `deleteConversation`.
+</Pitfall>
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postbook/ARCH.md` and `server/services/postbook/docs/DESIGN.md`
-- Table schemas: [Database Schema Reference](/docs/reference/database-schema)
+- Storage & schema: [Pluggable Storage Layer](/docs/server/storage) · [Database Schema Reference](/docs/reference/database-schema)
+- Neighboring services & flows: [postdesk](/docs/server/postdesk) · [postmaster](/docs/server/postmaster) · [Read Receipt Flow](/docs/concepts/read-receipt-flow)

@@ -1,34 +1,292 @@
 ---
 title: postdepot
-description: Parcel depot (media & object storage service) providing presigned direct upload/download, magic-bytes verification, conversation-level access authorization, async thumbnails, and orphan cleanup.
+description: Media lifecycle and object-storage management service featuring presigned direct upload/download, Magic Bytes verification, zero-RPC attachment tokens, fail-closed conversation download auth, async thumbnail workers, and orphan governance.
 ---
 
 # postdepot <StatusBadge status="validated" />
 
 <Intro>
-`postdepot` is the **parcel depot** of CheeseIM's postal-domain architecture, owning the full lifecycle of rich media and file attachments. It strictly separates control and data planes: clients upload and download large binaries directly against object storage (S3-compatible or local dev adapter) via short-lived presigned URLs without proxying media bytes through `postdesk` or `postoffice`.
+`postdepot` manages the full lifecycle of rich-media and attachment objects in CheeseIM. Built around **control-plane / data-plane separation** and **vendor-agnostic object storage SPI**, it issues short-lived presigned URLs so clients transfer large files directly with object storage (S3-compatible or local dev adapter) without proxying byte streams through `postdesk` or `postoffice`. Upon verification, it signs short-lived HS256 `attachmentToken`s for zero-RPC gateway checks and enforces fail-closed conversation-level download authorization.
 </Intro>
 
-## Core Responsibilities
+<YouWillLearn>
+- Object-storage SPI isolation and decoupling between physical `MediaObject`s and message `AttachmentMetadata` references
+- Critical path 1: presigned PUT/Multipart upload, 16 KiB `MagicBytesDetector` inspection, `MediaObject` state machine, and zero-RPC `attachmentToken` verification
+- Critical path 2: fail-closed batched download grants (up to 50 items), thumbnail variant fallback, and anti-XSS `Content-Disposition` headers
+- Async anti-decompression-bomb thumbnail generation, expired-session/orphan cleanup, storage drift reconciliation, and optional bucket initialization
+- Configuration matrix, probes, Micrometer metrics, and architectural guardrails
+</YouWillLearn>
 
-1. **Upload Sessions & Short-Lived Attachment Tokens**:
-   - Exports `@DubboService MediaService` via `MediaServiceImpl` for single-shot and multipart upload initiation, part presign grants, and completion verification;
-   - Mints short-lived HS256 `attachmentToken`s (default 10m TTL) upon completion so `postoffice` verifies attachment send eligibility locally with zero RPC calls before admitting frames to `INGRESS`.
-2. **Magic-Bytes Content Sniffing**:
-   - `MagicBytesDetector` inspects object header bytes to validate real MIME types and block spoofed `Content-Type` headers.
-3. **Fail-Closed Conversation Download Authorization**:
-   - `ImConversationMediaAccessAuthorizer` combines attachment ownership and revocation snapshots from `postmaster` with real-time conversation membership checks from `postbook` (`ConversationPermissionService`), refusing download URLs for revoked messages or non-members.
-4. **Async Media Processing & Lifecycle Governance**:
-   - `MediaTaskWorkerService` coordinates `DistributedLeaseLock` and `ImageThumbnailGenerator` to generate bounded thumbnails with exponential backoff retries;
-   - `MediaOrphanCleanupService` and `MediaReconciliationService` periodically reconcile dangling multipart uploads and prune expired or unreferenced objects (deleting object storage blobs before marking `DELETED`).
+---
 
-## Module Boundaries & Wiring
+## 1. Architectural Positioning, Object-Storage SPI & Collaborators
 
-- **Entrypoint**: `com.cheeseocean.im.postdepot.PostDepot`
-- **Default Ports**: HTTP `18086` (internal) / Management `19086` / Dubbo `20886`
-- **Storage Domain**: `cheeseim.storage.enabled-domains: business` (`im_media_object` / `im_media_upload_session`)
-- **Object Storage SPI**: Compiles only against `common-core`'s `ObjectStorageProvider` port; `object-storage-s3` and `object-storage-local` are wired via `runtimeOnly` and enforced by `verifyObjectStorageArchitectureBoundary`.
+`postdepot` stores media metadata (`im_media_object`, `im_media_upload_session`, `im_media_variant`, `im_media_task`) in the `business` storage domain, while message-to-attachment bindings (`im_attachment_metadata`) and recall state (`im_message_mutation`) belong to [`postmaster`](/docs/server/postmaster) and live conversation access permissions belong to [`postbook`](/docs/server/postbook).
+
+- **Zero vendor SDK leakage**: Compiles strictly against `common-core`'s `ObjectStorageProvider` SPI and `ObjectStorageProviderRegistry`. Direct imports of `com.cheeseocean.im.objectstorage.*` or AWS/MinIO SDKs are forbidden and enforced by `verifyObjectStorageArchitectureBoundary`. At runtime, `runtimeOnly` wires `object-storage-s3` (AWS SDK v2 supporting Ceph RGW, MinIO, S3, OSS, and COS with separate internal `endpoint` and client-facing `public-endpoint`) or `object-storage-local`.
+- **Avatar vs. private attachment bucket isolation**: Supports per-`MediaType` profile and bucket routing. `AVATAR` defaults to a dedicated `cheeseim-avatar` bucket (optionally served via `avatar-public-base-url` CDN), while private chat attachments remain in private buckets behind short-lived presigned URLs.
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `MediaServiceImpl` | `postdepot/service` | `@DubboService MediaService`: upload session creation (PUT/Multipart), part presigning, idempotent completion, `attachmentToken` issuance, single/batch download grants, and media deletion |
+| `ImConversationMediaAccessAuthorizer` | `postdepot/service` | Two-stage fail-closed download authorizer combining `postmaster` attachment/revoke snapshots with live `postbook` `ConversationPermissionService` checks |
+| `MagicBytesDetector` | `postdepot/service` | Inspects only the first `16 KiB` header bytes to verify true MIME type (PNG / JPEG / GIF / WebP / BMP / HEIC / AVIF / MP4 / WebM / OGG / MP3 / WAV / FLAC / PDF / ZIP / GZIP) and block spoofed HTML/SVG/Script payloads |
+| `MediaTaskWorkerService` | `postdepot/service` | Horizontally scalable async worker using DB atomic lease claims for thumbnail variant generation, exponential backoff retry, and `DEAD` convergence |
+| `ImageThumbnailGenerator` | `postdepot/service` | Pure-JDK headless resizer (`java.awt.headless=true`) checking pixel count prior to decoding to defeat decompression bombs while preserving alpha transparency |
+| `MediaOrphanCleanupService` | `postdepot/service` | Aborts expired `OPEN` multipart sessions (`abortMultipartUpload`) and purges past-grace `EXPIRED`/`FAILED` objects and variants |
+| `MediaReconciliationService` | `postdepot/service` | 1) Purges past-grace unreferenced chat attachments after confirming absence in `postmaster` (skips `AVATAR`, fail-closed on query error); 2) Samples `AVAILABLE` objects for storage existence and byte-length drift without destructive deletion |
+| `MediaBackgroundScheduler` | `postdepot/service` | Coordinates high-frequency worker polling (DB lease concurrency) and low-frequency cleanup/reconciliation (`DistributedLeaseLock` 55s exclusion) |
+| `MediaBucketInitializer` | `postdepot/service` | Optional startup bucket initializer (`auto-create-buckets=false` by default for least-privilege cloud deployments) |
+| `PostDepotDiagnosticsProvider` | `postdepot/ops` | Read-only diagnostics exposing media type, status, size, and MIME by `mediaId` without leaking presigned URLs or bytes |
+
+```mermaid
+classDiagram
+    class MediaServiceImpl {
+        +createUpload(cmd) MediaUploadPlanResult
+        +createUploadPartGrants(tenant, user, uploadId, parts)
+        +completeUpload(tenant, user, uploadId, parts) MediaCompleteUploadResult
+        +abortUpload(tenant, user, uploadId)
+        +createDownloadGrants(tenant, user, mediaIds, variant)
+        +deleteMedia(tenant, user, mediaId)
+    }
+    class MediaAccessAuthorizer {
+        <<interface>>
+        +authorizeBatch(tenant, user, objects) Map~String, Boolean~
+    }
+    class ImConversationMediaAccessAuthorizer {
+        -historyQueryService: MessageHistoryQueryService
+        -conversationPermissionService: ConversationPermissionService
+    }
+    class MagicBytesDetector {
+        +detectMimeType(header) Optional~String~
+        +validateAndResolveMime(mediaType, declaredMime, header) Optional~String~
+    }
+    class AttachmentTokenSigner {
+        +issue(mediaId, ownerId, tenantId, contentType) String
+        +parseAndVerify(token) AttachmentTokenClaims
+    }
+    class ObjectStorageProviderRegistry {
+        +getProvider(profile) ObjectStorageProvider
+    }
+    class ObjectStorageProvider {
+        <<SPI interface>>
+        +createUploadPlan(req)
+        +createUploadPartPlan(req)
+        +completeMultipartUpload(req)
+        +headObject(key)
+        +readRange(key, offset, len)
+        +createDownloadGrant(req)
+        +deleteObject(key)
+    }
+    class MediaTaskWorkerService {
+        +enqueueThumbnailTaskIfEligible(mediaObject)
+        +processDueTasks(nowMs) int
+    }
+    class MediaOrphanCleanupService {
+        +expireOpenUploadSessions(nowMs) int
+        +purgeExpiredOrFailedObjects(nowMs) int
+    }
+    class MediaReconciliationService {
+        +reconcileAvailableObjects(nowMs)
+        +purgeUnreferencedChatAttachments(nowMs) int
+    }
+    class MediaBackgroundScheduler {
+        +pollMediaTasks()
+        +runCleanup()
+        +runReconciliation()
+    }
+
+    MediaServiceImpl --> ObjectStorageProviderRegistry : Resolve profile -> SPI
+    ObjectStorageProviderRegistry --> ObjectStorageProvider : S3 / Local adapter
+    MediaServiceImpl --> MagicBytesDetector : 16 KiB magic-bytes check
+    MediaServiceImpl --> AttachmentTokenSigner : Short-lived attachment token
+    MediaServiceImpl --> MediaAccessAuthorizer : Batch download auth
+    MediaServiceImpl --> MediaTaskWorkerService : Enqueue thumbnail task
+    ImConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
+    MediaBackgroundScheduler --> MediaTaskWorkerService : 5s poll (DB lease)
+    MediaBackgroundScheduler --> MediaOrphanCleanupService : 60s cleanup (distributed lock)
+    MediaBackgroundScheduler --> MediaReconciliationService : 60s orphan / 300s reconcile
+```
+
+---
+
+## 2. Critical Path 1: Presigned Direct Upload, Magic Bytes & Zero-RPC Send Auth
+
+### 2.1 End-to-End Upload & Zero-RPC Send Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as IM Client
+    participant PD as postdesk (/api/im/media)
+    participant DEP as postdepot (MediaServiceImpl)
+    participant S as ObjectStorageProvider (S3 / Local)
+    participant PO as postoffice (ChatSend)
+    participant PM as postmaster (History)
+
+    C->>PD: POST /uploads (mediaType, fileSize, mimeType, Idempotency-Key)
+    PD->>DEP: MediaService.createUpload (retries=0)
+    DEP->>DEP: Enforce per-type size cap and choose PUT or MULTIPART (≥ 10 MiB, 8 MiB/part)
+    DEP->>S: createUploadPlan (hierarchical key tenant/type/yyyy/MM/mediaId)
+    S-->>DEP: UploadPlan (providerUploadId persisted internally, never returned)
+    DEP->>DEP: PersistenceTransactionExecutor saves MediaObject(UPLOADING) + Session(OPEN)
+    DEP-->>C: mediaId + uploadId + uploadMode + presigned uploadUrl
+
+    opt MULTIPART upload
+        C->>PD: POST /uploads/{uploadId}/parts (≤ 20 parts/request)
+        PD->>DEP: createUploadPartGrants -> per-part presigned PUT URLs
+    end
+    C->>S: Direct client byte upload (PUT / UploadPart, bypassing IM services)
+    S-->>C: 200 OK (ETag)
+
+    C->>PD: POST /uploads/{uploadId}/complete (parts?)
+    PD->>DEP: completeUpload (idempotent replay re-issues token if already AVAILABLE)
+    DEP->>S: completeMultipart (if needed) -> headObject (actual size) -> readRange(0, 16 KiB)
+    DEP->>DEP: MagicBytesDetector validates true MIME (blocks spoofed HTML/SVG/Script)
+    DEP->>DEP: Atomically commit AVAILABLE + COMPLETED and enqueue thumbnail task
+    DEP-->>C: MediaObjectInfo + short-lived HS256 attachmentToken (TTL 600s)
+
+    C->>PO: TCP/WS CHAT_SEND (attachmentId + attachmentToken)
+    Note over PO: Local zero-RPC HS256 verify attachmentToken (ownerId / mediaId / contentType / exp)
+    PO->>PM: INGRESS -> commitBatch persists history and im_attachment_metadata
+```
+
+### 2.2 `MediaObject` Lifecycle State Machine
+
+Instead of distributed 2PC across DB and object storage, `postdepot` converges state through `MediaObjectStatus` plus scheduled cleanup and reconciliation:
+
+```mermaid
+stateDiagram-v2
+    [*] --> UPLOADING : "createUpload\n(creates Session OPEN)"
+    UPLOADING --> VERIFYING : "completeUpload begins verification\n(concurrent retry returns MESSAGE_IN_PROGRESS)"
+    VERIFYING --> AVAILABLE : "headObject + MagicBytes pass\n(Session -> COMPLETED)"
+    VERIFYING --> FAILED : "Size / MagicBytes / storage failure\n(Session -> ABORTED)"
+    UPLOADING --> FAILED : "abortUpload cancels upload\n(aborts multipart)"
+    UPLOADING --> EXPIRED : "Session open > 2h\n(Cleanup aborts multipart)"
+    AVAILABLE --> DELETING : "deleteMedia or > 24h unreferenced cleanup"
+    EXPIRED --> DELETING : "Past 24h grace cleanup"
+    FAILED --> DELETING : "Past 24h grace cleanup"
+    DELETING --> DELETED : "Delete variants & object first, then set DELETED"
+    DELETING --> FAILED : "Physical delete error, retried later"
+```
+
+### 2.3 Validation & Security Details
+
+1. **Per-type upload size limits**: `IMAGE` / `VOICE` `50 MiB`, `VIDEO` `1 GiB`, `FILE` `10 GiB`, `AVATAR` `10 MiB`. Files `≥ 10 MiB` on multipart-capable providers automatically use `MULTIPART` (`8 MiB` default part size, scaled upward if needed to stay within provider `maxPartCount`).
+2. **Header-only Magic Bytes verification**: `VERIFYING` fetches only the first `16 KiB` via `readRange`. `IMAGE`, `AVATAR`, `VOICE`, and `VIDEO` must match their expected MIME family (`VOICE` also accepts `audio/webm` and `audio/mp4` containers); active markup (`<!doctype html`, `<html`, `<svg`, `<script`) is explicitly detected and blocked for media types. Verified `contentLength` and detected `mimeType` overwrite client-supplied metadata.
+3. **Zero-RPC `attachmentToken`**: Issued as a short-lived HS256 token (`600s` default TTL with `secret` / `previous-secret` dual-key rotation) so `postoffice` verifies attachment ownership locally on the hot send path without adding any Dubbo or storage RPC.
+
+---
+
+## 3. Critical Path 2: Fail-Closed Batched Download Authorization
+
+`postdepot` exposes a **50-item batch download grant** endpoint (`POST /api/im/media/download-urls`) supporting `variant=ORIGINAL | THUMBNAIL` (falling back seamlessly to the original when a thumbnail is not yet `AVAILABLE`):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as IM Client
+    participant PD as postdesk
+    participant DEP as postdepot (MediaServiceImpl)
+    participant AUTH as ImConversationMediaAccessAuthorizer
+    participant PM as postmaster (MessageHistoryQueryService)
+    participant PB as postbook (ConversationPermissionService)
+    participant S as ObjectStorageProvider
+
+    C->>PD: POST /api/im/media/download-urls (mediaIds ≤ 50, variant?)
+    PD->>DEP: createDownloadGrants(tenant, userId, mediaIds, variant)
+    DEP->>DEP: Batch-load MediaObjects matching tenant and status=AVAILABLE
+    DEP->>AUTH: authorizeBatch(tenant, userId, candidates)
+    Note over AUTH: AVATAR allowed immediately, chat attachments enter two-stage auth
+    AUTH->>PM: findAttachmentAccessInfos(attachmentIds) (conversation binding & revoke state)
+    PM-->>AUTH: Map(mediaId -> conversationId, revoked)
+    Note over AUTH: Unbound allows ownerId only, revoked denied when block-revoked=true, deduplicate remaining conversationIds
+    loop Per unique conversationId (zero positive cache, fail-closed)
+        AUTH->>PB: ConversationPermissionService.check(tenant, userId, convId)
+        PB-->>AUTH: allowed / denied
+    end
+    AUTH-->>DEP: Per-mediaId authorization map
+    opt variant=THUMBNAIL for allowed items
+        DEP->>DEP: Batch-load AVAILABLE THUMBNAIL variants (fallback to original if pending)
+    end
+    DEP->>S: Issue short-lived Presigned GET (TTL 600s) with safe Content-Disposition
+    DEP-->>C: Per-item downloadUrl + expiresAt (or errorCode)
+    C->>S: Direct GET from object storage / CDN
+```
+
+- **Fail-closed guarantees**: Any `postmaster` or `postbook` RPC failure denies access. Revoked attachments deny new download grants by default (`block-revoked-attachments=true`), and removed group members lose download access immediately.
+- **Anti-XSS `Content-Disposition`**: `IMAGE`, `AVATAR`, `VOICE`, and `THUMBNAIL` variants use `inline`; `VIDEO` and `FILE` force `attachment; filename*=UTF-8''<encoded>` with path-traversal and control-character sanitization.
+- **Public avatar CDN shortcut**: When `cheeseim.media.storage.avatar-public-base-url` is set, `AVATAR` downloads return cacheable CDN URLs directly (default TTL `86,400s`).
+
+---
+
+## 4. Core Implementation: Async Thumbnails, Orphan Cleanup & Reconciliation
+
+```mermaid
+flowchart LR
+    SCH["MediaBackgroundScheduler"] --> W["1. Async Thumbnail Worker\nEvery 5s (no global lock)"]
+    SCH --> CL["2. Session & Orphan Cleanup\nEvery 60s (DistributedLeaseLock 55s)"]
+    SCH --> RC["3. Storage Reconciliation\nEvery 300s (DistributedLeaseLock 55s)"]
+
+    W --> W1["claimDueTasks DB atomic lease (60s, 20/batch)\nHorizontally scalable across replicas"]
+    W1 --> W2["ImageThumbnailGenerator\nPre-decode ≤ 40MP anti-bomb check\nInput ≤ 20 MiB -> scale ≤ 320px"]
+    W2 --> W3["putObject(_thumb) + save im_media_variant\n5s -> 300s exponential backoff (5 retries -> DEAD)"]
+
+    CL --> C1["expireOpenUploadSessions\nAbort > 2h multipart sessions -> EXPIRED"]
+    CL --> C2["purgeExpiredOrFailedObjects\nDelete > 24h EXPIRED/FAILED objects & variants -> DELETED"]
+    CL --> C3["purgeUnreferencedChatAttachments\nSkip AVATAR, confirm unreferenced in postmaster\n(strictly fail-closed if postmaster unavailable)"]
+
+    RC --> R1["reconcileAvailableObjects (100/batch)\nheadObject checks existence & contentLength\nEmits drift metrics without destructive deletes"]
+```
+
+1. **Anti-decompression-bomb thumbnail pipeline**:
+   - `IMAGE` and `AVATAR` completions idempotently enqueue `IMAGE_THUMBNAIL` via `saveTaskIfAbsent` (enqueue errors never fail upload completion).
+   - `ImageThumbnailGenerator` reads image dimensions via `ImageReader` **before** decoding pixels, rejecting inputs exceeding `40,000,000` pixels (40MP) or `20 MiB` raw bytes, then scales proportionally to `≤ 320px` (PNG if alpha channel present, otherwise JPEG) and backfills missing `width`/`height` on the original `MediaObject`.
+   - Failures retry with exponential backoff (`5s → 300s`), converging to `DEAD` after `5` attempts without impacting original object downloads.
+2. **Delete-physical-first ordering**: Active deletes, failed/expired purges, and unreferenced chat-attachment purges always transition `DELETING` → delete all `MediaVariant` objects → delete primary `MediaObject` → `DELETED`, preventing orphaned storage objects on partial failure.
+3. **Optional startup bucket creation (`MediaBucketInitializer`)**: Disabled by default (`auto-create-buckets=false`) to adhere to least-privilege cloud IAM; when enabled in dev/self-hosted environments, idempotently calls `ensureBucketExists` for all configured `(storageProfile, bucket)` pairs.
+
+---
+
+## 5. Configuration Matrix, Probes, Metrics & Guardrails
+
+### 5.1 Runtime & Probes
+
+- **Bootstrap**: `PostDepot` loads `application-postdepot.yml` (importing `base/storage.yml`, `base/object-storage.yml`, `shared/attachment-token.yml`, `modules/postdepot.yml`, and `profiles/cluster.yml`).
+- **Ports & storage domain**: Internal HTTP `18086`, management `19086`, Dubbo `20886`; `cheeseim.storage.enabled-domains: business`, `/actuator/health/readiness` checks `readinessState,storage,redis`.
+
+### 5.2 Key Configuration Reference
+
+| Property | Default | Purpose |
+| --- | --- | --- |
+| `cheeseim.object-storage.default-profile` / `providers.primary.provider` | `primary` / `s3` | Default logical storage profile and provider (`s3` / `local`) |
+| `cheeseim.media.storage.auto-create-buckets` | `false` | Optional startup bucket creation (off in production) |
+| `cheeseim.media.storage.avatar-bucket` | `cheeseim-avatar` | Isolated bucket for avatars (optional `avatar-public-base-url`, `86400s` TTL) |
+| `cheeseim.media.attachment-token.ttl-seconds` | `600` | Short-lived HS256 attachment token TTL (dual-secret rotation) |
+| `cheeseim.media.upload.max-{image,voice,video,file,avatar}-bytes` | `50M / 50M / 1G / 10G / 10M` | Per-type single-file upload limits |
+| `cheeseim.media.upload.multipart-threshold-bytes` / `part-size-bytes` | `10 MiB` / `8 MiB` | Multipart threshold and part size (max `20` parts per grant call) |
+| `cheeseim.media.upload.session-expiration-seconds` | `7200` | Upload session lifetime (2 hours) |
+| `cheeseim.media.download.url-expiration-seconds` / `max-batch-size` | `600` / `50` | Presigned download TTL (10 min) and batch cap |
+| `cheeseim.media.download.block-revoked-attachments` | `true` | Block new download grants after message revocation |
+| `cheeseim.media.cleanup.interval-ms` / `unreferenced-grace-seconds` | `60000` / `86400` | Cleanup poll interval (60s) and unreferenced grace period (24h) |
+| `cheeseim.media.worker.poll-interval-ms` / `lease-millis` / `max-retries` | `5000` / `60000` / `5` | Worker poll, DB lease, and retry cap (`5s~300s` backoff) |
+| `cheeseim.media.worker.thumbnail-max-dimension` / `max-input-bytes` / `max-input-pixels` | `320px` / `20 MiB` / `40MP` | Thumbnail bounding box and anti-decompression-bomb guards |
+| `cheeseim.media.reconcile.interval-ms` / `batch-size` | `300000` / `100` | Consistency sampling interval (5 min) and batch size |
+
+### 5.3 Metrics & Architectural Guardrails
+
+- **Micrometer metrics**: `cheeseim_media_upload_total{media_type,mode,result}`, `cheeseim_media_download_grant_total{result}`, `cheeseim_media_task_total{task_type,result}`, `cheeseim_media_task_duration`, `cheeseim_media_orphan_cleanup_total{result}`, `cheeseim_media_reconcile_scanned_total`, and `cheeseim_media_reconcile_drift_total{reason}`.
+
+<Pitfall title="Non-Negotiable Architectural Guardrails">
+1. Never proxy large production file byte streams through `postdesk`, `postoffice`, or `postdepot`, and never embed permanent storage URLs, credentials, or `providerUploadId` inside message payloads.
+2. Never import `com.cheeseocean.im.objectstorage.*` or cloud vendor SDKs in `postdepot` source code (enforced by `verifyObjectStorageArchitectureBoundary`).
+3. Never use `@Transactional`; execute multi-table writes through `PersistenceTransactionExecutor`. Unreferenced attachment cleanup must remain strictly fail-closed when `postmaster` is unreachable.
+</Pitfall>
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postdepot/ARCH.md` and `server/docs/architecture/MEDIA_STORAGE.md`
+- Storage layer: [Pluggable Storage Layer](/docs/server/storage)
+- Neighboring services: [postdesk](/docs/server/postdesk) · [postoffice](/docs/server/postoffice) · [postmaster](/docs/server/postmaster) · [postbook](/docs/server/postbook)

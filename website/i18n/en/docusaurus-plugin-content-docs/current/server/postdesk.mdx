@@ -1,39 +1,271 @@
 ---
 title: postdesk
-description: HTTP control-plane gateway service providing stateless HS256 verification, two-tier rate limiting, view aggregation, and S2S admin APIs.
+description: Stateless HTTP control-plane gateway featuring isolated C-end and S2S auth channels, anti-bypass two-tier rate limiting with single-pass HMAC reuse, cross-replica write idempotency, sharded display enrichment, and zero-retry Dubbo consumers.
 ---
 
 # postdesk <StatusBadge status="validated" />
 
 <Intro>
-`postdesk` is CheeseIM's unified HTTP control-plane gateway for clients and third-party backend services. It has no database connection of its own and consumes downstream capabilities strictly via Dubbo.
+`postdesk` is CheeseIM's stateless HTTP control-plane gateway serving both client applications (`/api/im/**`, `/api/auth/**`) and third-party business backends (`/api/server/**`). It runs with **zero database dependencies** and disables the full state runtime (`cheeseim.state.auto-config-enabled: false`), handling DTO validation, local HS256 token verification, two-tier rate limiting, cross-replica write idempotency, sharded display enrichment, and zero-retry Dubbo orchestration.
 </Intro>
 
-## Core Responsibilities
+<YouWillLearn>
+- `postdesk`'s minimal stateless runtime boundary and 8 REST controller groups
+- Critical path 1: C-end `/api/**` filter/interceptor chain and single-pass HS256 verification reuse
+- Critical path 2: S2S `/api/server/**` dual-secret constant-time authentication, CIDR allowlisting, and anti-amplification guards
+- Anti-bypass two-tier fixed-window rate limiting (with fail-open single-probe recovery) and write-idempotency failure release
+- 200-item sharded display enrichment, input caps, and 15 zero-retry shared Dubbo references
+</YouWillLearn>
 
-1. **HTTP Protocol Boundary**: Centralizes HTTP DTO validation (`jakarta.validation`), error-code mapping, and JSON response wrapping. HTTP request/response types stop strictly at the Controller layer and never leak into downstream Services.
-2. **Post-Verification Two-Tier Rate Limiting**: `ApiRateLimitFilter` performs a single HS256 signature verification up front and stores `ImTokenPrincipal` in the request context. Unauthenticated requests are strictly rate-limited by source IP, while authenticated requests undergo two-tier rate limiting by user ID plus a higher-threshold NAT IP limit. Downstream `AccessTokenSessionResolver` reuses the verified principal and only checks revocation state, avoiding redundant HMAC computation on every request.
-3. **S2S Admin Plane (`/api/server/**`)**: Authenticated via `X-CheeseIM-Server-Secret` (supporting dual-secret rotation and optional IP allowlists), providing backend APIs for token issuance, user profile sync, ban/unban, kick, group creation, and server-side message sending. `/api/server/tokens` skips redundant user-profile RPCs when the request already supplies `nickname` or explicitly sets `skipProfileLookup=true`.
-4. **Zero Retries & Concurrency Bulkheads**: Every Dubbo Reference configures `retries = 0`, and high-frequency RPC references set `actives` concurrency bulkheads to prevent retry storms from amplifying reconnect surges.
+---
 
-## Controller Route Groups
+## 1. Architectural Positioning, Runtime Boundary & Collaborators
 
-| Controller | Route Prefix | Core Capabilities |
+`postdesk` enforces a strict minimal stateless footprint:
+
+- **Minimal state runtime**: `PostDesk` scans only `com.cheeseocean.im.postdesk`, sets `cheeseim.state.auto-config-enabled: false` and `dubbo.registry.register: false` (consumer-only), and loads only the minimal Redis idempotency and token-revocation adapters via `runtimeOnly` `infra-state`—never loading session, conversation, or sequence state runtimes.
+- **Zero DB & strict DTO boundary**: No business or history database connections; `/actuator/health/readiness` checks only `readinessState,redis`. HTTP Request/Response DTOs never leak below the Controller/Facade layer.
+
+### 1.1 Eight Controller Route Groups
+
+| Controller | Base Path | Auth Channel | Capabilities |
+| --- | --- | --- | --- |
+| `AuthController` | `/api/auth` | C-end IM Token | Logout (`jti` revocation), single-device kickoff, all-device force logout (target identity derived strictly from `SessionPrincipal`) |
+| `ConversationController` | `/api/im/conversations` | C-end IM Token | List/all/batch conversations, IDs & hash, incremental sync, max-seqs, read snapshots, pin/mute/update/delete, multi-conversation history pull, control-event catch-up, read advance, and message revoke |
+| `FriendController` | `/api/im/friends` | C-end IM Token | Friend list, inbound/outbound friend requests, send/accept/reject/cancel |
+| `BlacklistController` | `/api/im/blacklist` | C-end IM Token | List, block, and unblock users |
+| `GroupController` | `/api/im/groups` | C-end IM Token | Current user's group summaries (single conversation query + 200-item sharded `queryMemberGroups`), details, and membership operations |
+| `UserController` | `/api/im/user` | C-end IM Token | Profile lookup/update, batch profile lookup, and global message receive settings |
+| `MediaController` | `/api/im/media` | C-end IM Token | Upload session creation, multipart part grants, upload complete/abort, single & batch download grants (up to 50), media metadata, and delete |
+| `ServerAdminController` | `/api/server` | S2S Secret + CIDR | Server-issued IM Tokens, batch user sync, ban/unban/kickoff, group create/membership/dismiss, and server-side system/bot messaging |
+
+```mermaid
+classDiagram
+    class RequestIdMdcFilter {
+        +Order: HIGHEST_PRECEDENCE + 10
+        +doFilterInternal(req, resp, chain)
+    }
+    class ApiRateLimitFilter {
+        +Order: HIGHEST_PRECEDENCE + 20
+        -rateLimiter: RedisFixedWindowRateLimiter
+        -tokenService: ImTokenService
+        +shouldNotFilter(req) boolean
+    }
+    class ServerApiAuthInterceptor {
+        +Order: -110 (/api/server/**)
+        +preHandle(req, resp, handler)
+    }
+    class ApiAuthenticationInterceptor {
+        +Order: -100 (/api/** excl /api/server/**)
+        +preHandle(req, resp, handler)
+    }
+    class ApiUserRateLimitInterceptor {
+        +Order: -90
+        -rateLimiter: RedisFixedWindowRateLimiter
+        +preHandle(req, resp, handler)
+    }
+    class ApiIdempotencyInterceptor {
+        +Order: 0 (POST/PUT/DELETE)
+        +preHandle(req, resp, handler)
+        +afterCompletion(req, resp, handler, ex)
+    }
+    class AccessTokenSessionResolver {
+        +resolve(request) SessionPrincipal
+        -resolveWithPreVerified(req, auth)
+    }
+    class RedisFixedWindowRateLimiter {
+        +allow(key, limit, now) boolean
+        +writeTooManyRequests(req, resp, now)
+    }
+    class Controllers {
+        <<8 REST Controllers>>
+        +Auth / Conversation / Friend / Blacklist
+        +Group / User / Media / ServerAdmin
+    }
+    class Facades {
+        +ConversationFacade + ConversationDisplayEnricher
+        +GroupFacade / FriendFacade / MediaFacade / UserFacade
+    }
+    class ApiServerConsumerConfiguration {
+        <<15 Primary ReferenceBeans>>
+        +all retries=0
+        +read/control actives=100, security actives=50
+    }
+    class ApiExceptionHandler {
+        +handleBusinessException / Validation / Auth / Runtime
+    }
+
+    RequestIdMdcFilter --> ApiRateLimitFilter : Servlet filter chain
+    ApiRateLimitFilter --> RedisFixedWindowRateLimiter : Edge IP fixed-window limiter
+    ApiRateLimitFilter ..> AccessTokenSessionResolver : Cache pre-verified token (single HMAC)
+    ApiAuthenticationInterceptor --> AccessTokenSessionResolver : Redis revocation check only
+    ApiUserRateLimitInterceptor --> RedisFixedWindowRateLimiter : Per-user fixed-window limiter
+    ApiIdempotencyInterceptor --> AccessTokenSessionResolver : Reuse SessionPrincipal
+    Controllers --> Facades : Validation & routing
+    Facades --> ApiServerConsumerConfiguration : Dubbo RPC (retries=0)
+    Controllers ..> ApiExceptionHandler : Unified safe error output
+```
+
+---
+
+## 2. Critical Path 1: C-End Interceptor Pipeline & Single-Pass HMAC Reuse
+
+Every C-end request (`/api/**` excluding `/api/server/**`) traverses 2 Servlet Filters and 3 Spring MVC Interceptors in strict precedence order:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant MDC as RequestIdMdcFilter (+10)
+    participant IP as ApiRateLimitFilter (+20)
+    participant AUTH as ApiAuthenticationInterceptor (-100)
+    participant RES as AccessTokenSessionResolver
+    participant R as Redis (RateLimit / Revocation / Idempotency)
+    participant URL as ApiUserRateLimitInterceptor (-90)
+    participant IDEM as ApiIdempotencyInterceptor (0)
+    participant CTRL as Controller / Facade -> Dubbo
+
+    C->>MDC: HTTP Request (Authorization: Bearer, Idempotency-Key?)
+    MDC->>MDC: Resolve or generate requestId, populate MDC and response header
+    MDC->>IP: Enter edge IP rate limiter
+    IP->>IP: Extract client IP via trusted-proxy-hops and verify Bearer locally via HS256
+    Note over IP: Valid signature caches preVerifiedToken in request attribute and uses shared-NAT quota, forged/missing uses anonymous quota
+    IP->>R: Lua INCR+PEXPIRE rate:api:{sha256(ip)}:{bucket}
+    alt IP limit exceeded
+        IP-->>C: 429 RATE_LIMITED (1006) + Retry-After
+    else IP allowed
+        IP->>AUTH: Default-deny authentication (except @PublicApi)
+        AUTH->>RES: resolve(request)
+        RES->>R: Reuse pre-verified principal, single HMGET cheese_im:auth:rev:{userId}
+        alt Missing / invalid / revoked token
+            RES-->>C: 401 TOKEN_INVALID / AUTHENTICATION_FAILED
+        else Authenticated (cache SessionPrincipal)
+            AUTH->>URL: Per-user rate limit
+            URL->>R: Lua INCR+PEXPIRE rate:api:user:{userId}:{bucket} (120 / 60s)
+            alt User limit exceeded
+                URL-->>C: 429 RATE_LIMITED (1006) + Retry-After
+            else User allowed
+                URL->>IDEM: Optional idempotency for POST/PUT/DELETE with Idempotency-Key
+                opt Idempotency-Key header present
+                    IDEM->>R: SETNX idem:api:{userId}:{method}:{path}:{sha256(key)} (TTL 300s)
+                    alt Duplicate submission
+                        IDEM-->>C: 409 REQUEST_ALREADY_SUBMITTED (1013)
+                    end
+                end
+                IDEM->>CTRL: CurrentPrincipalArgumentResolver -> Facade -> Dubbo
+                alt Uncaught exception or 5xx response
+                    IDEM->>R: Release idempotency key in afterCompletion for immediate safe retry
+                end
+                CTRL-->>C: JSON response (or ApiExceptionHandler structured error)
+            end
+        end
+    end
+```
+
+### Key Mechanics
+
+1. **Zero duplicate HMAC verification**: `ApiRateLimitFilter` verifies `Bearer` signatures locally before granting the shared-NAT IP quota and stashes the verified `ImTokenPrincipal` in request attributes. `AccessTokenSessionResolver` reuses that verified principal and runs only `verifyNotRevoked` (one Redis `HMGET` reading `banned`, `all_before`, `dev:<deviceId>`, and `jti:<jti>`), requiring zero auth RPCs.
+2. **Default-deny C-end security**: `ApiAuthenticationInterceptor` protects all `/api/**` routes (excluding `/api/server/**`) unless explicitly annotated `@PublicApi`, regardless of whether a controller method declares a `SessionPrincipal` parameter.
+3. **Write idempotency with 5xx release**: `ApiIdempotencyInterceptor` acquires a cross-replica `SETNX` slot (`TTL 300s`) for write requests carrying `Idempotency-Key`, returning `409` (`1013`) on duplicates. On uncaught exceptions or `≥ 500` responses, `afterCompletion` releases the slot so clients can retry immediately (first-response caching is not enabled).
+4. **Unified safe error contract**: `ApiExceptionHandler` + `HttpErrorMapper` always emit `{code, message, requestId, fieldErrors?}`, stripping raw exception details and rejected input values.
+
+---
+
+## 3. Critical Path 2: S2S Admin Channel (`/api/server/**`) Isolation
+
+```mermaid
+flowchart TD
+    REQ["HTTP /api/** Request"] --> ROUTE{"Path starts with\n/api/server/** ?"}
+    ROUTE -->|"Yes (S2S Admin)"| SKIP["ApiRateLimitFilter.shouldNotFilter=true\nBypass C-end anonymous IP bucket"]
+    SKIP --> SAUTH["ServerApiAuthInterceptor (order=-110)"]
+    SAUTH --> SEC{"Secret configured?"}
+    SEC -->|"No (fail-closed)"| D1["403 ACCESS_DENIED"]
+    SEC -->|"Yes"| CIDR{"allowed-ips configured AND\nremoteAddr matches IP/CIDR?"}
+    CIDR -->|"No"| D2["403 ACCESS_DENIED"]
+    CIDR -->|"Yes"| CMP["Constant-time compare X-IM-Server-Secret\n(supports secret + previous-secret rotation)"]
+    CMP -->|"Mismatch"| D3["401 AUTHENTICATION_FAILED"]
+    CMP -->|"Match"| SCTRL["ServerAdminController"]
+
+    ROUTE -->|"No (C-end API)"| CFLOW["ApiRateLimitFilter -> ApiAuthenticationInterceptor\n-> ApiUserRateLimitInterceptor -> ApiIdempotencyInterceptor"]
+```
+
+- **Constant-time dual-secret rotation & CIDR allowlist**: `ServerApiAuthInterceptor` checks `X-IM-Server-Secret` using `MessageDigest.isEqual` against both `secret` and `previous-secret`, fails closed when unconfigured, and supports IPv4/IPv6 + CIDR allowlists (`allowed-ips`).
+- **Stateless token issuance (`/api/server/tokens`)**: When the caller provides `nickname` or sets `skipProfileLookup=true`, token signing skips synchronous `UserInfoService.getUserInfo` RPCs to avoid amplifying login storms.
+- **Single-RPC group creation**: Both `ServerAdminController` and `GroupFacade` invoke `GroupMembershipCommandService.createGroup` directly without secondary `ConversationService` calls, preventing accidental view fanout on `SUPER_GROUP`.
+
+---
+
+## 4. Core Implementation 1: Anti-Bypass Two-Tier Rate Limiting & Fail-Open Recovery
+
+`ApiRateLimitFilter` (IP tier) and `ApiUserRateLimitInterceptor` (user tier) each own an isolated `RedisFixedWindowRateLimiter`:
+
+1. **Anti-spoof `Bearer` gate**: Only requests passing local HS256 verification qualify for the high shared-NAT IP ceiling (`1,200` standalone / `60,000` cluster per `60s`). Missing or forged `Authorization: Bearer` headers fall into the strict anonymous IP quota (`120` / `60s`), preventing 500x bypasses.
+2. **Trusted proxy hops (`trusted-proxy-hops`)**: Defaults to `0` (socket `remoteAddr` only, ignoring client-supplied `X-Forwarded-For`). Behind a controlled ingress/reverse proxy, setting `trusted-proxy-hops=1` extracts the right-most trusted hop and hashes it with `SHA-256` before writing to Redis.
+3. **Atomic Lua counter & single-probe fail-open breaker**:
+   - Single Lua script executes `INCR` + `PEXPIRE(windowMs + 1000ms)` on first hit and computes exact `Retry-After` headers on `429`.
+   - On Redis outage, enters a short fail-open cooldown (`fail-open-retry-millis=1000ms`) and emits `unavailable` metrics; after cooldown, `AtomicBoolean recoveryProbeInProgress` admits exactly one probe request to avoid flooding a recovering Redis instance.
+
+---
+
+## 5. Core Implementation 2: Sharded Display Enrichment, Input Caps & Zero-Retry Dubbo
+
+### 5.1 200-Item Sharded Display Enrichment & Graceful Degradation
+
+`ConversationDisplayEnricher`, `FriendFacade`, and `GroupController` slice peer-nickname (`UserInfoService.getUsersInfo`) and group-name (`GroupMembershipQueryService.queryMemberGroups`) lookups into **200-item chunks** to avoid DB hotspots and Dubbo 8 MiB frame overflows. Transient enrichment failures degrade gracefully to raw `userId`/`groupId` without failing the primary conversation list.
+
+### 5.2 Input Cap Matrix
+
+| Endpoint / Facade | Hard Limit | Protection Goal |
 | --- | --- | --- |
-| `AuthController` | `/api/auth` | Explicit logout (`jti` revocation), single-device kick, force logout across all devices |
-| `ConversationController` | `/api/im/conversations` | Conversation list, incremental sync, history backfill, control-event catch-up, read-cursor advancement, recall, conversation settings, and deletion |
-| `FriendController` | `/api/im/friends` | Friend list, inbound/outbound friend requests, accept/reject/cancel requests |
-| `GroupController` | `/api/im/groups` | Summary list of groups the current user belongs to (single batched RPC) |
-| `BlacklistController` | `/api/im/blacklist` | Blacklist queries, block, and unblock |
-| `UserController` | `/api/im/user` | User profile, batch profile lookup, and global message reception policy |
-| `ServerAdminController` | `/api/server` | S2S IM token issuance, user sync, ban/kick, group management, and server-side message sending |
+| `ConversationFacade.listConversations` | `limit ≤ 500` | Bound per-page display enrichment fanout |
+| `ConversationFacade` batch / unpaged `max-seqs` / `read-snapshots` | `conversationIds ≤ 200` | Bound unpaged multi-conversation lookups |
+| `ConversationFacade` paged `max-seqs` / `read-snapshots` | Explicit IDs `≤ 1,000`, page `limit ≤ 200` | Bound large-account paginated sync |
+| `ConversationFacade.pullMessages` | `ranges ≤ 200` | Pair with `postbook`'s 50-conv / 500-msg / 2 MiB budget |
+| `MediaController` batch download grants (`/api/im/media/download-urls`) | `mediaIds ≤ 50` | Match `postdepot` presigning batch cap |
+| `ServerAdminController.syncUsers` / `add/removeGroupMembers` | `≤ 500` | Bound S2S batch write transactions |
+| `ServerAdminController.createGroup` initial members | `≤ 2,000` | Bound initial group creation & epoch writes |
 
-## Health Probes & Isolation
+### 5.3 Fifteen Zero-Retry Shared Dubbo Consumers
 
-- Business HTTP and management ports are independently configurable; restrict management endpoints to ops and monitoring networks
-- `/actuator/health/readiness` checks only `readinessState,redis` (zero DB dependency)
+`ApiServerConsumerConfiguration` declares one `@Primary` `ReferenceBean` (`check = false`) for each of the 15 `common-api` contracts:
+
+- **Universal `retries = 0`**: Eliminates 3x timeout retry storms from saturating Tomcat's `200` worker threads during reconnect spikes.
+- **Client-side `actives` bulkheads**: High-fanout read/control contracts configure `actives = 100` (`UserSecurityService` uses `actives = 50`) to isolate slow dependencies at the caller boundary.
+
+---
+
+## 6. Configuration Matrix, Probes & Guardrails
+
+### 6.1 Runtime & Probes
+
+- **Bootstrap**: `PostDesk` loads `application-postdesk.yml` (importing `shared/auth-token.yml`, `modules/postdesk.yml`, and `profiles/cluster.yml`).
+- **Ports & probes**: Business HTTP `18079`, management `19079`; zero DB dependency, `/actuator/health/readiness` checks only `readinessState,redis`.
+
+### 6.2 Key Configuration Reference
+
+| Property | Default (`modules/postdesk.yml`) | Cluster Profile | Purpose |
+| --- | --- | --- | --- |
+| `server.tomcat.threads.max` / `min-spare` | `200` / `20` | `200` / `20` | Tomcat worker pool size |
+| `server.tomcat.accept-count` / `max-connections` | `1000` / `10000` | `1000` / `10000` | Accept backlog and concurrent TCP connection cap |
+| `cheeseim.api.rate-limit.requests-per-window` | `120` | `120` | Anonymous / forged-Bearer per-IP window limit |
+| `cheeseim.api.rate-limit.authenticated-ip-requests-per-window` | `1200` | `60000` | Verified-Bearer shared-NAT IP window limit |
+| `cheeseim.api.rate-limit.user-requests-per-window` | `120` | `120` | Per-user authenticated window limit |
+| `cheeseim.api.rate-limit.window-seconds` | `60` | `60` | Fixed window duration (seconds) |
+| `cheeseim.api.rate-limit.trusted-proxy-hops` | `0` | `1` | Trusted right-to-left `X-Forwarded-For` hop count |
+| `cheeseim.api.rate-limit.fail-open-retry-millis` | `1000` | `1000` | Fail-open recovery probe cooldown on Redis outage (ms) |
+| `cheeseim.api.idempotency.enabled` / `ttl-seconds` | `true` / `300` | `true` / `300` | Write `Idempotency-Key` toggle and TTL (seconds) |
+| `cheeseim.server-api.secret` / `previous-secret` / `allowed-ips` | empty | Env / Secret | S2S `/api/server/**` dual secrets and optional IP/CIDR allowlist |
+
+<Pitfall title="Non-Negotiable Architectural Guardrails">
+1. Never leak HTTP Request/Response DTOs below `postdesk`, and never inject storage repositories into controllers.
+2. Never expand `PostDesk` component scanning to `com.cheeseocean.im.common` or disable `cheeseim.state.auto-config-enabled: false`.
+3. Never set `retries > 0` on Dubbo references; treat application-layer rate limiting as defense-in-depth behind edge LB/Ingress limits.
+</Pitfall>
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postdesk/ARCH.md` and `server/services/postdesk/docs/DESIGN.md`
-- Complete endpoint reference: [HTTP API Reference](/docs/reference/http-api)
+- Contracts: [HTTP API Reference](/docs/reference/http-api) · [Error Codes](/docs/reference/error-codes)
+- Downstream services: [postbook](/docs/server/postbook) · [postdepot](/docs/server/postdepot) · [postmaster](/docs/server/postmaster)
