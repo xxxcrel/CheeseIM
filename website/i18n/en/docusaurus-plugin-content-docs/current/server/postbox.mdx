@@ -1,46 +1,334 @@
 ---
 title: postbox
-description: Zero-DB standalone offline push service with a pure Redis lease state machine, full multi-device dispatch, and per-vendor concurrency bulkheads.
+description: Zero-DB standalone offline push service with three-tier false-push suppression, pure Redis lease state machine with ownerToken fencing, dual-pool and per-vendor concurrency bulkheads, five-vendor routing, and full device-token lifecycle management.
 ---
 
 # postbox <StatusBadge status="validated" />
 
 <Intro>
-`postbox` consumes the `OFFLINE_PUSH` queue and dispatches offline messages to all of a user's registered mobile devices through vendor push channels (APNs / FCM / Huawei / Xiaomi / JPush) with **zero database dependencies** (`enabled-domains: none`).
+`postbox` is CheeseIM's standalone offline push service. It consumes `OFFLINE_PUSH` events produced by `postman` and dispatches notifications to all of a user's registered mobile devices across APNs, FCM, Huawei, Xiaomi, and JPush using a pure Redis lease state machine, isolated dual thread pools, and per-vendor concurrency bulkheads—with **zero database dependencies**.
 </Intro>
 
-## Core Responsibilities
+<YouWillLearn>
+- Network egress isolation, zero-DB operation, and fault-domain separation between `postbox` and `postman`
+- Critical path 1: batched `OFFLINE_PUSH` consumption, three-tier false-push suppression, and poison-record isolation
+- Pure Redis single-key Lua lease state machine, `ownerToken` fencing, and `AMBIGUOUS` cooldown recovery
+- Dual thread-pool isolation, per-vendor `Semaphore` bulkheads, and full multi-device dispatch
+- Five-vendor OEM routing, canonical notification payloads, dead-token auto-eviction, and token lifecycle cleanup
+</YouWillLearn>
 
-1. **Secondary Suppression & False-Push Prevention**:
-   - Before dispatching an `OFFLINE_PUSH` batch, re-checks users' latest online routes and device delivery acknowledgments in bulk: if a user has already reconnected or confirmed delivery on another device, the push is suppressed and acknowledged immediately.
-2. **Pure Redis Lease State Machine**:
-   - Atomically claims push leases (default 15s) and daily quotas using single-key Lua scripts;
-   - Distinguishes `SUPPRESSED`, `SUCCEEDED`, `RETRYABLE_FAILED`, `AMBIGUOUS` (ambiguous read-timeout outcome), and `TERMINAL_FAILED`. `AMBIGUOUS` results remain deduplicated for the duration of the lease window to avoid duplicate notifications, and safely recover once the lease expires.
-3. **Full Multi-Device Dispatch & Automatic Dead-Token Pruning**:
-   - Iterates over all registered devices for a user (e.g., both iOS and Android) and dispatches to each one, never silently dropping remaining devices after the first succeeds;
-   - Immediately prunes dead tokens upon vendor-confirmed invalid-token errors (APNs `BadDeviceToken`/`Unregistered`/`DeviceTokenNotForTopic`, FCM `UNREGISTERED`, Huawei `80300007`, Xiaomi `20301`, JPush `1011`).
-4. **Dual-Pool Isolation & Per-Vendor Bulkheads**:
-   - Separates the batch orchestration pool from the vendor invocation pool to prevent parent-child task deadlocks; each vendor has an independent `Semaphore` concurrency bulkhead (default `64`) so slowdowns or throttling on one vendor cannot degrade others.
-   - Graceful shutdown waits for in-flight tasks to drain (`awaitTerminationSeconds = 25`), and APNs client shutdown explicitly awaits completion.
-5. **Active Device-Token Renewal & Batched Cleanup**:
-   - `DeviceTokenServiceImpl` automatically renews token TTLs on a 6-hour throttle window whenever an active user's device list is read, preventing long-term active users from losing push notifications after 30 days; scheduled cleanup uses 200-key `multiGet` batches instead of serial per-key `GET` calls.
+---
 
-## Vendor Channel Support Matrix
+## 1. Architectural Positioning, Fault-Domain Isolation & Collaborators
 
-| Vendor Channel | Implementation | Platform | Key Reliability Handling |
+`postbox` handles offline notification delivery independently from the intranet online delivery service [`postman`](/docs/server/postman):
+
+1. **Single public egress boundary**: Only `postbox` requires outbound HTTPS (443) egress to APNs, FCM, Huawei, Xiaomi, and JPush gateways; core messaging services remain strictly intranet-only.
+2. **Zero database dependency (`enabled-domains: none`)**: Push attempt state, daily quotas, user notification preferences, and device tokens live entirely in Redis. `/actuator/health/readiness` checks only `readinessState,redis`, so database maintenance or outages never block offline push.
+3. **External-latency containment**: Vendor RTT spikes (hundreds of milliseconds to seconds), connection stalls, and rate limits are absorbed inside `OFFLINE_PUSH` (cluster default `64` partitions) and `postbox`'s per-vendor bulkheads without backpressuring `DELIVERY`.
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `OfflinePushEventListener` | `postbox/listener` | Batch consumer for `OFFLINE_PUSH` (`group=push-offline`, `batchSize=100, batchIntervalMs=5, groupByKey=false`): in-batch dedup, pre-send online route re-check, concurrent orchestration on `offlinePushBatchExecutor`, and index-accurate failure isolation |
+| `MessagePushServiceImpl` | `postbox/service/impl` | Orchestration entry point driving `PushStateStore.claimPush`, `PushDecisionService`, attribute sanitization, `LateSettlementCallback` registration, and `ownerToken`-fenced terminal settlement |
+| `PushDecisionService` | `postbox/service` | Maps `PushClaim` delivery and attempt statuses into execution approval or `SUPPRESSED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `TERMINAL_FAILED` |
+| `RedisPushStateStore` | `postbox/state` | Single-key Redis HASH (`cheese_im:push_state:{serverMsgId}`) atomic Lua lease state machine and UTC daily quota store (`cheese_im:push_daily_quota:{date}:{userId}`) |
+| `OfflinePushServiceImpl` | `postbox/service/impl` | Checks user push settings and quiet hours, reserves/releases daily quotas, dispatches to all devices on `offlinePushExecutor` under per-vendor `Semaphore` bulkheads, enforces two-phase timeout guards, and evicts invalid tokens |
+| `DeviceTokenServiceImpl` & `PushScheduledTasks` | `postbox/service/impl` & `task` | Manages device tokens and Android OEM `vendor` tags, cross-account unbinding on device switch, 6-hour throttled active TTL renewal, and 6-hourly Cluster-compatible `SCAN` + `200`-key `multiGet` cleanup |
+| `PushProvider` implementations | `postbox/provider` | `APNsPushProvider`, `FCMPushProvider`, `HuaweiPushProvider`, `XiaomiPushProvider`, `JPushProvider`, plus canonical payload builder `PushPayloadFields` |
+| `PostBoxDiagnosticsProvider` | `postbox/ops` | Read-only diagnostics listing masked device tokens, platform IDs, and OEM vendor tags for a user |
+
+```mermaid
+classDiagram
+    class OfflinePushEventListener {
+        +onBatch(payloads)
+        -deduplicateBatchEvents(events)
+        -findUsersRoutes(userIds)
+        -dispatchPush(event)
+    }
+    class MessagePushServiceImpl {
+        +pushOffline(event) PushResult
+        +cancelPending(serverMsgId, userId)
+        +recordDeliveryState(serverMsgId, userId, state)
+        -settleAttempt(msgId, userId, ownerToken, outcome, error)
+    }
+    class PushDecisionService {
+        +decide(claim) PushDecision
+    }
+    class PushStateStore {
+        <<interface>>
+        +claimPush(serverMsgId, userId) PushClaim
+        +completeSuccess(msgId, userId, ownerToken)
+        +completeRetryableFailure(msgId, userId, ownerToken, err)
+        +completeAmbiguous(msgId, userId, ownerToken, err)
+        +completeTerminalFailure(msgId, userId, ownerToken, err)
+        +completeSkipped(msgId, userId, ownerToken, reason)
+        +claimDailyQuota(userId, maxDailyCount) boolean
+        +releaseDailyQuota(userId)
+    }
+    class RedisPushStateStore
+    class OfflinePushServiceImpl {
+        -vendorBulkheads: ConcurrentHashMap~String, Semaphore~
+        +pushMessageToUser(msg, userId, lateCallback)
+        -dispatchAcrossProviders(userId, pushMessages, phase, results)
+        -selectPushProvider(platform, vendor) PushProvider
+    }
+    class DeviceTokenServiceImpl {
+        +saveDeviceToken(userId, platformId, token, vendor)
+        +findUserDeviceTokenEntries(userId)
+        +removeDeviceToken(userId, platformId)
+        +cleanupExpiredTokens() int
+    }
+    class PushProvider {
+        <<interface>>
+        +sendPush(pushMessage) PushResult
+        +getProviderName() String
+        +supportsPlatform(platformType) boolean
+        +isAvailable() boolean
+    }
+    class APNsPushProvider
+    class FCMPushProvider
+    class HuaweiPushProvider
+    class XiaomiPushProvider
+    class JPushProvider
+
+    OfflinePushEventListener --> MessagePushServiceImpl : Concurrent batch orchestration
+    MessagePushServiceImpl --> PushStateStore : Lease claim & fenced commit
+    MessagePushServiceImpl --> PushDecisionService : Eligibility decision
+    MessagePushServiceImpl --> OfflinePushServiceImpl : Dispatch & late callback
+    RedisPushStateStore ..|> PushStateStore
+    OfflinePushServiceImpl --> DeviceTokenServiceImpl : Lookup & dead-token eviction
+    OfflinePushServiceImpl --> PushStateStore : Daily quota reserve & release
+    OfflinePushServiceImpl --> PushProvider : Bulkhead-isolated vendor calls
+    APNsPushProvider ..|> PushProvider
+    FCMPushProvider ..|> PushProvider
+    HuaweiPushProvider ..|> PushProvider
+    XiaomiPushProvider ..|> PushProvider
+    JPushProvider ..|> PushProvider
+```
+
+---
+
+## 2. Critical Path 1: Batched `OFFLINE_PUSH` Consumption & Three-Tier Suppression
+
+`OfflinePushEventListener` connects protobuf decoding, batch deduplication, online route re-checking, lease acquisition, and concurrent vendor dispatch into a deterministic retryable pipeline:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant K as Kafka OFFLINE_PUSH
+    participant L as OfflinePushEventListener
+    participant OR as Redis (OnlineRouteService)
+    participant BP as offlinePushBatchExecutor
+    participant MPS as MessagePushServiceImpl
+    participant ST as RedisPushStateStore (Lua)
+    participant OPS as OfflinePushServiceImpl (offlinePushExecutor)
+    participant VP as PushProvider (Per-Vendor Semaphore)
+
+    K->>L: onBatch(payloads ≤ 100)
+    Note over L: Decode Protobuf per item, executing healthy prefix before throwing non-retryable BatchMessageProcessingException
+    L->>L: 1. In-batch dedup by (serverMsgId, userId) (batch_dedup)
+    L->>OR: 2. Batch findByUsers for non-NODE_DELIVERY_FAILED events
+    OR-->>L: Latest online route snapshots
+    Note over L: Suppress reconnected users (online_suppressed) and clear internal triggerReason
+
+    L->>BP: Fan out remaining items concurrently (preserving original batchIndex)
+    BP->>MPS: pushOffline(event)
+    MPS->>ST: 3. claimPush Lua (reject ONLINE_CONFIRMED/READ, terminal states, active leases)
+    ST-->>MPS: PushClaim (ownerToken + 15s lease)
+    alt Approved (CLAIMED)
+        MPS->>OPS: pushMessageToUser(msg, userId, lateSettlementCallback)
+        OPS->>OPS: Check enabled flag, quiet hours, device tokens, and daily quota (if maxDailyCount > 0)
+        loop Dispatch to every registered device (iOS / Android OEM)
+            OPS->>VP: tryAcquire(Semaphore, 200ms) -> sendPush(pushMessage)
+            VP-->>OPS: success / retryable / ambiguous / terminal
+            opt Invalid-token rejection code matched
+                OPS->>OPS: Immediately removeDeviceToken
+            end
+        end
+        OPS-->>MPS: Aggregated user outcome (release daily quota on non-success)
+        MPS->>ST: complete* Lua (ownerToken-fenced commit or 15s AMBIGUOUS cooldown)
+    end
+    MPS-->>L: PushResult
+    alt Outcome is RETRYABLE_FAILED / AMBIGUOUS / TERMINAL_FAILED
+        L-->>K: Throw BatchMessageProcessingException with first failing batchIndex
+    end
+```
+
+### Three-Tier False-Push Suppression
+
+| Tier | Location | Condition | Effect |
 | --- | --- | --- | --- |
-| APNs | `APNsPushProvider` | iOS | Pushy persistent connections + explicit graceful shutdown wait |
-| FCM | `FCMPushProvider` | Android | Firebase Admin SDK + error-code retry classification |
-| Huawei Push Kit | `HuaweiPushProvider` | Android (OEM) | Locked CAS invalidation for OAuth2 tokens to prevent concurrent over-eviction |
-| Xiaomi Push | `XiaomiPushProvider` | Android (OEM) | `20301` classified as terminal to trigger pruning; `20302`/`66001` retried |
-| JPush | `JPushProvider` | iOS / Android | Read timeouts classified as `AMBIGUOUS`; `1011` triggers token pruning |
+| **Tier 1: In-batch dedup (`batch_dedup`)** | `OfflinePushEventListener.deduplicateBatchEvents` | Duplicate `(serverMsgId, userId)` entries inside one batch | Prevents concurrent threads from racing for the same Redis lease and triggering spurious `IN_FLIGHT` batch retries; promotes `NODE_DELIVERY_FAILED` if any duplicate carries it |
+| **Tier 2: Pre-send online route re-check (`online_suppressed`)** | `OfflinePushEventListener.handleBatch` | Trigger reason is `ROUTE_ABSENT` and `OnlineRouteService.findByUsers` returns active routes | Suppresses users who reconnected during queue latency; `NODE_DELIVERY_FAILED` explicitly bypasses this check to preserve offline fallback eligibility |
+| **Tier 3: State-machine & preference gating** | `RedisPushStateStore` + `PushDecisionService` + `OfflinePushServiceImpl` | `ONLINE_CONFIRMED` / `READ`, prior `SUCCEEDED` / `SKIPPED` / `CANCELLED`, push disabled, quiet hours active, no device tokens, or daily quota reached | Short-circuits as `SUPPRESSED` before calling vendor APIs; users without custom settings receive an in-memory default `OfflinePushConfig` without writing defaults back to Redis |
 
-## Dependencies & Probes
+### Poison-Message & Per-Index Failure Isolation
 
-- Storage domains: `cheeseim.storage.enabled-domains: none` (zero DB)
-- Queue consumer group: `push-offline`
-- Dubbo and management probe ports are configurable (`readiness` checks only `readinessState,redis`)
+- **Malformed Protobuf prefix preservation**: `onBatch` parses records sequentially; if index `i` fails, indices `0..i-1` execute first before throwing `BatchMessageProcessingException.nonRetryable(i, ...)`.
+- **Index-accurate retry / DLT**: Concurrent worker failures wrap `OfflinePushDeliveryException` into `BatchMessageProcessingException(firstFailureIndex, ...)`. `TERMINAL_FAILED` implements `NonRetryableQueueFailure`, routing straight to `.DLT` without wasting retry backoff.
+
+---
+
+## 3. Core Implementation 1: Pure Redis Lease State Machine & `ownerToken` Fencing
+
+### 3.1 Single-Key Redis Schema
+
+`RedisPushStateStore` stores both delivery state and push attempt metadata for a message inside a **single Redis HASH** so all transitions execute atomically in single-key Lua (Redis Cluster safe, zero `CROSSSLOT`):
+
+| Redis Key | Type | Default TTL | Fields & Encoding |
+| --- | --- | --- | --- |
+| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s` (`modules/postbox.yml`) | `state:{userId}` holds `DeliveryState`;<br/>`attempt:{userId}` holds `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
+| `cheese_im:push_daily_quota:{yyyy-MM-dd}:{userId}` | STRING | Until next UTC midnight | Daily reserved push count; atomically incremented/decremented via Lua only when `maxDailyCount > 0` |
+
+### 3.2 Lease State Machine & Fencing Semantics
+
+```mermaid
+stateDiagram-v2
+    [*] --> CLAIMED : "claimPush Lua\n(issue ownerToken + 15s lease, count=1)"
+    CLAIMED --> SUCCEEDED : "completeSuccess Lua\n(verify ownerToken, set PUSH_TRIGGERED)"
+    CLAIMED --> SKIPPED : "completeSkipped Lua\n(disabled / quiet hours / no token / quota reached)"
+    CLAIMED --> RETRYABLE_FAILED : "completeRetryableFailure Lua\n(leaseUntil=0, count below maxAttempts)"
+    CLAIMED --> TERMINAL_FAILED : "completeTerminalFailure\nor retryable failure reaching maxAttempts(3)"
+    CLAIMED --> AMBIGUOUS : "completeAmbiguous Lua\n(timeout/unknown outcome, keep 15s cooldown)"
+    CLAIMED --> CANCELLED : "cancelAttempt Lua"
+    AMBIGUOUS --> SUCCEEDED : "LateSettlementCallback late success\n(accepted while ownerToken still matches)"
+    AMBIGUOUS --> CANCELLED : "cancelAttempt Lua"
+    RETRYABLE_FAILED --> CLAIMED : "Kafka retry re-claim\n(increment count, new ownerToken)"
+    AMBIGUOUS --> CLAIMED : "Retry takeover after 15s cooldown\n(increment count, new ownerToken)"
+    CLAIMED --> CLAIMED : "Takeover after 15s lease expiry on crash\n(count below maxAttempts)"
+    CLAIMED --> TERMINAL_FAILED : "Expired reclaim with count ≥ maxAttempts\n(returns EXHAUSTED)"
+```
+
+- **`ownerToken` fencing**: Every `claimPush` issues a new UUID `ownerToken`. All `complete*` Lua scripts check `owner == ARGV[3]` first and reject stale completions with `OWNER_MISMATCH`, preventing hung workers from overwriting newer attempts after lease takeover.
+- **`AMBIGUOUS` lease aligned with Kafka retries**:
+  - Vendor read timeouts, execution interruptions, or batch timeouts occurring after vendor entry transition to `AMBIGUOUS` with a `15,000ms` cooldown (`cheeseim.push-state.lease-ms=15000`) while retaining the deduplication record.
+  - `application-postbox.yml` (including the `cluster` profile override) sets `max-attempts=6` and `retry-interval-millis=4000` (5 retries spanning `20s > 15s`): retries during the cooldown receive `AMBIGUOUS_ACTIVE`, and retries after `15s` cleanly take over instead of prematurely landing in `.DLT`.
+- **Two-phase timeout guard & `LateSettlementCallback`**:
+  - Each submitted user dispatch carries `AtomicInteger taskPhase` (`PHASE_PENDING(0)` → `PHASE_DISPATCHED(1)` / `PHASE_ABORTED(2)`).
+  - If `batch-timeout-ms` (`30s`) fires before vendor invocation, CAS switches to `PHASE_ABORTED` (`RETRYABLE_FAILED`) so queued tasks abort immediately without calling external APIs.
+  - If timeout occurs after entering vendor invocation (`PHASE_DISPATCHED`), the batch records `AMBIGUOUS`; when the background vendor call eventually completes, `LateSettlementCallback` invokes `settleAttempt` with the original `ownerToken`, converging to `SUCCEEDED` if no takeover has occurred.
+
+---
+
+## 4. Core Implementation 2: Dual Thread Pools, Per-Vendor Bulkheads & Multi-Device Dispatch
+
+```mermaid
+flowchart LR
+    K["Kafka push-offline\n(default 3 / cluster 8 concurrency)"] --> BPOOL["offlinePushBatchExecutor\n(64~128 threads, queue 1024, AbortPolicy)\nBatch item orchestration"]
+    BPOOL --> VPOOL["offlinePushExecutor\n(64~128 threads, queue 512, AbortPolicy)\nPer-user / multi-device dispatch"]
+    VPOOL --> S1["Semaphore(64)\nAPNs bulkhead"] --> P1["APNsPushProvider"]
+    VPOOL --> S2["Semaphore(64)\nFCM bulkhead"] --> P2["FCMPushProvider"]
+    VPOOL --> S3["Semaphore(64)\nHuawei bulkhead"] --> P3["HuaweiPushProvider"]
+    VPOOL --> S4["Semaphore(64)\nXiaomi bulkhead"] --> P4["XiaomiPushProvider"]
+    VPOOL --> S5["Semaphore(64)\nJPush bulkhead"] --> P5["JPushProvider"]
+```
+
+1. **Physical dual-pool separation**:
+   - `offlinePushBatchExecutor` orchestrates concurrent batch items inside `OfflinePushEventListener`, while `offlinePushExecutor` runs user-level vendor dispatch inside `OfflinePushServiceImpl`.
+   - Both pools use bounded queues with `AbortPolicy` (never using JVM common `ForkJoinPool`), eliminating parent-child `.get()` self-deadlocks. Both configure `waitForTasksToCompleteOnShutdown=true` and `awaitTerminationSeconds=25`.
+2. **Per-vendor `Semaphore` concurrency bulkheads**:
+   - `OfflinePushServiceImpl` assigns an independent `Semaphore` per provider (default `max-concurrency-per-vendor=64`, strictly below `offlinePushExecutor`'s max `128`, `@RuntimeTunable`).
+   - Permit acquisition times out after `200ms` (`@RuntimeTunable`), failing fast as `RETRYABLE_FAILED` (`bulkhead_rejected`) so a single degraded vendor can occupy at most 64 slots without starving the other four.
+3. **Full multi-device dispatch**:
+   - `dispatchAcrossProviders` iterates across all registered devices (e.g., iOS + Android) without early-returning on the first success.
+   - Outcome aggregation: any device succeeding yields `SUCCEEDED`; otherwise precedence is `AMBIGUOUS` > `RETRYABLE_FAILED` > `TERMINAL_FAILED`.
+
+---
+
+## 5. Core Implementation 3: Five-Vendor Routing, Canonical Payloads & Dead-Token Pruning
+
+### 5.1 Android OEM Routing & Canonical Payload Fields
+
+- **Provider resolution (`selectPushProvider`)**: Prefers an available provider matching both `supportsPlatform(platformType)` and case-insensitive `providerName == vendor`; falls back to the first available provider for that platform when `vendor` is absent or disabled.
+- **Canonical payloads (`PushPayloadFields`)**: Uniformly propagates `conversationId` (`s:/g:/n:/ng:`), `seq`, `groupId`, `messageId`, `senderId`, `conversationType`, and `messageType` (alongside legacy aliases `conversationID`/`messageID`/`senderID`/`groupID`) for client notification deep-linking and gap-sync, while stripping internal `_cheeseim_*` attributes.
+
+### 5.2 Vendor Reliability Matrix
+
+| Vendor | Implementation | Platform | Transport & Timeouts | Retryable / Ambiguous Rules | Auto-Evict Invalid Token Triggers |
+| --- | --- | --- | --- | --- | --- |
+| **APNs** | `APNsPushProvider` | iOS | Pushy HTTP/2 pool (default `concurrent-connections=16`, min 4), `5s` send wait, explicit `close().get(5s)` on shutdown | Retryable: `TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`;<br/>Timeout / Execution / Interrupt → `AMBIGUOUS` | `BadDeviceToken`, `Unregistered`, `DeviceTokenNotForTopic` |
+| **FCM** | `FCMPushProvider` | Android | Firebase Admin SDK with explicit `connectTimeout=5s`, `readTimeout=8s` | Retryable: `INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / null code;<br/>`SocketTimeoutException` / `TimeoutException` → `AMBIGUOUS` | `UNREGISTERED` |
+| **Huawei Push Kit** | `HuaweiPushProvider` | Android (OEM) | OAuth2 `client_credentials` refreshed 5 minutes before expiry; `80200003` invalidates via locked CAS (`invalidateAccessTokenIfMatches`) | Retryable: `81000001`, `82000005`, `80200003`; read timeout → `AMBIGUOUS` | `80300007` |
+| **Xiaomi Push** | `XiaomiPushProvider` | Android (OEM) | Flattened `extra.<key>` form fields; per-message `notify_id = floorMod(messageID.hashCode(), 100_000)` prevents notification slot overwrite | Retryable: `20302`, `66001`; read timeout → `AMBIGUOUS` | `20301` (classified terminal to trigger eviction) |
+| **JPush** | `JPushProvider` | iOS / Android | Explicit `connectTimeout=3s`, `readTimeout=5s`, `maxRetryTimes=0` | HTTP `>=500` / `429` or code `2002` retryable; `APIConnectionException.isReadTimedout()` → `AMBIGUOUS` | `1011` |
+
+When any vendor returns the invalid-token markers above, `OfflinePushServiceImpl` immediately calls `DeviceTokenServiceImpl.removeDeviceToken` to stop repeated failing calls.
+
+---
+
+## 6. Critical Path 2: Device-Token Lifecycle Management
+
+`DeviceTokenServiceImpl` maintains a three-key Redis index covering registration/re-binding, throttled active renewal, dead-token eviction, and scheduled expiration cleanup:
+
+| Redis Key | Type | TTL | Contents & Purpose |
+| --- | --- | --- | --- |
+| `cheese_im:user_device_token:{userId}` | HASH | `30d` (`cacheExpireDays`) | `<platformId> -> deviceToken` and `vendor:<platformId> -> vendor`; `findUserDeviceTokenEntries` returns `Optional` so zero-device users cost a single `HGETALL` |
+| `cheese_im:device_token:{deviceToken}` | HASH | `37d` (`cacheExpireDays + 7`) | Reverse index (`userID`, `platformID`, `vendor`, `createTime`, `lastActiveTime`) |
+| `cheese_im:token_active_time:{deviceToken}` | STRING | `37d` (`cacheExpireDays + 7`) | Last-active epoch millis used by scheduled expiration scan |
+
+```mermaid
+flowchart TD
+    REG["1. Register token: saveDeviceToken(userId, platformId, token, vendor)"] --> REBIND{"Reverse index bound to a different userId?"}
+    REBIND -->|"Yes"| UNBIND["Delete old platformId & vendor fields from previous user_device_token\n(prevents cross-account notification leakage)"]
+    REBIND -->|"No"| WRITE["Write 3-key index\nuser_device_token=30d / reverse & active_time=37d"]
+    UNBIND --> WRITE
+
+    READ["2. Dispatch read: findUserDeviceTokenEntries(userId)"] --> THROTTLE{"Local BoundedLocalCache(200k)\n6-hour throttle hit?"}
+    THROTTLE -->|"Miss"| TOUCH["Refresh 3-key TTLs & lastActiveTime\nPrevents active users expiring after 30 days"]
+    THROTTLE -->|"Hit"| SKIP_TOUCH["Skip Redis TTL writes"]
+
+    EVICT["3. Vendor invalid-token error"] --> DEL["Immediate removeDeviceToken across all 3 keys"]
+
+    CRON["4. PushScheduledTasks every 6 hours"] --> LOCK["Acquire distributed lock (5min TTL + atomic Lua release)"]
+    LOCK --> SCAN["Cluster master-node cursor SCAN active_time:* (cap 50,000 keys)\n200-key multiGet batches filter tokens inactive > 30d"]
+    SCAN --> CLEAN["Lookup reverse index and removeDeviceToken to prune stale user_device_token fields"]
+```
+
+- **Why the `+7d` cleanup grace window**: If `token_active_time` expired at the same 30-day mark as `user_device_token`, a stale device field on a multi-device user's hash (whose hash TTL keeps getting renewed by another active device) would never be discovered. Keeping `device_token:*` and `token_active_time:*` for `30 + 7` days gives the 6-hourly `PushScheduledTasks` job a 7-day window to detect and prune orphaned fields.
+
+---
+
+## 7. Configuration Matrix, Probes & Operational Guardrails
+
+### 7.1 Runtime & Probes
+
+- **Bootstrap**: `PostBox` loads `application-postbox.yml` (importing `modules/postbox.yml` and `profiles/cluster.yml`).
+- **Ports & zero-DB boundary**: Business HTTP disabled (`server.port: -1`), Dubbo port `20882`, management port `19082`; `cheeseim.storage.enabled-domains: none`, `/actuator/health/readiness` includes only `readinessState,redis`.
+
+### 7.2 Key Configuration Reference
+
+| Property | Default (`modules/postbox.yml`) | Cluster Profile | Runtime Tunable | Purpose |
+| --- | --- | --- | --- | --- |
+| `cheeseim.queue.listeners.push-offline.concurrency` | `3` | `8` | No | Consumer concurrency for `OFFLINE_PUSH` (64 cluster partitions) |
+| `cheeseim.queue.listeners.push-offline.batch-size` | `100` | `100` | No | Max events per micro-batch |
+| `cheeseim.queue.consumer.max-attempts` | `6` | `6` | No | Total attempts (5 retries spanning `20s > 15s` `AMBIGUOUS` lease) |
+| `cheeseim.queue.consumer.retry-interval-millis` | `4000` | `4000` | No | Retry delay (explicitly preserved in cluster profile) |
+| `cheeseim.push-state.lease-ms` | `15000` | `15000` | No | `CLAIMED` and `AMBIGUOUS` cooldown lease duration (ms) |
+| `cheeseim.push-state.ttl-seconds` | `3600` | `3600` | No | TTL for `cheese_im:push_state:{serverMsgId}` (s) |
+| `cheeseim.push-state.max-attempts` | `3` | `3` | No | State-machine retry cap per `(serverMsgId, userId)` |
+| `cheeseim.push.executor.batch-core/max-pool-size` | `64 / 128` | `64 / 128` | No | Batch orchestration pool (queue `1024`) |
+| `cheeseim.push.executor.core/max-pool-size` | `64 / 128` | `64 / 128` | No | Vendor dispatch pool (queue `512`) |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `64` | Yes (`1~256`) | Per-vendor `Semaphore` bulkhead ceiling (`< max-pool-size`) |
+| `cheeseim.push.executor.vendor-permit-acquire-timeout-ms` | `200` | `200` | Yes (`10~5000`) | Max wait for vendor bulkhead permit (ms) |
+| `cheeseim.push.executor.batch-timeout-ms` | `30000` | `30000` | No | Wait timeout for submitted multi-user batch (ms) |
+| `cheeseim.push.device-token.cache-expire-days` | `30` | `30` | No | Device token active TTL (`+7d` cleanup grace window) |
+| `cheeseim.push.device-token.cleanup-interval-hours` | `6` | `6` | No | Scheduled expired-token cleanup interval (hours) |
+
+### 7.3 Metrics & Operational Guardrails
+
+- **Metrics**: `STAGE_OFFLINE_PUSH`, `ImMetrics.offlinePush` (per vendor and `success` / `retryable` / `ambiguous` / `terminal` / `error`), and `ImMetrics.offlinePushOutcome` (`batch_dedup`, `online_suppressed`, `suppressed`, `bulkhead_rejected`, `rejected`, `timeout`, `no_provider`).
+
+<Pitfall title="Operational Tuning Guardrails">
+1. Always preserve `(max-attempts - 1) * retry-interval-millis > cheeseim.push-state.lease-ms` when tuning retries or leases; otherwise `AMBIGUOUS` events exhaust retries during cooldown and land prematurely in `offlinepush.DLT`.
+2. Keep `max-concurrency-per-vendor` strictly lower than `offlinePushExecutor`'s `max-pool-size` so one degraded vendor cannot exhaust all worker threads.
+3. All five vendor providers default to `enabled: false`; inject production credentials exclusively via environment variables or Kubernetes Secrets.
+</Pitfall>
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postbox/ARCH.md` and `server/services/postbox/docs/DESIGN.md`
+- Upstream services: [postman](/docs/server/postman) · [postoffice](/docs/server/postoffice)
+- End-to-end flows: [Message Lifecycle, Sequencing & ACK](/docs/concepts/message-lifecycle)

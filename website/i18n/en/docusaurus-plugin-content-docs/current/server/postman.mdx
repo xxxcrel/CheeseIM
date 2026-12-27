@@ -1,35 +1,338 @@
 ---
 title: postman
-description: Targeted online coalesced direct push, split AIMD circuit breaking, control-event compensation, and batched offline delivery handoff.
+description: Intranet online delivery and control-event compensation service featuring batched DELIVERY consumption, multi-channel coalesced binary direct push, split AIMD circuit breaking, synchronous targeted redelivery, and sharded outbox compensation.
 ---
 
 # postman <StatusBadge status="validated" />
 
 <Intro>
-`postman` delivers `DELIVERY` events produced by `postmaster` directly to each online user's target `postoffice` gateway node; when a user is offline or their gateway node is unreachable, it hands messages off in batches to the `OFFLINE_PUSH` queue.
+`postman` is CheeseIM's intranet-only online delivery executor. It consumes `DELIVERY` batches produced by `postmaster` after history transaction commits and pushes coalesced binary frames directly to target `postoffice` gateway nodes. It also dispatches real-time online control notifications, compensates undelivered control events from the outbox, and batch-forwards offline or unreachable targets to `OFFLINE_PUSH` for `postbox`.
 </Intro>
 
-## Core Responsibilities
+<YouWillLearn>
+- `postman`'s architectural role and intranet fault-domain isolation from public vendor push SDKs
+- Critical path 1: batched `DELIVERY` consumption, single-pass route lookup, per-node coalesced direct push, and four-way outcome convergence
+- Multi-channel binary direct push (`NettyGatewayPushTransport`), split disconnect/timeout circuit breaking, AIMD flow control, and synchronous targeted redelivery
+- Critical path 2: real-time online control notifications and 64-shard multi-bucket outbox compensation
+- Configuration matrix, readiness probes, metrics, and architectural guardrails
+</YouWillLearn>
 
-1. **Batch Route Lookup & Per-Node Frame Coalescing**:
-   - Consumes `DELIVERY` in batches and fetches the `RouteSnapshot` (`online:user:v2:{uid}`) for all target users in a single pass;
-   - Reads `RouteSnapshot.gatewayNode`, groups and coalesces messages per target `postoffice` node (up to 64 messages per frame), and pushes them directly to the gateway's internal direct-push listener over `NettyGatewayPushTransport`'s multi-channel persistent connection pool (default: 4 connections per node).
-2. **Split AIMD Circuit Breaking & Single-Probe Recovery**:
-   - Separates fast disconnect trips from slow-timeout circuit breaking; once open, transitions through single-probe `HALF_OPEN` recovery so a recovering node is not immediately overwhelmed by full traffic.
-   - Falls back to `OnlineDispatcher` only when direct push is unavailable—never bypasses routing to broadcast blindly.
-3. **Synchronous Redelivery & Zero Silent Drops**:
-   - Items requiring backoff redelivery are written back synchronously via `QueueAdapter.send / sendBatch` before committing Kafka offsets, preserving per-item failure details and eliminating message loss from async scheduled retries during process crashes. Strips the internal retry-count attribute `_cheeseim_delivery_retry_count` before delivering to clients.
-4. **Sharded Control-Event Compensation**:
-   - Periodically scans undelivered control events (read receipts, delivery receipts, recalls, etc.) written by `postbook` across sharded buckets, pushing catch-up deliveries online and advancing delivery status.
-5. **Batched Offline Handoff**:
-   - All offline or unreachable messages are routed uniformly through `OfflinePushEventProducer` → `QueueAdapter.sendBatch` to `OFFLINE_PUSH`; direct calls to `KafkaTemplate` are forbidden.
+---
 
-## Dependencies & Probes
+## 1. Architectural Positioning & Collaborators
 
-- Storage domains: `cheeseim.storage.enabled-domains: business`
-- Queue consumer group: `push-delivery`
-- Dubbo and management probe ports are configurable (`readiness` checks `readinessState,storage,redis`)
+In the downstream delivery path, `postman` sits between `postmaster` (history commit and group fanout) and `postoffice` (client persistent-connection gateways), focusing exclusively on **low-latency intranet online delivery**:
+
+- **Zero public egress & fault-domain isolation**: Public vendor push SDKs (APNs / FCM / OEM) are prohibited inside `postman`. Offline targets are serialized as Protobuf via `OfflinePushEventProducer` and published in batches to `OFFLINE_PUSH`, where [`postbox`](/docs/server/postbox) handles external network delivery independently.
+- **Uniform per-receiver delivery**: Normal-group write fanout is expanded into per-member `DELIVERY` events by `postmaster`'s `GroupFanoutEventListener` (partition key `g:{groupId}:{memberId}`), while supergroups use read fanout (`SEQ_NUDGE`) and bypass `DELIVERY`. `postman` therefore resolves routes and dispatches uniformly by `message.receiverId`.
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `DeliveryEventListener` | `postman/listener` | Batch consumer for `DELIVERY` (`group=push-delivery`, `batchSize=200, batchIntervalMs=5, groupByKey=false`): aggregates route lookups, executes concurrent coalesced direct pushes, converges node outcomes, performs synchronous targeted redelivery, and batch-publishes offline events |
+| `NettyGatewayPushTransport` | `common-core/gateway` | Persistent multiplexed Netty direct-push client maintaining per-node endpoint caches, ordered multi-channel slots, `≤64`-item binary frame coalescing, `HashedWheelTimer` timeout eviction, split disconnect/timeout circuit breaking, and AIMD concurrency control |
+| `LocalAwareGatewayPushTransport` | `common-core/gateway` | Local-node decorator: dispatches directly in-process to `LocalGatewayDeliveryHandler` in `all-in-one` mode to bypass loopback TCP codecs; forwards remote nodes and `KICKOFF` commands to the underlying transport |
+| `OnlineRouteService` | `common-core / infra-state` | Direct Redis `online:user:v2:{userId}` single-RTT batch route lookup (Standalone pipeline / Cluster async fanout); falls back to `OnlineRouteQueryService` Dubbo RPC when unconfigured |
+| `OfflinePushEventFactory` / `OfflinePushEventProducer` | `common-core/push` & `postman/sender` | Canonical constructor for `OfflinePushEvent` and Protobuf publisher via `QueueAdapter.send / sendBatch`; direct `KafkaTemplate` usage is prohibited |
+| `ControlNotificationDispatcherImpl` | `postman/delivery` | `@DubboService(retries = 0)` invoked by `postbook` and `postmaster` for real-time online read, delivery, revoke, typing, and supergroup `SEQ_NUDGE` notifications; supports preloaded routes and never triggers offline push |
+| `ControlEventDeliveryScheduler` | `postman/task` | Partitions 64 `cursorShard`s into concurrent polling buckets over the `conversation_control_event` outbox using per-bucket Redis locks, `claimBatch`, route pre-filtering, and `markDeliveredBatch` |
+| `PostManDiagnosticsProvider` | `postman/ops` | Read-only diagnostics exposing a user's active route snapshots (`gatewayNode`, `connectionId`, `deviceId`, `platformId`, `heartbeatAt`) |
+
+```mermaid
+classDiagram
+    class DeliveryEventListener {
+        +onBatch(messages)
+        -findUsersRoutes(receivers, senderOnly)
+        -flushBatchedNodeRequests(batched)
+        -requeuePartialFailures(failed)
+        -emitOfflineEvents(offlineEvents)
+    }
+    class ControlEventDeliveryScheduler {
+        +deliverClaimableEvents()
+        -pollBucket(bucketIndex)
+        -deliverClaimedEvents(claimed)
+    }
+    class ControlNotificationDispatcherImpl {
+        +dispatch(req) boolean
+        +dispatchBatch(reqs) List~Boolean~
+        +dispatchBatchWithPreloadedRoutes(reqs, routes) List~Boolean~
+    }
+    class AsyncGatewayPushTransport {
+        <<interface>>
+        +supportsBatchDelivery() boolean
+        +pushDeliveryAsync(node, req)
+        +pushDeliveryBatchAsync(node, reqs)
+        +remainingCircuitOpenMillis(node) long
+    }
+    class LocalAwareGatewayPushTransport {
+        -delegate: AsyncGatewayPushTransport
+        -localHandler: LocalGatewayDeliveryHandler
+    }
+    class NettyGatewayPushTransport {
+        -endpointCache: ConcurrentHashMap
+        -nodeSessions: ConcurrentHashMap
+        -timeoutWheel: HashedWheelTimer
+    }
+    class OfflinePushEventProducer {
+        +publish(key, event)
+        +publishBatch(events)
+    }
+    class OnlineRouteService {
+        <<interface>>
+        +findByUser(userId)
+        +findByUsers(userIds)
+    }
+    class OnlineDispatcher {
+        <<interface>>
+        +dispatchMessage(req)
+    }
+
+    DeliveryEventListener --> OnlineRouteService : Batch route lookup
+    DeliveryEventListener --> AsyncGatewayPushTransport : Per-node coalesced push
+    DeliveryEventListener --> OfflinePushEventProducer : Batch handoff to OFFLINE_PUSH
+    DeliveryEventListener --> OnlineDispatcher : Missing-node fallback
+    ControlEventDeliveryScheduler --> ControlNotificationDispatcherImpl : Preloaded-route dispatch
+    ControlEventDeliveryScheduler --> OnlineRouteService : Bucket route pre-check
+    ControlNotificationDispatcherImpl --> AsyncGatewayPushTransport : Control notification push
+    ControlNotificationDispatcherImpl --> OnlineDispatcher : Fallback delivery
+    LocalAwareGatewayPushTransport ..|> AsyncGatewayPushTransport
+    NettyGatewayPushTransport ..|> AsyncGatewayPushTransport
+    LocalAwareGatewayPushTransport --> NettyGatewayPushTransport : Remote node delegation
+```
+
+---
+
+## 2. Critical Path 1: Batched `DELIVERY` Online Push & Outcome Convergence
+
+`DeliveryEventListener` consumes `TopicNames.DELIVERY` (cluster default: `128` partitions, `concurrency=8`, `batchSize=200`, `groupByKey=false`), collapsing per-message route lookups and network calls into a single batch pipeline:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant K as Kafka DELIVERY
+    participant DEL as DeliveryEventListener
+    participant R as Redis (OnlineRouteService)
+    participant TR as NettyGatewayPushTransport
+    participant GW as postoffice GatewayPushServer (:5149)
+    participant OP as OfflinePushEventProducer
+
+    K->>DEL: onBatch(messages ≤ 200)
+    Note over DEL: Deduplicate receiverUsers and private-chat senderOnlyUsers, and record queue wait latency
+    DEL->>R: findByUsers(allUsers) single-RTT batch read of online:user:v2:{uid}
+    R-->>DEL: RouteSnapshot list grouped by userId
+
+    loop For each receiver and private-chat senderSync target
+        alt Receiver has no online route (ROUTE_ABSENT)
+            DEL->>DEL: Collect into offlineEvents when needOfflinePush=true
+        else Online routes found
+            DEL->>DEL: Group by RouteSnapshot.gatewayNode and strip internal retry attributes
+            DEL->>TR: Coalesce per node via pushDeliveryBatchAsync(node, reqs)
+        end
+    end
+
+    par Concurrent coalesced push across gateway nodes
+        TR->>GW: DELIVERY_BATCH_REQ (hashed by userId slot, ≤ 64 items/frame)
+        GW-->>TR: DELIVERY_BATCH_RESP (per-item GatewayPushStatus)
+    end
+
+    TR-->>DEL: Collect NodeDispatchOutcome per (userId, node)
+    Note over DEL: Private-chat senderSync completes asynchronously via whenComplete without blocking consumer thread
+    DEL->>OP: publishBatch(offlineEvents) -> OFFLINE_PUSH
+    alt Retryable transient failures with zero delivered nodes
+        DEL->>K: Bounded backoff + synchronous queueAdapter.sendBatch requeue to DELIVERY (exhausted -> OFFLINE_PUSH)
+    end
+```
+
+### 2.1 Four-Way Outcome Convergence
+
+For each target user of a message, `DeliveryEventListener` aggregates outcomes across all online gateway nodes in strict precedence order:
+
+| Convergence Branch | Trigger Condition | Action | Metrics / Tag |
+| --- | --- | --- | --- |
+| **Online delivered** | At least one target gateway node returns `DELIVERED` | Delivery succeeds; if another online node for the same user fails transiently, no redelivery or offline push is triggered (the missed device catches up via incremental sync on reconnect) | Logs warning and records `cheeseim.delivery.retry{action=partial_node_gap}` |
+| **Offline (no route)** | `OnlineRouteService` returns no route snapshots | When `options.needOfflinePush == true`, constructs `ROUTE_ABSENT` via `OfflinePushEventFactory` and publishes in batch at end of micro-batch | `OfflinePushTriggerReason.ROUTE_ABSENT` |
+| **Deterministic all-node miss** | Zero nodes delivered, and every node returned `NO_CONN`, `UNWRITABLE`, or `ENDPOINT_MISSING` | Terminal miss (no retry); when `needOfflinePush == true`, publishes `NODE_DELIVERY_FAILED` in batch to `OFFLINE_PUSH` | `OfflinePushTriggerReason.NODE_DELIVERY_FAILED` |
+| **All-node miss with retryable failure** | Zero nodes delivered, and at least one node returned `TIMEOUT`, `CIRCUIT_OPEN`, `CHANNEL_UNAVAILABLE`, `INFLIGHT_LIMIT`, `TRANSPORT_ERROR`, `EMPTY_RESPONSE`, `REMOTE_REJECTED`, or `REMOTE_FAILED` | Enters synchronous targeted redelivery; items exceeding attempt or elapsed-time budgets fall back to `OFFLINE_PUSH` (`NODE_DELIVERY_FAILED`) | `targeted_requeue` / `offline_fallback` / `in_place_retry` / `full_batch_replay` |
+
+### 2.2 Non-Blocking Sender Sync & Internal Attribute Stripping
+
+1. **Non-blocking sender multi-device sync**: For private non-notification chats (`senderId != receiverId`), `senderId` is included in the batch route lookup and coalesced push, but its future attaches an asynchronous `whenComplete` warning callback rather than calling `.join()` on the Kafka consumer thread.
+2. **Internal attribute stripping**: Targeted redelivery temporarily records `_cheeseim_delivery_retry_count` and `_cheeseim_delivery_first_retry_ms` in `attributes`. Before constructing `DispatchPayload`, `stripInternalRetryAttribute` clones via Protobuf to strip both internal keys while preserving `gatewayRecvAtMs` for end-to-end stage latency metrics.
+
+---
+
+## 3. Core Implementation 1: Multi-Channel Binary Coalesced Direct Push
+
+`NettyGatewayPushTransport` (in `common-core`, wired by `PostManGatewayPushConfiguration`) maintains persistent multiplexed TCP connections directly to each `postoffice` node's `GatewayPushServer` (default `:5149`).
+
+```mermaid
+flowchart LR
+    BATCH["Per-node DispatchMessageReq list"] --> LOCAL{"LocalAwareGatewayPushTransport\nmatches current JVM node?"}
+    LOCAL -->|"Yes (all-in-one)"| DIRECT["LocalGatewayDeliveryHandler\nzero-loopback in-process async dispatch"]
+    LOCAL -->|"No (remote node)"| HASH["Map to ChannelSlot 0..3\nvia Math.floorMod(userId.hashCode(), 4)"]
+    HASH --> CHUNK["Chunk per slot\n≤ 64 items AND ≤ maxFrameBytes / 2"]
+    CHUNK --> CONN["Lock-free CAS connect coalescing\nAtomicReference(PendingConnect)"]
+    CONN --> WIRE["LengthFieldPrepender(4) + Protobuf\nDELIVERY_BATCH_REQ + HashedWheelTimer(500ms)"]
+    WIRE --> GW["postoffice GatewayPushServer (:5149)"]
+```
+
+### Key Mechanisms
+
+1. **Native transport & binary wire framing**:
+   - Auto-selects Linux `Epoll` / macOS `KQueue` / `NIO` EventLoopGroup using `4-byte length prefix + Protobuf GatewayPushFrame` (default max frame `4 MiB`, outbound write watermarks widened to `1 MiB / 4 MiB` for high-concurrency multiplexing).
+   - `IdleStateHandler(45s reader idle, 15s writer idle)` sends keepalive `PING` frames on write idle and closes dead sockets after 45s read idle; every frame carries `authToken` validated by the gateway server.
+2. **Endpoint resolution & local cache**:
+   - Each `postoffice` node publishes `gateway:push:node:{nodeId} -> host:port` in Redis with periodic heartbeat TTL renewal.
+   - `NettyGatewayPushTransport` caches lookups locally (default TTL `10s`, negative cache capped at `2s`) and evicts entries immediately on transport errors to react quickly to Pod rescheduling.
+3. **Per-user ordered channel pool & lock-free connect coalescing**:
+   - Maintains `channelsPerNode` (default `4`) `ChannelSlot`s per gateway node, selecting slots by `userId` hash to preserve per-user downstream ordering.
+   - Cold connects and reconnects coalesce via lock-free CAS on `AtomicReference<PendingConnect>`, sharing a single `CompletableFuture<Channel>` instead of blocking callers on a `synchronized` lock for up to `500ms`.
+4. **Dual-threshold coalescing & O(1) timeout wheel**:
+   - `pushDeliveryBatchAsync` groups by slot and slices into `DELIVERY_BATCH_REQ` frames bounded by both item count (`maxBatchFrameItems = 64`) and estimated byte size (`max(64 KiB, maxFrameBytes / 2)`).
+   - In-flight timeouts are managed by a dedicated daemon `HashedWheelTimer` (`10ms` tick, `512` wheel) for O(1) `500ms` expiry without churning Netty EventLoop scheduled queues.
+5. **Strict fallback & zero-loopback decorator**:
+   - Falls back to `OnlineDispatcher.dispatchMessage` only when `RouteSnapshot.gatewayNode` is empty or direct push is disabled; never broadcasts without routing.
+   - In `all-in-one` mode, `LocalAwareGatewayPushTransport` bypasses TCP codecs via `LocalGatewayDeliveryHandler`.
+
+---
+
+## 4. Core Implementation 2: Split Circuit Breaking, AIMD & Synchronous Redelivery
+
+### 4.1 Split Disconnect/Timeout Circuit Breaker & AIMD (`NodeSession`)
+
+Each target `gatewayNode` maintains an isolated `NodeSession` separating hard transport failures from slow-downstream timeouts:
+
+```mermaid
+stateDiagram-v2
+    [*] --> CLOSED
+    CLOSED --> CLOSED : "TIMEOUT -> AIMD halve in-flight limit\n(effectiveLimit = max(floor, cur / 2))"
+    CLOSED --> CLOSED : "Success -> reset failure counters + additive recovery (+16)"
+    CLOSED --> OPEN : "Consecutive transport failures >= 20\nor consecutive timeouts >= 40"
+    OPEN --> OPEN : "Reject with CIRCUIT_OPEN\n(short-circuit ENDPOINT_MISSING if node deregistered)"
+    OPEN --> HALF_OPEN_PROBE : "After 2000ms cooldown\nCAS allows exactly one probe frame"
+    HALF_OPEN_PROBE --> CLOSED : "Probe succeeds -> close circuit and reset counters"
+    HALF_OPEN_PROBE --> OPEN : "Probe fails / times out -> extend 2000ms open window"
+```
+
+- **Separated failure counters**:
+  - **Hard transport/channel failures** (connect failure, inactive channel, `TRANSPORT_ERROR`): trip circuit after `20` consecutive failures (`@RuntimeTunable`) for `2,000ms` and evict the endpoint cache.
+  - **Request timeouts** (`TIMEOUT`): first halve `effectiveInFlightLimit` (default `16,384`, floor `max(64, maxInFlightPerNode / 16)`) with additive recovery `+16` per success; only trip the circuit after `40` consecutive timeouts.
+  - **Write-buffer backpressure** (`!channel.isWritable()`): returns `INFLIGHT_LIMIT` without incrementing breaker counters or clearing endpoint cache.
+- **Single-probe recovery & dead-node short-circuit**:
+  - After `circuitBreakerOpenMs`, `halfOpenProbeInFlight.compareAndSet(false, true)` admits exactly one probe to prevent thundering-herd overload on recovery.
+  - While open, if `resolveEndpoint(gatewayNode)` returns `null` (dead Pod deregistered in Redis), the transport immediately returns terminal `ENDPOINT_MISSING` so `postman` hands off to `OFFLINE_PUSH` without waiting for breaker cooldown.
+
+### 4.2 Synchronous Bounded-Backoff Targeted Redelivery
+
+`DeliveryEventListener` synchronously persists targeted redelivery records **before** committing Kafka offsets, eliminating silent message loss from in-memory delayed retry timers on process crash:
+
+```mermaid
+flowchart TD
+    FAIL["Collect retryableDeliveries (zero delivered nodes)"] --> HAS_Q{"QueueAdapter available?"}
+    HAS_Q -->|"Yes"| BUDGET["Evaluate per-item budget\nNode unreachable ≤ 1 / Others ≤ 3\nAND elapsed under 10s"]
+    BUDGET -->|"Exhausted"| TO_OFF["Collect as NODE_DELIVERY_FAILED\nBatch publish to OFFLINE_PUSH"]
+    BUDGET -->|"Within budget"| META["Stamp retry count & first-retry timestamp\nPreserve original DELIVERY partition key"]
+    META --> BACKOFF["Bounded backoff wait\n50 -> 100 -> 200 -> 400ms\n(CIRCUIT_OPEN factors remaining open time)"]
+    BACKOFF --> SYNC_PUB["Synchronous queueAdapter.send / sendBatch\nAwait Broker ACK"]
+    SYNC_PUB -->|"Success"| DONE["Return cleanly and commit Kafka offset"]
+    SYNC_PUB -->|"Failed"| INPLACE
+    HAS_Q -->|"No"| INPLACE{"First in-batch pass AND backpressure reason?\n(CIRCUIT_OPEN / TIMEOUT / INFLIGHT_LIMIT)"}
+    INPLACE -->|"Yes"| WAIT["In-place wait (default 200ms;\nCIRCUIT_OPEN remaining + 50ms, cap 1200ms)\nRetry failed subset once"]
+    INPLACE -->|"No / Retry failed"| THROW["Throw IllegalStateException\nTrigger container batch replay / .DLT"]
+```
+
+- **Typed retry budgets (`GatewayPushFailureReason`)**: Unreachable-node failures (`CIRCUIT_OPEN` / `CHANNEL_UNAVAILABLE` / `TRANSPORT_UNAVAILABLE`) cap targeted requeue at **1 attempt** so dead gateway Pods quickly fall back to `OFFLINE_PUSH`; other transient failures cap at **3 attempts**, all bounded by a **`10,000ms` cumulative elapsed limit**.
+- **Partition-key preservation**: Requeued items preserve their original partition key (`g:{groupId}:{memberId}` for group chats, canonical conversation key for direct chats).
+
+---
+
+## 5. Critical Path 2: Online Control Notifications & Sharded Outbox Compensation
+
+Read receipts (`CHAT_READ`), delivery receipts (`CHAT_DELIVERY`), recalls (`CHAT_REVOKE`), typing indicators (`CHAT_TYPING`), and supergroup `SEQ_NUDGE` hints flow through `postman` to online devices and **never trigger offline push**:
+
+1. **Real-time hot path (`ControlNotificationDispatcherImpl`)**: Exposed as `@DubboService(retries = 0)` for `postbook` and `postmaster`, sharing the same batched `OnlineRouteService` lookup and `NettyGatewayPushTransport` coalesced push path.
+2. **Sharded outbox compensation (`ControlEventDeliveryScheduler`)**: Persisted outbox events in `conversation_control_event` (`READ_ADVANCED`, `MESSAGE_REVOKED`, `DELIVERY_ADVANCED`, sharded across 64 `cursorShard`s) are compensated across concurrent buckets whenever real-time dispatch misses or fails transiently:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SCH as ControlEventDeliveryScheduler (8/16 buckets)
+    participant R as Redis (Bucket Lock + OnlineRouteService)
+    participant DB as Business Storage (conversation_control_event)
+    participant DISP as ControlNotificationDispatcherImpl
+    participant GW as postoffice GatewayPushServer (:5149)
+
+    SCH->>R: SET NX PX 5000 acquire bucket lock (cheese_im:lock:control_event_delivery_poll:{bucket})
+    SCH->>DB: findClaimableInShardRange(startShard, endShard, batchSize)
+    alt No claimable events
+        SCH->>SCH: Exponential empty-poll backoff (skip 1 -> 2 -> 4 -> 7 ticks)
+    else Candidates found
+        SCH->>DB: claimBatch(candidates, lease=30s) atomically claim and increment deliveryAttempt
+        SCH->>R: findByUsers(allTargetUserIds) single batch route lookup for entire bucket
+        loop Filter per event
+            alt All targets confirmed offline
+                SCH->>SCH: Immediately add to toMarkDelivered (offline clients catch up via /control-events)
+            else Online targets exist
+                SCH->>DISP: dispatchBatchWithPreloadedRoutes(reqs, routesByUser)
+                DISP->>GW: Coalesced direct push reusing preloaded routes (deliveryId = eventId)
+                GW-->>DISP: Per-request delivery outcomes
+            end
+        end
+        SCH->>DB: markDeliveredBatch(delivered / all-offline / maxAttempts=3 poison events)
+    end
+    SCH->>R: Atomic Lua lock release verifying lock owner
+```
+
+### Compensation Invariants
+
+- **Zero redundant Redis fanout**: `ControlEventDeliveryScheduler` executes one `OnlineRouteService.findByUsers` per bucket and passes `routesByUser` straight to `dispatchBatchWithPreloadedRoutes`.
+- **First-pass convergence for offline targets**: Events whose targets are all offline converge immediately to `DELIVERED` without 3 rounds (90s) of fruitless retries; offline devices catch up via `GET /api/im/conversations/control-events`.
+- **Unified idempotency key & poison-event cap**: Compensation reuses `event.getEventId()` as `deliveryId` (matching real-time push deduplication on `postoffice`). Events reaching `maxAttempts` (`3`) are forced to `DELIVERED` so poison rows cannot head-of-line block a shard.
+
+---
+
+## 6. Configuration Matrix, Probes & Guardrails
+
+### 6.1 Runtime & Probes
+
+- **Bootstrap**: `PostMan` loads `application-postman.yml` (importing `shared/direct-push-client.yml`, `modules/postman.yml`, and `profiles/cluster.yml`).
+- **Ports & storage domain**: Business HTTP disabled (`server.port: -1`), Dubbo port `20883`, management port `19083`; storage domain `cheeseim.storage.enabled-domains: business` (for `conversation_control_event`), `/actuator/health/readiness` includes `readinessState,storage,redis`.
+
+### 6.2 Key Configuration Reference
+
+| Property | Default | Cluster Profile | Runtime Tunable | Purpose |
+| --- | --- | --- | --- | --- |
+| `cheeseim.queue.listeners.push-delivery.concurrency` | `3` | `8` | No | Consumer concurrency for `DELIVERY` (128 cluster partitions) |
+| `cheeseim.queue.listeners.push-delivery.batch-size` | `200` | `200` | No | Max messages per micro-batch |
+| `cheeseim.queue.listeners.push-delivery.batch-interval-millis` | `5` | `10` | No | Micro-batch aggregation interval (ms) |
+| `cheeseim.direct-push.client.channels-per-node` | `4` | `4` | No | Persistent TCP channels per `postoffice` node (ordered by `userId` hash) |
+| `cheeseim.direct-push.client.max-batch-frame-items` | `64` | `64` | No | Max items per coalesced `DELIVERY_BATCH_REQ` frame |
+| `cheeseim.direct-push.client.max-in-flight-per-node` | `16384` | `16384` | No | Upper bound for per-node AIMD in-flight window |
+| `cheeseim.direct-push.client.request-timeout-ms` | `500` | `500` | Yes (`50~5000`) | Direct-push request response timeout (ms) |
+| `cheeseim.direct-push.client.connect-timeout-ms` | `500` | `500` | No | Direct-push TCP connect timeout (ms) |
+| `cheeseim.direct-push.client.endpoint-cache-ttl-ms` | `10000` | `10000` | No | Local TTL for resolved `gateway:push:node:{nodeId}` endpoints (ms) |
+| `cheeseim.direct-push.client.circuit-breaker-failure-threshold` | `20` | `20` | Yes (`3~200`) | Consecutive hard transport failures to trip circuit breaker |
+| `cheeseim.direct-push.client.timeout-circuit-breaker-failure-threshold` | `40` | `40` | No | Consecutive timeouts to trip circuit breaker |
+| `cheeseim.direct-push.client.circuit-breaker-open-ms` | `2000` | `2000` | Yes (`1000~30000`) | Circuit breaker open cooldown before single-probe `HALF_OPEN` (ms) |
+| `cheeseim.control-event.delivery.poll-buckets` | `8` | `16` | No | Concurrent polling buckets across 64 control-event shards |
+| `cheeseim.control-event.delivery.batch-size` | `100` | `200` | No | Max claimable control events per bucket poll |
+| `cheeseim.control-event.delivery.poll-interval-ms` | `1000` | `500` | No | Scheduler polling delay (ms) |
+| `cheeseim.control-event.delivery.claim-lease-ms` | `30000` | `30000` | No | Claim lease duration per control event (ms) |
+| `cheeseim.control-event.delivery.max-attempts` | `3` | `3` | No | Max online delivery compensation attempts |
+
+### 6.3 Metrics & Architectural Guardrails
+
+- **Metrics**: `STAGE_DELIVERY_QUEUE_WAIT`, `STAGE_ROUTE_AND_DIRECT_PUSH`, `ImMetrics.directPush` / `postmanPushByTarget`, and `cheeseim.delivery.retry` (`targeted_requeue`, `offline_fallback`, `in_place_retry`, `full_batch_replay`, `partial_node_gap`).
+
+<Pitfall title="Non-Negotiable Architectural Guardrails">
+1. Never invoke `KafkaTemplate.send` directly from `DeliveryEventListener`; all offline handoffs must go through `OfflinePushEventProducer` → `QueueAdapter.send / sendBatch`.
+2. Never invoke `OnlineDispatcher.dispatchMessage` without reading `RouteSnapshot.gatewayNode`; cross-node online delivery must prefer `NettyGatewayPushTransport`.
+3. Never introduce public vendor push SDK dependencies into `postman`; offline push state and external vendor egress belong exclusively to `postbox`.
+</Pitfall>
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postman/ARCH.md` and `server/services/postman/docs/DESIGN.md`
+- Neighboring services: [postmaster](/docs/server/postmaster) · [postoffice](/docs/server/postoffice) · [postbox](/docs/server/postbox)
+- End-to-end flows: [Message Lifecycle, Sequencing & ACK](/docs/concepts/message-lifecycle) · [Read Receipt Flow](/docs/concepts/read-receipt-flow)
