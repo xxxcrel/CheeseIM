@@ -596,7 +596,6 @@ subprojects {
             dependency "org.apache.dubbo:dubbo-remoting-netty4:${dubboVersion}"
             dependency "org.apache.dubbo:dubbo-serialization-hessian2:${dubboVersion}"
             dependency "org.apache.dubbo.extensions:dubbo-registry-consul:${dubboConsulRegistryVersion}"
-            dependency "org.apache.dubbo.extensions:dubbo-configcenter-consul:${dubboConsulExtVersion}"
             dependency "org.apache.dubbo.extensions:dubbo-metadata-report-consul:${dubboConsulExtVersion}"
 
             // 其他依赖版本管理

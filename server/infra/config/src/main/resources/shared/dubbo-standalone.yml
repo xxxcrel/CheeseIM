@@ -4,8 +4,7 @@ dubbo:
     address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
     register: true
     subscribe: true
-  config-center:
-    address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
+    use-as-config-center: false
   metadata-report:
     address: consul://${CONSUL_SERVER_ADDR:${consul.server-addr:localhost:8500}}
   protocol:

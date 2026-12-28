@@ -143,11 +143,9 @@ dubbo:
     address: consul://${CONSUL_SERVER_ADDR}
     register: true
     subscribe: true
+    use-as-config-center: false
     parameters:
       group: ${CONSUL_GROUP:cheeseim}
-  config-center:
-    address: consul://${CONSUL_SERVER_ADDR}
-    group: ${CONSUL_GROUP:cheeseim}
   metadata-report:
     # 复用 Consul KV CAS 补齐 Dubbo 3 应用级服务发现的 interface->application 映射。
     address: consul-mapping://${CONSUL_SERVER_ADDR}

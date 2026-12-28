@@ -21,7 +21,6 @@ dependencies {
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'
-    implementation 'org.apache.dubbo.extensions:dubbo-configcenter-consul'
     implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
 
     // 仅用于校验 Controller JSON 字段与公共 proto descriptor 一致，不进入生产 runtime。

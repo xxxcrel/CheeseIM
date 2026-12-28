@@ -149,6 +149,9 @@ class ConfigLayeringTest {
             assertThat(env.getProperty("cheeseim.storage.enabled-domains")).isEqualTo(expectedDomains);
         }
         assertThat(env.getProperty("dubbo.registry.register")).isEqualTo(expectedDubboRegister);
+        assertThat(env.getProperty("dubbo.registry.use-as-config-center")).isEqualTo("false");
+        assertThat(env.getProperty("dubbo.config-center.address")).isNull();
+        assertThat(env.getProperty("dubbo.metadata-report.address")).startsWith("consul://");
         assertThat(env.getProperty("spring.data.redis.database")).isEqualTo("0");
     }
 
@@ -163,6 +166,9 @@ class ConfigLayeringTest {
         assertThat(postdesk.getProperty("cheeseim.runtime.mode")).isEqualTo("cluster");
         assertThat(postdesk.getProperty("dubbo.registry.register")).isEqualTo("false");
         assertThat(postdesk.getProperty("dubbo.registry.address")).isEqualTo("consul://consul:8500");
+        assertThat(postdesk.getProperty("dubbo.registry.use-as-config-center")).isEqualTo("false");
+        assertThat(postdesk.getProperty("dubbo.config-center.address")).isNull();
+        assertThat(postdesk.getProperty("dubbo.metadata-report.address")).isEqualTo("consul-mapping://consul:8500");
         assertThat(postdesk.getProperty("cheeseim.api.rate-limit.trusted-proxy-hops")).isEqualTo("1");
 
         ConfigurableEnvironment postbox = loadEnvironment("application-postbox", List.of("cluster"), clusterEnv);
