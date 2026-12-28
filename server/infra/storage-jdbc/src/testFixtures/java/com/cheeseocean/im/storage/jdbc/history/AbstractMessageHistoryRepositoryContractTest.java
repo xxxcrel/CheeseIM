@@ -34,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -720,6 +721,70 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
                 .containsEntry(c1, 2L)
                 .containsEntry(c2, 2L)
                 .containsEntry(c3, 0L);
+    }
+
+    @Test
+    void emptyConversationShouldReturnZeroBoundsAndTwoSendersMayShareClientMsgId() {
+        String emptyConv = "g:empty-bounds";
+        assertThat(repository().findCommittedMaxSeq(emptyConv)).isZero();
+        assertThat(repository().findMinSeq(emptyConv)).isZero();
+        assertThat(repository().findMaxPersistedSeq(emptyConv, null)).isZero();
+        assertThat(repository().findRecentMessages(emptyConv, 10)).isEmpty();
+        assertThat(repository().findRecentMessages(emptyConv, 10, 0L, List.of())).isEmpty();
+
+        String groupConv = "g:shared-client-id";
+        Message fromU1 = groupMsg("u1", "shared-client-id", "same-cli", "srv-u1", 1_001L);
+        Message fromU2 = groupMsg("u2", "shared-client-id", "same-cli", "srv-u2", 1_002L);
+        List<HistoryCommitResult> committed = repository().commitBatch(List.of(
+                commitInput(0, groupConv, fromU1, 1L),
+                commitInput(1, groupConv, fromU2, 1L)));
+
+        assertThat(committed).hasSize(2);
+        assertThat(committed).extracting(HistoryCommitResult::status)
+                .containsOnly(HistoryCommitStatus.NEWLY_COMMITTED);
+        assertThat(committed).extracting(HistoryCommitResult::seq).containsExactly(1L, 2L);
+        assertThat(repository().findMappingByClientMessageId(groupConv, "u1", "same-cli").getServerMsgId())
+                .isEqualTo("srv-u1");
+        assertThat(repository().findMappingByClientMessageId(groupConv, "u2", "same-cli").getServerMsgId())
+                .isEqualTo("srv-u2");
+        assertThat(repository().findCommittedMaxSeq(groupConv)).isEqualTo(2L);
+
+        // 清理全部历史行后，已提交上界不得回退。
+        dsl().deleteFrom(IM_MESSAGE_HISTORY)
+                .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.eq(groupConv))
+                .execute();
+        assertThat(repository().findCommittedMaxSeq(groupConv)).isEqualTo(2L);
+        assertThat(repository().findMaxPersistedSeq(groupConv, null)).isZero();
+    }
+
+    @Test
+    void binaryPayloadAndSnapshotDefensiveCopyShouldRoundTripExactly() {
+        byte[] nonUtf8 = new byte[]{(byte) 0xFF, 0x00, (byte) 0xFE, 0x01, (byte) 0x80, (byte) 0xC3, 0x28};
+        Message incoming = message(
+                "u1", "u2", null, "cli-bin", "srv-bin",
+                ChatType.PRIVATE, ContentType.TEXT, nonUtf8.clone(),
+                true, MessageStatus.ACCEPTED, 10_000L);
+        Map<String, String> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        incoming.setAttributes(attrs);
+
+        HistoryCommitResult committed = repository().commitBatch(List.of(
+                commitInput(0, "s:u1:u2", incoming, 0L))).get(0);
+
+        incoming.getContent()[0] = 0x11;
+        incoming.getOptions().setNeedUnreadCount(false);
+        incoming.getAttributes().put("k", "mutated");
+
+        assertThat(committed.snapshot().contentBytes()).isEqualTo(nonUtf8);
+        assertThat(committed.snapshot().getOptions().getNeedUnreadCount()).isTrue();
+        assertThat(committed.snapshot().getAttributes()).containsExactly(Map.entry("k", "v"));
+
+        MessageSlot persisted = repository().findSlot("s:u1:u2", committed.seq());
+        assertThat(persisted).isNotNull();
+        assertThat(persisted.contentBytes()).isEqualTo(nonUtf8);
+        assertThat(persisted.getReceiverId()).isEqualTo("u2");
+        assertThat(persisted.getOptions().getNeedUnreadCount()).isTrue();
+        assertThat(persisted.getAttributes()).containsExactly(Map.entry("k", "v"));
     }
 
     protected static HistoryCommitInput commitInput(

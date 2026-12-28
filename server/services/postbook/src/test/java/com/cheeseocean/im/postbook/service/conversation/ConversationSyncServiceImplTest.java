@@ -487,6 +487,131 @@ class ConversationSyncServiceImplTest {
         assertFalse(pulled.getCompletedByConversation().get("s:u100:c2"));
     }
 
+    @Test
+    void pullMessagesBySeqRangesShouldApplyEquivalentBudgetAcrossSingleAndBatchAndAvoidPerConvAmplification() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation c1 = new UserConversation();
+        c1.setConversationId("s:u100:c1");
+        UserConversation c2 = new UserConversation();
+        c2.setConversationId("s:u100:c2");
+        List<String> convIds = List.of("s:u100:c1", "s:u100:c2");
+        when(conversationService.getConversations("u100", List.of("s:u100:c1"))).thenReturn(List.of(c1));
+        when(conversationService.getConversations("u100", convIds)).thenReturn(List.of(c1, c2));
+        when(stateStore.getUserMaxSeq("u100", "s:u100:c1")).thenReturn(10L);
+        when(stateStore.getUserMaxSeqBatch("u100", convIds)).thenReturn(Map.of("s:u100:c1", 10L, "s:u100:c2", 20L));
+
+        // 构造单条 256 + 600 = 856 字节，预算设为 1024（下限），首条放行、第二条截断。
+        Message m1 = messageWithSize(1L, 600);
+        Message m2 = messageWithSize(2L, 600);
+        SeqRangePage singlePage = new SeqRangePage();
+        singlePage.setMessages(List.of(m1, m2));
+        singlePage.setCoveredEndSeq(10L);
+        singlePage.setCompleted(true);
+        when(historyQueryService.pullMessagesPageBySeqRange("s:u100:c1", 1L, 10L, 10))
+                .thenReturn(singlePage);
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService,
+                stateStore,
+                mock(ReadStateService.class),
+                ConversationVisibilityResolver.basic(stateStore, mock(UserConversationSyncPointRepository.class)),
+                1024
+        );
+        setHistoryQueryService(service, historyQueryService);
+
+        SeqRangeRequest r1 = range("s:u100:c1", 1L, 10L);
+        PullMessages singleResp = service.pullMessagesBySeqRanges("u100", List.of(r1), 10);
+        assertEquals(List.of(1L), singleResp.getMessagesByConversation().get("s:u100:c1").stream()
+                .map(Message::getSeq).toList());
+        assertEquals(1L, singleResp.getEndSeqByConversation().get("s:u100:c1"));
+        assertFalse(singleResp.getCompletedByConversation().get("s:u100:c1"));
+
+        SeqRangePage batchP1 = new SeqRangePage();
+        batchP1.setMessages(List.of(m1, m2));
+        batchP1.setCoveredEndSeq(10L);
+        batchP1.setCompleted(true);
+        SeqRangePage batchP2 = new SeqRangePage();
+        batchP2.setMessages(List.of(messageWithSize(5L, 600)));
+        batchP2.setCoveredEndSeq(20L);
+        batchP2.setCompleted(true);
+        when(historyQueryService.pullMessagesPagesBatch(anyList(), anyInt(), anyInt(), anyInt()))
+                .thenReturn(Map.of("s:u100:c1", batchP1, "s:u100:c2", batchP2));
+
+        SeqRangeRequest r2 = range("s:u100:c2", 5L, 20L);
+        PullMessages batchResp = service.pullMessagesBySeqRanges("u100", List.of(r1, r2), 10);
+        assertEquals(singleResp.getMessagesByConversation().get("s:u100:c1").stream().map(Message::getSeq).toList(),
+                batchResp.getMessagesByConversation().get("s:u100:c1").stream().map(Message::getSeq).toList());
+        assertEquals(1L, batchResp.getEndSeqByConversation().get("s:u100:c1"));
+        assertFalse(batchResp.getCompletedByConversation().get("s:u100:c1"));
+        assertTrue(batchResp.getMessagesByConversation().get("s:u100:c2").isEmpty());
+        assertEquals(4L, batchResp.getEndSeqByConversation().get("s:u100:c2"));
+        assertFalse(batchResp.getCompletedByConversation().get("s:u100:c2"));
+        // 多会话只允许一次批量 RPC。
+        verify(historyQueryService, Mockito.times(1)).pullMessagesPagesBatch(anyList(), anyInt(), anyInt(), anyInt());
+    }
+
+    @Test
+    void pullMessagesBySeqRangesShouldLockDuplicateConversationLastWriteWinsSemantics() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        UserConversation c1 = new UserConversation();
+        c1.setConversationId("s:u100:c1");
+        when(conversationService.getConversations("u100", List.of("s:u100:c1", "s:u100:c1")))
+                .thenReturn(List.of(c1));
+        when(stateStore.getUserMaxSeq("u100", "s:u100:c1")).thenReturn(20L);
+
+        SeqRangePage page = new SeqRangePage();
+        page.setMessages(List.of(messageWithSize(11L, 10)));
+        page.setCoveredEndSeq(15L);
+        page.setCompleted(true);
+        when(historyQueryService.pullMessagesPagesBatch(anyList(), anyInt(), anyInt(), anyInt()))
+                .thenReturn(Map.of("s:u100:c1", page));
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService,
+                mock(UserConversationSyncPointRepository.class),
+                stateStore,
+                historyQueryService,
+                mock(ReadStateService.class)
+        );
+        PullMessages pulled = service.pullMessagesBySeqRanges(
+                "u100", List.of(range("s:u100:c1", 1L, 5L), range("s:u100:c1", 11L, 15L)), 10);
+
+        assertEquals(List.of(11L), pulled.getMessagesByConversation().get("s:u100:c1").stream()
+                .map(Message::getSeq).toList());
+        assertEquals(15L, pulled.getEndSeqByConversation().get("s:u100:c1"));
+        assertTrue(pulled.getCompletedByConversation().get("s:u100:c1"));
+    }
+
+    private static SeqRangeRequest range(String conversationId, long beginSeq, long endSeq) {
+        SeqRangeRequest req = new SeqRangeRequest();
+        req.setConversationId(conversationId);
+        req.setBeginSeq(beginSeq);
+        req.setEndSeq(endSeq);
+        return req;
+    }
+
+    private static Message messageWithSize(long seq, int payloadBytes) {
+        Message message = message(seq);
+        message.setContent(new byte[payloadBytes]);
+        return message;
+    }
+
+    private static void setHistoryQueryService(
+            ConversationSyncServiceImpl target,
+            MessageHistoryQueryService historyQueryService) {
+        try {
+            var field = ConversationSyncServiceImpl.class.getDeclaredField("messageHistoryQueryService");
+            field.setAccessible(true);
+            field.set(target, historyQueryService);
+        } catch (ReflectiveOperationException ex) {
+            throw new RuntimeException(ex);
+        }
+    }
+
     private static Message message(long seq) {
         Message message = new Message();
         message.setSeq(seq);

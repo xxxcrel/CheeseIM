@@ -1047,9 +1047,8 @@ class IngressP002ConversationCreationTest {
         }
     }
 
-    private static final class InMemoryHistoryRepo implements MessageHistoryRepository {
+    private static final class InMemoryHistoryRepo extends AbstractInMemoryMessageHistoryRepository {
         private final Harness harness;
-        private final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new ConcurrentHashMap<>();
 
         InMemoryHistoryRepo(Harness harness) {
             this.harness = harness;
@@ -1068,13 +1067,7 @@ class IngressP002ConversationCreationTest {
             if (harness.failNextHistory.compareAndSet(true, false)) {
                 throw new IllegalStateException("Injected HISTORY commit failure");
             }
-            for (HistoryCommitInput input : inputs) {
-                HistoryCommitResult existing = byIdentity.get(input.identity());
-                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
-                    throw new HistoryIdentityConflictException(
-                            input.originalIndex(), "Conflicting payloadFingerprint");
-                }
-            }
+            validateNoFingerprintConflict(inputs);
             List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
             for (HistoryCommitInput input : inputs) {
                 HistoryCommitResult existing = byIdentity.get(input.identity());
@@ -1082,18 +1075,7 @@ class IngressP002ConversationCreationTest {
                     HistoryCommitStatus status = harness.revokedServerMsgIds.contains(existing.serverMsgId())
                             ? HistoryCommitStatus.REPLAYED_REVOKED
                             : HistoryCommitStatus.REPLAYED_EXISTING;
-                    out.add(new HistoryCommitResult(
-                            input.originalIndex(),
-                            existing.conversationId(),
-                            existing.senderId(),
-                            existing.clientMsgId(),
-                            existing.serverMsgId(),
-                            existing.seq(),
-                            existing.sendTime(),
-                            existing.membershipVersion(),
-                            existing.payloadFingerprint(),
-                            status,
-                            existing.snapshot()));
+                    out.add(replayCommitResult(input, existing, status));
                     continue;
                 }
                 AtomicLong counter = harness.nextSeqByConv
@@ -1101,19 +1083,7 @@ class IngressP002ConversationCreationTest {
                 long seq = counter.incrementAndGet();
                 Message msg = input.message();
                 long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
-                MessageSlot slot = new MessageSlot();
-                slot.setSeq(seq);
-                slot.setServerMsgId(msg.getServerMsgId());
-                slot.setClientMsgId(msg.getClientMsgId());
-                slot.setSenderId(msg.getSenderId());
-                slot.setReceiverId(msg.getReceiverId());
-                slot.setGroupId(msg.getGroupId());
-                slot.setSessionType(msg.getChatType() == null ? null : msg.getChatType().getCode());
-                slot.setContentType(msg.getContentType() == null ? null : msg.getContentType().getCode());
-                slot.setContent(msg.getContent());
-                slot.setSendTime(sendTime);
-                slot.setMembershipVersion(input.candidateMembershipVersion());
-                slot.setOptions(msg.getOptions());
+                MessageSlot slot = toSnapshotSlot(msg, seq, input.candidateMembershipVersion());
                 HistoryCommitResult committed = new HistoryCommitResult(
                         input.originalIndex(),
                         input.conversationId(),
@@ -1133,20 +1103,6 @@ class IngressP002ConversationCreationTest {
                 out.add(committed);
             }
             return out;
-        }
-
-        @Override public List<MessageSlot> findRecentMessages(String conversationId, int limit) { return List.of(); }
-        @Override public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
-            return new MessageRangeSlice(List.of(), endSeq, true, 0);
-        }
-        @Override public MessageSlot findSlot(String conversationId, long seq) { return null; }
-        @Override public AttachmentMetadata findAttachmentMetadata(String attachmentId) { return null; }
-        @Override public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) { return List.of(); }
-        @Override public MessageIdMapping findMappingByServerMessageId(String serverMsgId) { return null; }
-        @Override public MessageMutation findMutationById(String mutationId) { return null; }
-        @Override public MessageMutation upsertMutation(MessageMutation mutation) { return mutation; }
-        @Override public List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt, String afterMutationId, int limit) {
-            return List.of();
         }
     }
 

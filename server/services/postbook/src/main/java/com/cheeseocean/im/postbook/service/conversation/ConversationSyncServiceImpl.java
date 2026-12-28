@@ -17,6 +17,7 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
+import com.cheeseocean.im.common.core.history.MessagePullBudget;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import org.apache.dubbo.config.annotation.DubboReference;
@@ -54,7 +55,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     /** 单次多会话同步拉取总消息条数硬上限，防止单次 Dubbo 响应突破 8MB 帧上限，超限时剩余会话标记 completed=false 交由客户端续拉。 */
     private static final int MAX_TOTAL_PULLED_MESSAGES = 500;
     /** 单次多会话同步拉取响应总字节预算（2 MiB），与条数上限共同保护 Dubbo/HTTP 载荷。 */
-    static final int DEFAULT_MAX_TOTAL_PULLED_BYTES = 2 * 1024 * 1024;
+    static final int DEFAULT_MAX_TOTAL_PULLED_BYTES = MessagePullBudget.DEFAULT_MAX_TOTAL_BYTES;
     /** 单次读快照允许冷回源扫描历史块精确重算未读的会话上限，防止重连风暴击穿 postmaster 与历史库。 */
     private static final int MAX_COLD_UNREAD_RECOUNTS_PER_CALL = 20;
 
@@ -252,139 +253,74 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         }
 
         if (effectiveRanges.isEmpty()) {
-            ImMetrics.syncPull(truncatedByConversations ? "truncated_conversations" : "completed");
+            ImMetrics.syncPull(truncatedByConversations
+                    ? MessagePullBudget.TruncationReason.CONVERSATIONS.metricOutcome()
+                    : MessagePullBudget.TruncationReason.NONE.metricOutcome());
             return response;
         }
 
         if (messageHistoryQueryService == null) {
             throw new IllegalStateException("MessageHistoryQueryService is unavailable");
         }
-        // 多会话优先合并为单次批量 Dubbo RPC，并叠加消息条数与响应字节双预算保护。
+        // 多会话合并为单次批量 Dubbo RPC，单会话走单次分页查询；两路共用同一预算裁剪与三 Map 填充逻辑。
+        Map<String, SeqRangePage> pages = fetchPullPages(effectiveRanges, effectiveLimit);
+        MessagePullBudget.Tracker tracker = new MessagePullBudget.Tracker(MAX_TOTAL_PULLED_MESSAGES, maxTotalPulledBytes);
+        populatePullResponse(response, effectiveRanges, pages, tracker);
+        ImMetrics.syncPull(tracker.truncationReason(truncatedByConversations).metricOutcome());
+        return response;
+    }
+
+    private Map<String, SeqRangePage> fetchPullPages(List<SeqRangeRequest> effectiveRanges, int effectiveLimit) {
         if (effectiveRanges.size() > 1) {
             Map<String, SeqRangePage> batchPages = messageHistoryQueryService.pullMessagesPagesBatch(
                     effectiveRanges, effectiveLimit, MAX_TOTAL_PULLED_MESSAGES, maxTotalPulledBytes);
             if (batchPages == null) {
                 throw new IllegalStateException("History query service returned null batch pages");
             }
-            int totalMessages = 0;
-            int totalBytes = 0;
-            boolean truncatedByBytes = false;
-            boolean truncatedByMessages = false;
-            for (SeqRangeRequest effective : effectiveRanges) {
-                String conversationId = effective.getConversationId();
-                SeqRangePage page = batchPages.get(conversationId);
-                if (truncatedByBytes) {
-                    // 字节预算耗尽后后续会话整段跳过并标记 completed=false，保持 beginSeq-1 为续拉锚点。
-                    response.getMessagesByConversation().put(conversationId, new ArrayList<>());
-                    response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
-                    response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
-                    continue;
-                }
-                if (page != null) {
-                    List<Message> rawMessages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
-                    List<Message> fitted = new ArrayList<>(rawMessages.size());
-                    boolean convTruncatedByBytes = false;
-                    for (Message msg : rawMessages) {
-                        int msgBytes = estimateMessageBytes(msg);
-                        // 至少保留整批首条消息避免零进展活锁，其余超预算时按最后纳入消息 seq 截断。
-                        if ((totalMessages + fitted.size()) > 0 && (totalBytes + msgBytes) > maxTotalPulledBytes) {
-                            convTruncatedByBytes = true;
-                            truncatedByBytes = true;
-                            break;
-                        }
-                        fitted.add(msg);
-                        totalBytes += msgBytes;
-                    }
-                    totalMessages += fitted.size();
-                    long coveredEnd = convTruncatedByBytes
-                            ? (fitted.isEmpty()
-                                    ? Math.max(0L, effective.getBeginSeq() - 1L)
-                                    : fitted.get(fitted.size() - 1).getSeq())
-                            : page.getCoveredEndSeq();
-                    boolean completed = !convTruncatedByBytes && page.isCompleted();
-                    if (!completed && totalMessages >= MAX_TOTAL_PULLED_MESSAGES) {
-                        truncatedByMessages = true;
-                    }
-                    response.getMessagesByConversation().put(conversationId, fitted);
-                    response.getEndSeqByConversation().put(conversationId, coveredEnd);
-                    response.getCompletedByConversation().put(conversationId, completed);
-                } else {
-                    response.getMessagesByConversation().put(conversationId, new ArrayList<>());
-                    response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
-                    response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
-                }
-            }
-            recordSyncPullMetric(truncatedByConversations, truncatedByMessages, truncatedByBytes);
-            return response;
+            return batchPages;
         }
+        SeqRangeRequest single = effectiveRanges.get(0);
+        String conversationId = single.getConversationId();
+        int perConvLimit = Math.min(effectiveLimit, MAX_TOTAL_PULLED_MESSAGES);
+        List<MemberVersionRange> versionRanges = single.getVisibleVersionRanges();
+        SeqRangePage page = versionRanges == null
+                ? messageHistoryQueryService.pullMessagesPageBySeqRange(
+                        conversationId,
+                        single.getBeginSeq(),
+                        single.getEndSeq(),
+                        perConvLimit)
+                : messageHistoryQueryService.pullMessagesPageBySeqRange(
+                        conversationId,
+                        single.getBeginSeq(),
+                        single.getEndSeq(),
+                        perConvLimit,
+                        versionRanges);
+        if (page == null) {
+            throw new IllegalStateException(
+                    "History query service returned null page: conversationId=" + conversationId);
+        }
+        return Map.of(conversationId, page);
+    }
 
-        int totalPulledMessages = 0;
-        int totalPulledBytes = 0;
-        boolean truncatedByMessages = false;
-        boolean truncatedByBytes = false;
+    private void populatePullResponse(
+            PullMessages response,
+            List<SeqRangeRequest> effectiveRanges,
+            Map<String, SeqRangePage> pages,
+            MessagePullBudget.Tracker tracker) {
         for (SeqRangeRequest effective : effectiveRanges) {
             String conversationId = effective.getConversationId();
-            if (totalPulledMessages >= MAX_TOTAL_PULLED_MESSAGES
-                    || truncatedByBytes
-                    || (totalPulledMessages > 0 && totalPulledBytes >= maxTotalPulledBytes)) {
-                if (totalPulledMessages >= MAX_TOTAL_PULLED_MESSAGES) {
-                    truncatedByMessages = true;
-                } else {
-                    truncatedByBytes = true;
-                }
-                response.getMessagesByConversation().put(conversationId, new ArrayList<>());
-                response.getEndSeqByConversation().put(conversationId, Math.max(0L, effective.getBeginSeq() - 1L));
-                response.getCompletedByConversation().put(conversationId, Boolean.FALSE);
-                continue;
-            }
-            int remainingMessageBudget = Math.max(1, MAX_TOTAL_PULLED_MESSAGES - totalPulledMessages);
-            int perConvLimit = Math.min(effectiveLimit, remainingMessageBudget);
-            List<MemberVersionRange> versionRanges = effective.getVisibleVersionRanges();
-            SeqRangePage page = versionRanges == null
-                    ? messageHistoryQueryService.pullMessagesPageBySeqRange(
-                            conversationId,
+            SeqRangePage page = pages.get(conversationId);
+            MessagePullBudget.FitResult fit = (tracker.isTruncatedByBytes() || page == null)
+                    ? tracker.defer(effective.getBeginSeq())
+                    : tracker.fit(
+                            page.getMessages(),
                             effective.getBeginSeq(),
-                            effective.getEndSeq(),
-                            perConvLimit)
-                    : messageHistoryQueryService.pullMessagesPageBySeqRange(
-                            conversationId,
-                            effective.getBeginSeq(),
-                            effective.getEndSeq(),
-                            perConvLimit,
-                            versionRanges);
-            if (page == null) {
-                throw new IllegalStateException(
-                        "History query service returned null page: conversationId=" + conversationId);
-            }
-            List<Message> rawMessages = page.getMessages() == null ? new ArrayList<>() : page.getMessages();
-            long returnedEndSeq = page.getCoveredEndSeq();
-            boolean completed = page.isCompleted();
-
-            List<Message> messages = new ArrayList<>(rawMessages.size());
-            boolean convTruncatedByBytes = false;
-            for (Message msg : rawMessages) {
-                int msgBytes = estimateMessageBytes(msg);
-                if ((totalPulledMessages + messages.size()) > 0 && (totalPulledBytes + msgBytes) > maxTotalPulledBytes) {
-                    convTruncatedByBytes = true;
-                    truncatedByBytes = true;
-                    break;
-                }
-                messages.add(msg);
-                totalPulledBytes += msgBytes;
-            }
-            if (convTruncatedByBytes) {
-                returnedEndSeq = messages.isEmpty()
-                        ? Math.max(0L, effective.getBeginSeq() - 1L)
-                        : messages.get(messages.size() - 1).getSeq();
-                completed = false;
-            }
-            totalPulledMessages += messages.size();
-            response.getMessagesByConversation().put(conversationId, messages);
-            response.getEndSeqByConversation().put(conversationId, returnedEndSeq);
-            response.getCompletedByConversation().put(conversationId, completed);
+                            page.getCoveredEndSeq(),
+                            page.isCompleted());
+            response.getMessagesByConversation().put(conversationId, fit.messages());
+            response.getEndSeqByConversation().put(conversationId, fit.coveredEndSeq());
+            response.getCompletedByConversation().put(conversationId, fit.completed());
         }
-        recordSyncPullMetric(truncatedByConversations, truncatedByMessages, truncatedByBytes);
-        return response;
     }
 
     @Override
@@ -399,23 +335,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         Map<String, Long> readSeqByConv = visibilityResolver.resolveReadSeqBatch(userId, visibleConversationIds);
         Map<String, ConversationVisibilityResolver.VisibleConversationRange> visibleByConv =
                 visibilityResolver.resolveBatch(userId, visibleConversationIds, messageHistoryQueryService);
-        List<String> nonSuperGroupIds = new ArrayList<>(visibleConversationIds.size());
-        for (String convId : visibleConversationIds) {
-            ConversationVisibilityResolver.VisibleConversationRange visible = visibleByConv.get(convId);
-            if (visible != null && visible.authorized() && !visible.superGroup()) {
-                nonSuperGroupIds.add(convId);
-            }
-        }
-        Map<String, Integer> hotUnreadByConv;
-        if (nonSuperGroupIds.isEmpty()) {
-            hotUnreadByConv = Map.of();
-        } else if (nonSuperGroupIds.size() == 1) {
-            String singleId = nonSuperGroupIds.get(0);
-            Integer singleUnread = conversationStateStore.getUnreadOrNull(userId, singleId);
-            hotUnreadByConv = singleUnread == null ? Map.of() : Map.of(singleId, singleUnread);
-        } else {
-            hotUnreadByConv = conversationStateStore.getUnreadOrNullBatch(userId, nonSuperGroupIds);
-        }
+        Map<String, Integer> hotUnreadByConv = loadHotUnreadBatch(userId, visibleConversationIds, visibleByConv);
         // 先收集需要冷回源精确统计的会话（最多 MAX_COLD_UNREAD_RECOUNTS_PER_CALL 条），多会话合并为单次批量 Dubbo RPC。
         List<SeqRangeRequest> coldRanges = new ArrayList<>();
         List<ConversationVisibilityResolver.VisibleConversationRange> coldWarmCandidates = new ArrayList<>();
@@ -445,20 +365,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                 }
             }
         }
-        Map<String, Long> batchColdUnread = resolveColdUnreadBatch(userId, coldRanges);
-        Map<String, Long> resolvedColdExact = new LinkedHashMap<>(coldRanges.size());
-        if (coldRanges.size() == 1 && messageHistoryQueryService != null) {
-            SeqRangeRequest single = coldRanges.get(0);
-            long exact = single.getVisibleVersionRanges() == null
-                    ? messageHistoryQueryService.countUnreadMessages(
-                            single.getConversationId(), userId, single.getBeginSeq(), single.getEndSeq())
-                    : messageHistoryQueryService.countUnreadMessages(
-                            single.getConversationId(), userId, single.getBeginSeq(), single.getEndSeq(),
-                            single.getVisibleVersionRanges());
-            resolvedColdExact.put(single.getConversationId(), exact);
-        } else if (!batchColdUnread.isEmpty()) {
-            resolvedColdExact.putAll(batchColdUnread);
-        }
+        Map<String, Long> resolvedColdExact = resolveColdUnreadExact(userId, coldRanges);
         // 回填前批量校验扫描期间 minSeq/deletedSeq 与群成员版本未发生漂移，防止陈旧冷扫污染热缓存。
         Set<String> validWarmIds = coldWarmCandidates.isEmpty()
                 ? Set.of()
@@ -614,48 +521,44 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private record ConversationPageSlice(List<String> conversationIds, String nextCursor, boolean hasMore) {
     }
 
-    private static int estimateMessageBytes(Message msg) {
-        if (msg == null) {
-            return 0;
-        }
-        int bytes = 256;
-        if (msg.getContent() != null) {
-            bytes += msg.getContent().length;
-        }
-        if (msg.getAttributes() != null) {
-            for (Map.Entry<String, String> entry : msg.getAttributes().entrySet()) {
-                if (entry.getKey() != null) {
-                    bytes += entry.getKey().length();
-                }
-                if (entry.getValue() != null) {
-                    bytes += entry.getValue().length();
-                }
+    private Map<String, Integer> loadHotUnreadBatch(
+            String userId,
+            List<String> visibleConversationIds,
+            Map<String, ConversationVisibilityResolver.VisibleConversationRange> visibleByConv) {
+        List<String> nonSuperGroupIds = new ArrayList<>(visibleConversationIds.size());
+        for (String convId : visibleConversationIds) {
+            ConversationVisibilityResolver.VisibleConversationRange visible = visibleByConv.get(convId);
+            if (visible != null && visible.authorized() && !visible.superGroup()) {
+                nonSuperGroupIds.add(convId);
             }
         }
-        return bytes;
-    }
-
-    private static void recordSyncPullMetric(
-            boolean truncatedByConversations,
-            boolean truncatedByMessages,
-            boolean truncatedByBytes) {
-        if (truncatedByBytes) {
-            ImMetrics.syncPull("truncated_bytes");
-        } else if (truncatedByMessages) {
-            ImMetrics.syncPull("truncated_messages");
-        } else if (truncatedByConversations) {
-            ImMetrics.syncPull("truncated_conversations");
-        } else {
-            ImMetrics.syncPull("completed");
-        }
-    }
-
-    private Map<String, Long> resolveColdUnreadBatch(String userId, List<SeqRangeRequest> coldRanges) {
-        if (messageHistoryQueryService == null || coldRanges.size() <= 1) {
+        if (nonSuperGroupIds.isEmpty()) {
             return Map.of();
         }
+        if (nonSuperGroupIds.size() == 1) {
+            String singleId = nonSuperGroupIds.get(0);
+            Integer singleUnread = conversationStateStore.getUnreadOrNull(userId, singleId);
+            return singleUnread == null ? Map.of() : Map.of(singleId, singleUnread);
+        }
+        return conversationStateStore.getUnreadOrNullBatch(userId, nonSuperGroupIds);
+    }
+
+    private Map<String, Long> resolveColdUnreadExact(String userId, List<SeqRangeRequest> coldRanges) {
+        if (messageHistoryQueryService == null || coldRanges.isEmpty()) {
+            return Map.of();
+        }
+        if (coldRanges.size() == 1) {
+            SeqRangeRequest single = coldRanges.get(0);
+            long exact = single.getVisibleVersionRanges() == null
+                    ? messageHistoryQueryService.countUnreadMessages(
+                            single.getConversationId(), userId, single.getBeginSeq(), single.getEndSeq())
+                    : messageHistoryQueryService.countUnreadMessages(
+                            single.getConversationId(), userId, single.getBeginSeq(), single.getEndSeq(),
+                            single.getVisibleVersionRanges());
+            return Map.of(single.getConversationId(), exact);
+        }
         Map<String, Long> result = messageHistoryQueryService.countUnreadMessagesBatch(userId, coldRanges);
-        return result == null ? Map.of() : result;
+        return result == null ? Map.of() : new LinkedHashMap<>(result);
     }
 
     @Override

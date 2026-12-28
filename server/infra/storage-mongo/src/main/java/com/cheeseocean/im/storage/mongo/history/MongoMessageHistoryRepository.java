@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.HistoryIntegrityException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.MessageSlotSnapshotSupport;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -1398,10 +1399,15 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         return model;
     }
 
-    /** Mongo 在 Object 字段上可能返回 BSON Binary；端口边界统一规范为 byte[]。 */
+    /** Mongo 在 Object 字段上可能返回 BSON Binary；端口边界统一规范为防御性拷贝的 byte[]。 */
     private MessageSlot normalizeSlot(MessageSlot slot) {
-        if (slot != null && slot.getContent() instanceof Binary binary) {
-            slot.setContent(binary.getData());
+        if (slot != null) {
+            if (slot.getContent() instanceof Binary binary) {
+                byte[] data = binary.getData();
+                slot.setContent(data == null ? null : data.clone());
+            } else if (slot.getContent() instanceof byte[] bytes) {
+                slot.setContent(bytes.clone());
+            }
         }
         return slot;
     }
@@ -1432,7 +1438,7 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         slot.setGroupId(message.getGroupId());
         slot.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());
         slot.setContentType(message.getContentType() == null ? null : message.getContentType().getCode());
-        slot.setContent(message.getContent());
+        slot.setContent(MessageSlotSnapshotSupport.copyContentBytes(message.getContent()));
         slot.setSendTime(sendTime);
         slot.setCreateTime(createTime);
         slot.setStatus(message.getStatus() == null
@@ -1442,8 +1448,8 @@ public class MongoMessageHistoryRepository implements MessageHistoryRepository {
         slot.setUniqueId(message.getUniqueId());
         slot.setSource(message.getSource() == null ? null : message.getSource().getCode());
         slot.setMembershipVersion(Math.max(0L, membershipVersion));
-        slot.setOptions(message.getOptions() == null ? new MessageOptions() : message.getOptions());
-        slot.setAttributes(message.getAttributes());
+        slot.setOptions(MessageSlotSnapshotSupport.copyOptionsOrDefault(message.getOptions()));
+        slot.setAttributes(MessageSlotSnapshotSupport.copyAttributes(message.getAttributes()));
         return slot;
     }
 }

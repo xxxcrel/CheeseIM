@@ -5,12 +5,8 @@ import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
-import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
-import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
-import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.message.AttachmentAccessInfo;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
@@ -18,6 +14,8 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.MessagePullBudget;
+import com.cheeseocean.im.common.core.history.MessageSlotSnapshotSupport;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
@@ -26,7 +24,6 @@ import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.stereotype.Service;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -37,7 +34,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.IntFunction;
 
 /**
  * 历史消息查询服务，归口于 {@code postmaster} 与历史块写入同源。
@@ -53,8 +49,6 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
     private static final int MAX_HISTORY_LIMIT = 200;
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
-    /** 单次批量补拉默认响应字节预算（2 MiB），避免大消息批次突破 Dubbo 帧上限。 */
-    static final int DEFAULT_MAX_TOTAL_PULLED_BYTES = 2 * 1024 * 1024;
     private static final int MAX_BATCH_UNREAD_RANGES = 50;
     private static final int MAX_BATCH_ATTACHMENTS = 50;
 
@@ -121,82 +115,37 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
         if (ranges == null || ranges.isEmpty()) {
             return Map.of();
         }
-        int totalBudget = maxTotalMessages <= 0 ? 1_000 : maxTotalMessages;
-        int byteBudget = maxTotalBytes <= 0 ? DEFAULT_MAX_TOTAL_PULLED_BYTES : maxTotalBytes;
-        int totalPulled = 0;
-        int totalBytes = 0;
-        boolean byteBudgetExhausted = false;
+        MessagePullBudget.Tracker tracker = new MessagePullBudget.Tracker(maxTotalMessages, maxTotalBytes);
         Map<String, SeqRangePage> results = new LinkedHashMap<>(ranges.size());
         for (SeqRangeRequest range : ranges) {
             if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
                 continue;
             }
-            if (totalPulled >= totalBudget || byteBudgetExhausted || (totalPulled > 0 && totalBytes >= byteBudget)) {
-                SeqRangePage deferred = new SeqRangePage();
-                deferred.setMessages(new ArrayList<>());
-                deferred.setCoveredEndSeq(Math.max(0L, range.getBeginSeq() - 1L));
-                deferred.setNextBeginSeq(Math.max(1L, range.getBeginSeq()));
-                deferred.setCompleted(false);
-                results.put(range.getConversationId(), deferred);
+            if (tracker.isExhaustedBeforeConversation()) {
+                results.put(range.getConversationId(), MessagePullBudget.deferredPage(range.getBeginSeq()));
                 continue;
             }
-            int remaining = Math.max(1, totalBudget - totalPulled);
-            int perConvLimit = Math.min(effectivePullLimit(limitPerConversation), remaining);
+            int perConvLimit = Math.min(effectivePullLimit(limitPerConversation), tracker.remainingMessageBudget());
             SeqRangePage page = pullMessagesPageBySeqRange(
                     range.getConversationId(),
                     range.getBeginSeq(),
                     range.getEndSeq(),
                     perConvLimit,
                     range.getVisibleVersionRanges());
-            List<Message> rawMessages = page.getMessages() == null ? List.of() : page.getMessages();
-            if (!rawMessages.isEmpty()) {
-                List<Message> fitted = new ArrayList<>(rawMessages.size());
-                boolean truncatedByBytes = false;
-                for (Message msg : rawMessages) {
-                    int msgBytes = estimateMessageBytes(msg);
-                    if ((totalPulled + fitted.size()) > 0 && (totalBytes + msgBytes) > byteBudget) {
-                        truncatedByBytes = true;
-                        byteBudgetExhausted = true;
-                        break;
-                    }
-                    fitted.add(msg);
-                    totalBytes += msgBytes;
-                }
-                if (truncatedByBytes) {
-                    page.setMessages(fitted);
-                    long covered = fitted.isEmpty()
-                            ? Math.max(0L, range.getBeginSeq() - 1L)
-                            : fitted.get(fitted.size() - 1).getSeq();
-                    page.setCoveredEndSeq(covered);
-                    page.setNextBeginSeq(covered + 1L);
-                    page.setCompleted(false);
-                }
-                totalPulled += fitted.size();
+            MessagePullBudget.FitResult fit = tracker.fit(
+                    page.getMessages(),
+                    range.getBeginSeq(),
+                    page.getCoveredEndSeq(),
+                    page.isCompleted());
+            if (fit.truncatedByBytes()) {
+                page.setMessages(fit.messages());
+                page.setCoveredEndSeq(fit.coveredEndSeq());
+                page.setNextBeginSeq(fit.nextBeginSeq());
+                page.setCompleted(fit.completed());
             }
             results.put(range.getConversationId(), page);
         }
         return results;
-    }
-
-    static int estimateMessageBytes(Message msg) {
-        if (msg == null) {
-            return 0;
-        }
-        int bytes = 256;
-        if (msg.getContent() != null) {
-            bytes += msg.getContent().length;
-        }
-        if (msg.getAttributes() != null) {
-            for (Map.Entry<String, String> entry : msg.getAttributes().entrySet()) {
-                if (entry.getKey() != null) {
-                    bytes += entry.getKey().length();
-                }
-                if (entry.getValue() != null) {
-                    bytes += entry.getValue().length();
-                }
-            }
-        }
-        return bytes;
     }
 
     @Override
@@ -463,59 +412,7 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
     }
 
     private Message toMessage(MessageSlot slot) {
-        Message message = new Message();
-        message.setSeq(slot.getSeq());
-        message.setClientMsgId(slot.getClientMsgId());
-        message.setServerMsgId(slot.getServerMsgId());
-        message.setSenderId(slot.getSenderId());
-        message.setSenderNickName(slot.getSenderName());
-        message.setReceiverId(firstNonBlank(slot.getReceiverId(), slot.getRecvId()));
-        message.setGroupId(slot.getGroupId());
-        message.setChatType(fromCode(slot.getSessionType(), ChatType::fromCode));
-        message.setContentType(fromCode(slot.getContentType(), ContentType::fromCode));
-        message.setContent(toBytes(slot.getContent()));
-        message.setSendTime(slot.getSendTime());
-        message.setCreateTime(slot.getCreateTime());
-        message.setStatus(fromCode(slot.getStatus(), MessageStatus::fromCode));
-        message.setPlatformType(PlatformType.fromCode(slot.getPlatformType()));
-        message.setUniqueId(slot.getUniqueId());
-        message.setSource(fromCode(slot.getSource(), MessageSource::fromCode));
-        message.setMembershipVersion(slot.getMembershipVersion());
-        message.setOptions(slot.getOptions());
-        message.setAttributes(slot.getAttributes() == null
-                ? new LinkedHashMap<>() : new LinkedHashMap<>(slot.getAttributes()));
-        return message;
-    }
-
-    private byte[] toBytes(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof byte[] bytes) {
-            return bytes;
-        }
-        if (value instanceof String text) {
-            return text.getBytes(StandardCharsets.UTF_8);
-        }
-        return null;
-    }
-
-    private String firstNonBlank(String primary, String secondary) {
-        if (primary != null && !primary.isBlank()) {
-            return primary;
-        }
-        return secondary;
-    }
-
-    private <T> T fromCode(Integer code, IntFunction<T> mapper) {
-        if (code == null) {
-            return null;
-        }
-        try {
-            return mapper.apply(code);
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
+        return MessageSlotSnapshotSupport.toMessage(slot);
     }
 
     private PermissionCheckResult checkPermission(SessionPrincipal session, String conversationId) {

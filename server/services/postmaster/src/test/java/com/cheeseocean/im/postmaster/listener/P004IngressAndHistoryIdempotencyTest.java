@@ -272,14 +272,12 @@ class P004IngressAndHistoryIdempotencyTest {
         return msg;
     }
 
-    private static final class InMemoryHistoryCommitRepo implements MessageHistoryRepository {
-        final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new LinkedHashMap<>();
-        final Map<String, AtomicLong> maxSeqByConv = new LinkedHashMap<>();
+    private static final class InMemoryHistoryCommitRepo extends AbstractInMemoryMessageHistoryRepository {
         int commitCallCount = 0;
 
         void seedPersisted(String convId, long seq, Message message) {
             String fp = MessageSendFingerprint.resolvePayloadFingerprint(message);
-            MessageSlot slot = toSlot(message, seq);
+            MessageSlot slot = toSnapshotSlot(message, seq, 0L);
             ClientMessageIdentity id = new ClientMessageIdentity(convId, message.getSenderId(), message.getClientMsgId());
             byIdentity.put(id, new HistoryCommitResult(
                     0, convId, message.getSenderId(), message.getClientMsgId(),
@@ -294,36 +292,18 @@ class P004IngressAndHistoryIdempotencyTest {
         public synchronized List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
             commitCallCount++;
             // 第一阶段先做全批校验，模拟数据库事务整批回滚。
-            for (HistoryCommitInput input : inputs) {
-                HistoryCommitResult existing = byIdentity.get(input.identity());
-                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
-                    throw new HistoryIdentityConflictException(
-                            input.originalIndex(), "Conflicting payloadFingerprint");
-                }
-            }
+            validateNoFingerprintConflict(inputs);
             List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
             for (HistoryCommitInput input : inputs) {
                 HistoryCommitResult existing = byIdentity.get(input.identity());
                 if (existing != null) {
-                    out.add(new HistoryCommitResult(
-                            input.originalIndex(),
-                            existing.conversationId(),
-                            existing.senderId(),
-                            existing.clientMsgId(),
-                            existing.serverMsgId(),
-                            existing.seq(),
-                            existing.sendTime(),
-                            existing.membershipVersion(),
-                            existing.payloadFingerprint(),
-                            HistoryCommitStatus.REPLAYED_EXISTING,
-                            existing.snapshot()));
+                    out.add(replayCommitResult(input, existing, HistoryCommitStatus.REPLAYED_EXISTING));
                     continue;
                 }
-                long seq = maxSeqByConv.computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L))
-                        .incrementAndGet();
+                long seq = nextSeq(input.conversationId());
                 Message msg = input.message();
                 long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
-                MessageSlot slot = toSlot(msg, seq);
+                MessageSlot slot = toSnapshotSlot(msg, seq, input.candidateMembershipVersion());
                 HistoryCommitResult committed = new HistoryCommitResult(
                         input.originalIndex(),
                         input.conversationId(),
@@ -340,76 +320,6 @@ class P004IngressAndHistoryIdempotencyTest {
                 out.add(committed);
             }
             return out;
-        }
-
-        @Override
-        public synchronized long findCommittedMaxSeq(String conversationId) {
-            AtomicLong max = maxSeqByConv.get(conversationId);
-            return max == null ? 0L : max.get();
-        }
-
-        @Override
-        public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
-            return List.of();
-        }
-
-        @Override
-        public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
-            return new MessageRangeSlice(List.of(), endSeq, true, 0);
-        }
-
-        @Override
-        public MessageSlot findSlot(String conversationId, long seq) {
-            return null;
-        }
-
-        @Override
-        public com.cheeseocean.im.common.core.history.model.AttachmentMetadata findAttachmentMetadata(String attachmentId) {
-            return null;
-        }
-
-        @Override
-        public List<com.cheeseocean.im.common.core.history.model.MessageMutation> findRevokedMutations(List<String> serverMsgIds) {
-            return List.of();
-        }
-
-        @Override
-        public com.cheeseocean.im.common.core.history.model.MessageIdMapping findMappingByServerMessageId(String serverMsgId) {
-            return null;
-        }
-
-        @Override
-        public com.cheeseocean.im.common.core.history.model.MessageMutation findMutationById(String mutationId) {
-            return null;
-        }
-
-        @Override
-        public com.cheeseocean.im.common.core.history.model.MessageMutation upsertMutation(
-                com.cheeseocean.im.common.core.history.model.MessageMutation mutation) {
-            return mutation;
-        }
-
-        @Override
-        public List<com.cheeseocean.im.common.core.history.model.MessageMutation> findMutationsAfter(
-                String conversationId, java.time.Instant afterCreatedAt, String afterMutationId, int limit) {
-            return List.of();
-        }
-
-        private static MessageSlot toSlot(Message msg, long seq) {
-            MessageSlot slot = new MessageSlot();
-            slot.setSeq(seq);
-            slot.setClientMsgId(msg.getClientMsgId());
-            slot.setServerMsgId(msg.getServerMsgId());
-            slot.setSenderId(msg.getSenderId());
-            slot.setReceiverId(msg.getReceiverId());
-            slot.setGroupId(msg.getGroupId());
-            slot.setSessionType(msg.getChatType() == null ? null : msg.getChatType().getCode());
-            slot.setContentType(msg.getContentType() == null ? null : msg.getContentType().getCode());
-            slot.setContent(msg.getContent());
-            slot.setSendTime(msg.getSendTime());
-            slot.setCreateTime(msg.getCreateTime());
-            slot.setOptions(msg.getOptions());
-            return slot;
         }
     }
 

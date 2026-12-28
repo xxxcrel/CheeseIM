@@ -253,6 +253,73 @@ class IngressCrossConversationBatchTest {
         f.inbox.assertCompleted(origB, replayM1, replayM2, m3);
     }
 
+    @Test
+    void shouldIterativelyRecoverNestedPrefixConflictsAndReleaseEachSuffixOnce() {
+        Fixture f = new Fixture();
+        long now = System.currentTimeMillis();
+        Message a = message("m-a", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message b = message("m-b", ChatType.PRIVATE, "u3", "u4", false, now);
+        Message c = message("m-c", ChatType.PRIVATE, "u5", "u6", false, now);
+        Message d = message("m-d", ChatType.PRIVATE, "u7", "u8", false, now);
+
+        doAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            List<HistoryCommitInput> inputs = inv.getArgument(0);
+            if (inputs.size() == 4) {
+                throw new HistoryIdentityConflictException(2, "conflict at C");
+            }
+            if (inputs.size() == 2) {
+                throw new HistoryIdentityConflictException(1, "conflict at B");
+            }
+            return inv.callRealMethod();
+        }).when(f.historyRepository).commitBatch(anyList());
+
+        BatchMessageProcessingException ex = assertThrows(
+                BatchMessageProcessingException.class,
+                () -> f.listener.onMessage(List.of(a, b, c, d)));
+
+        assertEquals(1, ex.getFailedIndex());
+        assertTrue(ex.isNonRetryable());
+        assertEquals(List.of("m-a"), f.deliveries.stream().map(x -> x.payload().getServerMsgId()).toList());
+        f.inbox.assertCompleted(a);
+        f.inbox.assertReleased(b);
+        f.inbox.assertReleased(c);
+        f.inbox.assertReleased(d);
+        verify(f.historyRepository, times(3)).commitBatch(anyList());
+        verify(f.inbox, times(1)).releaseBatch(eq(List.of(inboxKey(c), inboxKey(d))), anyString());
+        verify(f.inbox, times(1)).releaseBatch(eq(List.of(inboxKey(b))), anyString());
+    }
+
+    @Test
+    void shouldFailAsSystemExceptionWhenConflictIndexDoesNotStrictlyDecrease() {
+        Fixture f = new Fixture();
+        long now = System.currentTimeMillis();
+        Message a = message("m-a", ChatType.PRIVATE, "u1", "u2", false, now);
+        Message b = message("m-b", ChatType.PRIVATE, "u3", "u4", false, now);
+        Message c = message("m-c", ChatType.PRIVATE, "u5", "u6", false, now);
+
+        doAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            List<HistoryCommitInput> inputs = inv.getArgument(0);
+            if (inputs.size() == 3) {
+                throw new HistoryIdentityConflictException(2, "conflict at C");
+            }
+            // 模拟异常存储实现：前缀重试仍返回与 currentCutoff 相同的下标 2
+            throw new HistoryIdentityConflictException(2, "non-decreasing conflict");
+        }).when(f.historyRepository).commitBatch(anyList());
+
+        IllegalStateException ex = assertThrows(
+                IllegalStateException.class,
+                () -> f.listener.onMessage(List.of(a, b, c)));
+
+        assertNull(BatchMessageProcessingException.unwrap(ex));
+        assertTrue(ex.getMessage().contains("did not strictly decrease"));
+        assertTrue(f.deliveries.isEmpty());
+        f.inbox.assertReleased(a);
+        f.inbox.assertReleased(b);
+        f.inbox.assertReleased(c);
+    }
+
     private static Message message(
             String id,
             ChatType type,
@@ -353,10 +420,8 @@ class IngressCrossConversationBatchTest {
         }
     }
 
-    private static class InMemoryHistoryRepo implements MessageHistoryRepository {
+    private static class InMemoryHistoryRepo extends AbstractInMemoryMessageHistoryRepository {
         private final Fixture fixture;
-        private final Map<ClientMessageIdentity, HistoryCommitResult> committedByIdentity = new LinkedHashMap<>();
-        private final Map<String, AtomicLong> seqByConv = new LinkedHashMap<>();
 
         InMemoryHistoryRepo(Fixture fixture) {
             this.fixture = fixture;
@@ -365,23 +430,13 @@ class IngressCrossConversationBatchTest {
         void seedPersisted(String convId, long seq, Message message) {
             String fp = MessageSendFingerprint.resolvePayloadFingerprint(message);
             ClientMessageIdentity id = new ClientMessageIdentity(convId, message.getSenderId(), message.getClientMsgId());
-            MessageSlot slot = new MessageSlot();
-            slot.setSeq(seq);
-            slot.setClientMsgId(message.getClientMsgId());
-            slot.setServerMsgId(message.getServerMsgId());
-            slot.setSenderId(message.getSenderId());
-            slot.setReceiverId(message.getReceiverId());
-            slot.setSessionType(message.getChatType().getCode());
-            slot.setContentType(message.getContentType().getCode());
-            slot.setContent(message.getContent());
-            slot.setSendTime(message.getSendTime());
-            slot.setOptions(message.getOptions());
-            committedByIdentity.put(id, new HistoryCommitResult(
+            MessageSlot slot = toSnapshotSlot(message, seq, 0L);
+            byIdentity.put(id, new HistoryCommitResult(
                     0, convId, message.getSenderId(), message.getClientMsgId(),
                     message.getServerMsgId(), seq,
                     message.getSendTime() == null ? 0L : message.getSendTime(),
                     0L, fp, HistoryCommitStatus.REPLAYED_EXISTING, slot));
-            seqByConv.computeIfAbsent(convId, ignored -> new AtomicLong(0L)).accumulateAndGet(seq, Math::max);
+            maxSeqByConv.computeIfAbsent(convId, ignored -> new AtomicLong(0L)).accumulateAndGet(seq, Math::max);
         }
 
         @Override
@@ -389,33 +444,15 @@ class IngressCrossConversationBatchTest {
             if (fixture.failHistoryBatch) {
                 throw new IllegalStateException("Injected history batch failure");
             }
-            for (HistoryCommitInput input : inputs) {
-                HistoryCommitResult existing = committedByIdentity.get(input.identity());
-                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
-                    throw new HistoryIdentityConflictException(
-                            input.originalIndex(), "Conflicting payloadFingerprint");
-                }
-            }
+            validateNoFingerprintConflict(inputs);
             List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
             for (HistoryCommitInput input : inputs) {
-                HistoryCommitResult existing = committedByIdentity.get(input.identity());
+                HistoryCommitResult existing = byIdentity.get(input.identity());
                 if (existing != null) {
-                    out.add(new HistoryCommitResult(
-                            input.originalIndex(),
-                            existing.conversationId(),
-                            existing.senderId(),
-                            existing.clientMsgId(),
-                            existing.serverMsgId(),
-                            existing.seq(),
-                            existing.sendTime(),
-                            existing.membershipVersion(),
-                            existing.payloadFingerprint(),
-                            HistoryCommitStatus.REPLAYED_EXISTING,
-                            existing.snapshot()));
+                    out.add(replayCommitResult(input, existing, HistoryCommitStatus.REPLAYED_EXISTING));
                     continue;
                 }
-                long seq = seqByConv.computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L))
-                        .incrementAndGet();
+                long seq = nextSeq(input.conversationId());
                 Message msg = input.message();
                 long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
                 HistoryCommitResult res = new HistoryCommitResult(
@@ -430,57 +467,11 @@ class IngressCrossConversationBatchTest {
                         input.payloadFingerprint(),
                         HistoryCommitStatus.NEWLY_COMMITTED,
                         null);
-                committedByIdentity.put(input.identity(), res);
+                byIdentity.put(input.identity(), res);
                 fixture.histories.add(res);
                 out.add(res);
             }
             return out;
-        }
-
-        @Override
-        public List<MessageSlot> findRecentMessages(String conversationId, int limit) {
-            return List.of();
-        }
-
-        @Override
-        public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
-            return new MessageRangeSlice(List.of(), endSeq, true, 0);
-        }
-
-        @Override
-        public MessageSlot findSlot(String conversationId, long seq) {
-            return null;
-        }
-
-        @Override
-        public AttachmentMetadata findAttachmentMetadata(String attachmentId) {
-            return null;
-        }
-
-        @Override
-        public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) {
-            return List.of();
-        }
-
-        @Override
-        public MessageIdMapping findMappingByServerMessageId(String serverMsgId) {
-            return null;
-        }
-
-        @Override
-        public MessageMutation findMutationById(String mutationId) {
-            return null;
-        }
-
-        @Override
-        public MessageMutation upsertMutation(MessageMutation mutation) {
-            return mutation;
-        }
-
-        @Override
-        public List<MessageMutation> findMutationsAfter(
-                String conversationId, Instant afterCreatedAt, String afterMutationId, int limit) {
-            return List.of();
         }
     }
 

@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.HistoryIntegrityException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.MessageSlotSnapshotSupport;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
@@ -533,7 +534,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         slot.setGroupId(message.getGroupId());
         slot.setSessionType(message.getChatType() == null ? null : message.getChatType().getCode());
         slot.setContentType(message.getContentType() == null ? null : message.getContentType().getCode());
-        slot.setContent(message.getContent());
+        slot.setContent(MessageSlotSnapshotSupport.copyContentBytes(message.getContent()));
         slot.setSendTime(message.getSendTime());
         slot.setCreateTime(message.getCreateTime());
         slot.setStatus(message.getStatus() == null ? null : message.getStatus().getCode());
@@ -541,24 +542,9 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         slot.setUniqueId(message.getUniqueId());
         slot.setSource(message.getSource() == null ? null : message.getSource().getCode());
         slot.setMembershipVersion(Math.max(0L, input.candidateMembershipVersion()));
-        slot.setOptions(copyOptions(message.getOptions()));
-        slot.setAttributes(message.getAttributes() == null
-                ? new HashMap<>()
-                : new HashMap<>(message.getAttributes()));
+        slot.setOptions(MessageSlotSnapshotSupport.copyOptionsOrDefault(message.getOptions()));
+        slot.setAttributes(MessageSlotSnapshotSupport.copyAttributes(message.getAttributes()));
         return slot;
-    }
-
-    private static MessageOptions copyOptions(MessageOptions source) {
-        MessageOptions copy = new MessageOptions();
-        if (source == null) {
-            return copy;
-        }
-        copy.setNeedHistory(source.getNeedHistory());
-        copy.setNeedUnreadCount(source.getNeedUnreadCount());
-        copy.setNeedOnlinePush(source.getNeedOnlinePush());
-        copy.setNeedOfflinePush(source.getNeedOfflinePush());
-        copy.setNotification(source.getNotification());
-        return copy;
     }
 
     private <T> T executeCommitWithRetry(java.util.function.Supplier<T> action) {
@@ -1492,7 +1478,7 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
         slot.setGroupId(record.getGroupId());
         slot.setSessionType(record.getSessionType());
         slot.setContentType(record.getContentType());
-        slot.setContent(record.getContent());
+        slot.setContent(MessageSlotSnapshotSupport.copyContentBytes(record.getContent()));
         slot.setSendTime(record.getSendTime());
         slot.setCreateTime(record.getCreateTime());
         slot.setStatus(record.getStatus());

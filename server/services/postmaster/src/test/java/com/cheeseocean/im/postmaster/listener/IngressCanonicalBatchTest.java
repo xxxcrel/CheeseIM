@@ -918,11 +918,9 @@ class IngressCanonicalBatchTest {
         }
     }
 
-    private static class InMemoryHistoryRepo implements MessageHistoryRepository {
+    private static class InMemoryHistoryRepo extends AbstractInMemoryMessageHistoryRepository {
         private final Fixture fixture;
-        private final Map<ClientMessageIdentity, HistoryCommitResult> byIdentity = new LinkedHashMap<>();
         private final Map<String, Long> committedSeqById = new LinkedHashMap<>();
-        private final Map<String, AtomicLong> maxSeqByConv = new LinkedHashMap<>();
 
         InMemoryHistoryRepo(Fixture fixture) {
             this.fixture = fixture;
@@ -932,32 +930,20 @@ class IngressCanonicalBatchTest {
             return committedSeqById.getOrDefault(message.getServerMsgId(), 0L);
         }
 
-        long committedMaxSeq(String convId) {
-            AtomicLong max = maxSeqByConv.get(convId);
-            return max == null ? 0L : max.get();
-        }
-
         @Override
         public List<HistoryCommitResult> commitBatch(List<HistoryCommitInput> inputs) {
             for (HistoryCommitInput input : inputs) {
                 fixture.failIfRequested("history-commit", input.conversationId());
-                HistoryCommitResult existing = byIdentity.get(input.identity());
-                if (existing != null && !Objects.equals(existing.payloadFingerprint(), input.payloadFingerprint())) {
-                    throw new HistoryIdentityConflictException(input.originalIndex(), "Conflicting payloadFingerprint");
-                }
             }
+            validateNoFingerprintConflict(inputs);
             List<HistoryCommitResult> out = new ArrayList<>(inputs.size());
             for (HistoryCommitInput input : inputs) {
                 HistoryCommitResult existing = byIdentity.get(input.identity());
                 if (existing != null) {
-                    out.add(new HistoryCommitResult(
-                            input.originalIndex(), existing.conversationId(), existing.senderId(),
-                            existing.clientMsgId(), existing.serverMsgId(), existing.seq(),
-                            existing.sendTime(), existing.membershipVersion(), existing.payloadFingerprint(),
-                            HistoryCommitStatus.REPLAYED_EXISTING, existing.snapshot()));
+                    out.add(replayCommitResult(input, existing, HistoryCommitStatus.REPLAYED_EXISTING));
                     continue;
                 }
-                long seq = maxSeqByConv.computeIfAbsent(input.conversationId(), ignored -> new AtomicLong(0L)).incrementAndGet();
+                long seq = nextSeq(input.conversationId());
                 Message msg = input.message();
                 long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
                 HistoryCommitResult committed = new HistoryCommitResult(
@@ -971,20 +957,6 @@ class IngressCanonicalBatchTest {
                 out.add(committed);
             }
             return out;
-        }
-
-        @Override public List<MessageSlot> findRecentMessages(String conversationId, int limit) { return List.of(); }
-        @Override public MessageRangeSlice findMessagesBySeqRange(String conversationId, long beginSeq, long endSeq, int limit) {
-            return new MessageRangeSlice(List.of(), endSeq, true, 0);
-        }
-        @Override public MessageSlot findSlot(String conversationId, long seq) { return null; }
-        @Override public AttachmentMetadata findAttachmentMetadata(String attachmentId) { return null; }
-        @Override public List<MessageMutation> findRevokedMutations(List<String> serverMsgIds) { return List.of(); }
-        @Override public MessageIdMapping findMappingByServerMessageId(String serverMsgId) { return null; }
-        @Override public MessageMutation findMutationById(String mutationId) { return null; }
-        @Override public MessageMutation upsertMutation(MessageMutation mutation) { return mutation; }
-        @Override public List<MessageMutation> findMutationsAfter(String conversationId, Instant afterCreatedAt, String afterMutationId, int limit) {
-            return List.of();
         }
     }
 

@@ -3,13 +3,8 @@ package com.cheeseocean.im.postmaster.listener;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
-import com.cheeseocean.im.common.api.enums.MessageSource;
-import com.cheeseocean.im.common.api.enums.MessageStatus;
-import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -18,6 +13,7 @@ import com.cheeseocean.im.common.core.history.HistoryCommitInput;
 import com.cheeseocean.im.common.core.history.HistoryCommitResult;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.MessageSlotSnapshotSupport;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
@@ -41,7 +37,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -52,7 +47,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.IntFunction;
 
 /**
  * {@code INGRESS} 队列批量消费者，负责群权限聚合、历史库事务内原子定序落盘与投递事件编排。
@@ -462,41 +456,78 @@ public class IngressEventListener {
 
     /**
      * 统一提交与投递管线：事务定序落盘 -> 维护会话视图 -> 推进热状态 -> 扇出投递并完成收件箱。
+     *
+     * <p>遇到历史身份冲突时在本循环内按严格递减的 {@code cutoffOriginalIndex} 释放后缀租约并截断前缀继续推进，
+     * 避免由存储提交函数反向递归驱动投递。</p>
      */
     private void processRunBatches(
-            List<RunBatch> batches,
+            List<RunBatch> initialBatches,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
             String ownerToken,
             Set<String> pendingKeys) {
-        List<EventCtx> orderedPersistent = new ArrayList<>();
-        for (RunBatch batch : batches) {
-            orderedPersistent.addAll(batch.storageMsgList);
-            orderedPersistent.addAll(batch.storageNotificationList);
+        List<RunBatch> currentBatches = initialBatches;
+        int currentCutoff = Integer.MAX_VALUE;
+        CommitBatchOutcome.Conflict earliestConflict = null;
+        while (!currentBatches.isEmpty()) {
+            List<EventCtx> orderedPersistent = new ArrayList<>();
+            for (RunBatch batch : currentBatches) {
+                orderedPersistent.addAll(batch.storageMsgList);
+                orderedPersistent.addAll(batch.storageNotificationList);
+            }
+            orderedPersistent.sort(Comparator.comparingInt(EventCtx::originalIndex));
+
+            CommitBatchOutcome outcome = commitPersistentMessages(orderedPersistent, groupPermissions);
+            if (outcome instanceof CommitBatchOutcome.Conflict conflict) {
+                int conflictOriginalIndex = conflict.conflictOriginalIndex();
+                if (conflictOriginalIndex >= currentCutoff) {
+                    throw new IllegalStateException(
+                            "History identity conflict index did not strictly decrease: conflictIndex="
+                                    + conflictOriginalIndex + ", currentCutoff=" + currentCutoff,
+                            conflict.exception());
+                }
+                earliestConflict = conflict;
+                releaseSuffixKeys(currentBatches, conflictOriginalIndex, pendingKeys, ownerToken);
+                currentCutoff = conflictOriginalIndex;
+                currentBatches = filterBatchesBeforeIndex(currentBatches, conflictOriginalIndex);
+                continue;
+            }
+
+            Set<Integer> suppressedOriginalIndices =
+                    ((CommitBatchOutcome.Committed) outcome).suppressedOriginalIndices();
+            runPostCommitPipeline(
+                    currentBatches, suppressedOriginalIndices, groupPermissions, ownerToken, pendingKeys);
+            break;
         }
-        orderedPersistent.sort(Comparator.comparingInt(EventCtx::originalIndex));
+        if (earliestConflict != null) {
+            throw BatchMessageProcessingException.nonRetryable(
+                    earliestConflict.conflictOriginalIndex(),
+                    SafeLogSanitizer.exceptionSummary(earliestConflict.exception()),
+                    earliestConflict.exception());
+        }
+    }
 
-        Set<Integer> suppressedOriginalIndices = commitPersistentMessages(
-                batches, orderedPersistent, groupPermissions, ownerToken, pendingKeys);
-        List<RunBatch> activeBatches = buildActiveBatches(batches, suppressedOriginalIndices);
-
-        // Stage 4a: 会话视图维护（严格位于历史提交之后、热水位暴露与投递之前）
+    /**
+     * 历史提交成功后的固定顺序管线：
+     * 应用权威快照并过滤撤回/过期项 → 维护必要会话视图 → 推进热状态 → 发布投递/群扩散并等待确认 → 完成收件箱。
+     * 瞬时消息（{@code transientList}）不参与历史提交、视图创建与热状态推进，仅在发布阶段按 {@code sendDelivery} 投递并收口。
+     */
+    private void runPostCommitPipeline(
+            List<RunBatch> committedBatches,
+            Set<Integer> suppressedOriginalIndices,
+            Map<String, GroupMessageSendPermissionResult> groupPermissions,
+            String ownerToken,
+            Set<String> pendingKeys) {
+        List<RunBatch> activeBatches = buildActiveBatches(committedBatches, suppressedOriginalIndices);
         Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(activeBatches, groupPermissions);
-
-        // Stage 4b: 推进用户与会话热水位
         advanceHotState(activeBatches);
-
-        // Stage 5: 发布投递与群扩散任务并在取得发布 ACK 后完成 inbox
         publishAndComplete(activeBatches, groupPermissions, viewReadyTokens, ownerToken, pendingKeys);
     }
 
-    private Set<Integer> commitPersistentMessages(
-            List<RunBatch> batches,
+    private CommitBatchOutcome commitPersistentMessages(
             List<EventCtx> orderedPersistent,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         if (orderedPersistent.isEmpty()) {
-            return Set.of();
+            return new CommitBatchOutcome.Committed(Set.of());
         }
         if (messageHistoryRepository == null) {
             throw new IllegalStateException("MessageHistoryRepository is not configured");
@@ -510,16 +541,10 @@ public class IngressEventListener {
             int conflictOriginalIndex = conflictEx.getOriginalIndex() >= 0
                     ? conflictEx.getOriginalIndex()
                     : commitInputs.get(0).originalIndex();
-            List<RunBatch> prefixBatches = filterBatchesBeforeIndex(batches, conflictOriginalIndex);
-            if (!prefixBatches.isEmpty()) {
-                processRunBatches(prefixBatches, groupPermissions, ownerToken, pendingKeys);
-            }
-            releaseSuffixKeys(batches, conflictOriginalIndex, pendingKeys, ownerToken);
-            throw BatchMessageProcessingException.nonRetryable(
-                    conflictOriginalIndex, SafeLogSanitizer.exceptionSummary(conflictEx), conflictEx);
+            return new CommitBatchOutcome.Conflict(conflictOriginalIndex, conflictEx);
         }
         ImMetrics.messageStageLatency(OpsConstants.STAGE_HISTORY_PERSIST, System.nanoTime() - commitStart);
-        return applyCommitResults(orderedPersistent, commitInputs, commitResults);
+        return new CommitBatchOutcome.Committed(applyCommitResults(orderedPersistent, commitInputs, commitResults));
     }
 
     private List<HistoryCommitInput> buildCommitInputs(
@@ -760,81 +785,7 @@ public class IngressEventListener {
     }
 
     private void restoreSnapshot(Message msg, MessageSlot snapshot) {
-        if (snapshot.getSenderName() != null) {
-            msg.setSenderNickName(snapshot.getSenderName());
-        }
-        String receiverId = !isBlank(snapshot.getReceiverId()) ? snapshot.getReceiverId() : snapshot.getRecvId();
-        if (!isBlank(receiverId)) {
-            msg.setReceiverId(receiverId);
-        }
-        if (!isBlank(snapshot.getGroupId())) {
-            msg.setGroupId(snapshot.getGroupId());
-        }
-        if (snapshot.getSessionType() != null) {
-            ChatType chatType = fromCode(snapshot.getSessionType(), ChatType::fromCode);
-            if (chatType != null) {
-                msg.setChatType(chatType);
-            }
-        }
-        if (snapshot.getContentType() != null) {
-            ContentType contentType = fromCode(snapshot.getContentType(), ContentType::fromCode);
-            if (contentType != null) {
-                msg.setContentType(contentType);
-            }
-        }
-        if (snapshot.getContent() instanceof byte[] bytes) {
-            msg.setContent(bytes);
-        } else if (snapshot.getContent() instanceof String text) {
-            msg.setContent(text.getBytes(StandardCharsets.UTF_8));
-        }
-        if (snapshot.getStatus() != null) {
-            MessageStatus status = fromCode(snapshot.getStatus(), MessageStatus::fromCode);
-            if (status != null) {
-                msg.setStatus(status);
-            }
-        }
-        if (snapshot.getPlatformType() != null) {
-            PlatformType platformType = fromCode(snapshot.getPlatformType(), PlatformType::fromCode);
-            if (platformType != null) {
-                msg.setPlatformType(platformType);
-            }
-        }
-        if (snapshot.getUniqueId() != null) {
-            msg.setUniqueId(snapshot.getUniqueId());
-        }
-        if (snapshot.getSource() != null) {
-            MessageSource source = fromCode(snapshot.getSource(), MessageSource::fromCode);
-            if (source != null) {
-                msg.setSource(source);
-            }
-        }
-        if (snapshot.getOptions() != null) {
-            msg.setOptions(copyOptions(snapshot.getOptions()));
-        }
-        if (snapshot.getAttributes() != null) {
-            msg.setAttributes(new LinkedHashMap<>(snapshot.getAttributes()));
-        }
-    }
-
-    private static MessageOptions copyOptions(MessageOptions source) {
-        MessageOptions copy = new MessageOptions();
-        copy.setNeedHistory(source.getNeedHistory());
-        copy.setNeedUnreadCount(source.getNeedUnreadCount());
-        copy.setNeedOnlinePush(source.getNeedOnlinePush());
-        copy.setNeedOfflinePush(source.getNeedOfflinePush());
-        copy.setNotification(source.getNotification());
-        return copy;
-    }
-
-    private static <T> T fromCode(Integer code, IntFunction<T> mapper) {
-        if (code == null) {
-            return null;
-        }
-        try {
-            return mapper.apply(code);
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
+        MessageSlotSnapshotSupport.applySnapshotForReplay(msg, snapshot);
     }
 
     private SeqRange computeSeqRange(List<EventCtx> messages) {
@@ -1201,6 +1152,16 @@ public class IngressEventListener {
             String conversationId,
             ChatType chatType,
             boolean notification) {
+    }
+
+    private sealed interface CommitBatchOutcome
+            permits CommitBatchOutcome.Committed, CommitBatchOutcome.Conflict {
+        record Committed(Set<Integer> suppressedOriginalIndices) implements CommitBatchOutcome {
+        }
+
+        record Conflict(int conflictOriginalIndex, HistoryIdentityConflictException exception)
+                implements CommitBatchOutcome {
+        }
     }
 
     private record SeqRange(

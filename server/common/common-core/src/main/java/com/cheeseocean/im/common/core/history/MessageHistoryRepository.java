@@ -69,120 +69,74 @@ public interface MessageHistoryRepository {
     /**
      * 从历史域序列表读取会话当前已提交最大 seq；不存在记录时返回 {@code 0}。
      *
-     * <p>存储适配器必须覆写此方法直接读取历史域序列表，不得回退扫描历史消息表最大行，
+     * <p>必须直接读取历史域序列表，不得回退扫描历史消息表最大行，
      * 避免历史清理导致已提交上界回退。</p>
      */
-    default long findCommittedMaxSeq(String conversationId) {
-        return 0L;
-    }
+    long findCommittedMaxSeq(String conversationId);
 
     /**
      * 批量从历史域序列表读取多个会话的已提交最大 seq，缺失或为 {@code 0} 的会话不出现在返回 Map 中。
      *
-     * <p>存储适配器必须覆写此方法直接批量读取历史域序列表。</p>
+     * <p>必须直接批量读取历史域序列表。</p>
      */
-    default Map<String, Long> findCommittedMaxSeqBatch(Collection<String> conversationIds) {
-        if (conversationIds == null || conversationIds.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Long> results = new LinkedHashMap<>(conversationIds.size());
-        for (String conversationId : conversationIds) {
-            if (conversationId == null || conversationId.isBlank()) {
-                continue;
-            }
-            long maxSeq = findCommittedMaxSeq(conversationId);
-            if (maxSeq > 0L) {
-                results.put(conversationId, maxSeq);
-            }
-        }
-        return results;
-    }
+    Map<String, Long> findCommittedMaxSeqBatch(Collection<String> conversationIds);
 
     /**
      * 从历史域序列表读取会话全局清理下界 {@code minSeq}；不存在记录时返回 {@code 0}。
      *
-     * <p>存储适配器必须覆写此方法直接读取历史域序列表。</p>
+     * <p>必须直接读取历史域序列表。</p>
      */
-    default long findMinSeq(String conversationId) {
-        return 0L;
-    }
+    long findMinSeq(String conversationId);
 
     /**
      * 在历史域序列表更新会话全局可见下界 {@code minSeq}。
      *
-     * <p>存储适配器必须覆写此方法直接写入历史域序列表。</p>
+     * <p>必须直接写入历史域序列表。</p>
      */
-    default void setMinSeq(String conversationId, long minSeq) {
-    }
+    void setMinSeq(String conversationId, long minSeq);
 
     /**
      * 读取会话最近最多 {@code limit} 条消息槽位，按 {@code seq} 降序返回。
      */
-    List<MessageSlot> findRecentMessages(String conversationId, int limit);
-
-    /**
-     * 在清空下界（{@code seq > minSeq}）与群成员可见版本区间约束下读取最近最多 {@code limit} 条消息槽位。
-     */
-    default List<MessageSlot> findRecentMessages(
-            String conversationId,
-            int limit,
-            long minSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (minSeq <= 0L && visibleVersionRanges == null) {
-            return findRecentMessages(conversationId, limit);
-        }
-        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
-            return List.of();
-        }
-        List<MessageSlot> raw = findRecentMessages(conversationId, limit);
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        return raw.stream()
-                .filter(slot -> slot != null && slot.getSeq() != null && slot.getSeq() > minSeq)
-                .filter(slot -> visibleVersionRanges == null
-                        || MemberVersionRange.anyContains(visibleVersionRanges, slot.getMembershipVersion()))
-                .toList();
+    default List<MessageSlot> findRecentMessages(String conversationId, int limit) {
+        return findRecentMessages(conversationId, limit, 0L, null);
     }
 
     /**
-     * 按 {@code [beginSeq, endSeq]} 区间执行有界升序分页扫描，最多返回 {@code limit} 条消息槽位。
+     * 在清空下界（{@code seq > minSeq}）与群成员可见版本区间约束下读取最近最多 {@code limit} 条消息槽位。
+     *
+     * <p>实现须在执行 {@code limit} 前应用下界与版本区间过滤；{@code visibleVersionRanges == null} 表示不限版本，
+     * 空列表须 fail-closed 返回空列表。</p>
      */
-    MessageRangeSlice findMessagesBySeqRange(
+    List<MessageSlot> findRecentMessages(
             String conversationId,
-            long beginSeq,
-            long endSeq,
-            int limit);
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges);
 
     /**
-     * 按 {@code [beginSeq, endSeq]} 与群成员可见版本区间执行有界升序分页扫描。
-     *
-     * <p>{@code visibleVersionRanges == null} 时不限制成员版本；空列表直接 fail-closed 返回空切片。</p>
+     * 按 {@code [beginSeq, endSeq]} 区间执行有界升序分页扫描，最多返回 {@code limit} 条消息槽位。
      */
     default MessageRangeSlice findMessagesBySeqRange(
             String conversationId,
             long beginSeq,
             long endSeq,
-            int limit,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (visibleVersionRanges == null) {
-            return findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit);
-        }
-        if (visibleVersionRanges.isEmpty()) {
-            return new MessageRangeSlice(List.of(), Math.max(0L, endSeq), true, 0);
-        }
-        MessageRangeSlice raw = findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit);
-        if (raw == null) {
-            return null;
-        }
-        List<MessageSlot> filtered = raw.messages() == null
-                ? List.of()
-                : raw.messages().stream()
-                .filter(slot -> slot != null
-                        && MemberVersionRange.anyContains(visibleVersionRanges, slot.getMembershipVersion()))
-                .toList();
-        return new MessageRangeSlice(filtered, raw.coveredEndSeq(), raw.completed(), raw.scannedUnits());
+            int limit) {
+        return findMessagesBySeqRange(conversationId, beginSeq, endSeq, limit, null);
     }
+
+    /**
+     * 按 {@code [beginSeq, endSeq]} 与群成员可见版本区间执行有界升序分页扫描。
+     *
+     * <p>实现须在执行 {@code limit} 前应用版本区间过滤；{@code visibleVersionRanges == null} 时不限制成员版本，
+     * 空列表须 fail-closed 返回空切片。</p>
+     */
+    MessageRangeSlice findMessagesBySeqRange(
+            String conversationId,
+            long beginSeq,
+            long endSeq,
+            int limit,
+            List<MemberVersionRange> visibleVersionRanges);
 
     MessageSlot findSlot(String conversationId, long seq);
 
@@ -213,14 +167,12 @@ public interface MessageHistoryRepository {
     MessageIdMapping findMappingByServerMessageId(String serverMsgId);
 
     /**
-     * 按 {@code (conversationId, senderId, clientMsgId)} 查询消息映射；兼容旧版无 senderId 的遗留文档但不跨发送者复用。
+     * 按 {@code (conversationId, senderId, clientMsgId)} 查询消息映射；不得跨发送者复用。
      */
-    default MessageIdMapping findMappingByClientMessageId(
+    MessageIdMapping findMappingByClientMessageId(
             String conversationId,
             String senderId,
-            String clientMsgId) {
-        return null;
-    }
+            String clientMsgId);
 
     /**
      * 规范业务消息唯一身份三元组（{@code conversationId + senderId + clientMsgId}）。
@@ -281,42 +233,33 @@ public interface MessageHistoryRepository {
     /**
      * 批量按 {@code serverMsgId} 查询已持久化映射，用于 Redis ingress inbox 过期后恢复稳定 seq。
      */
-    default Map<String, MessageIdMapping> findMappingsByServerMessageIds(Collection<String> serverMsgIds) {
-        return Map.of();
-    }
+    Map<String, MessageIdMapping> findMappingsByServerMessageIds(Collection<String> serverMsgIds);
 
     /**
      * 批量检查指定会话中已落盘历史消息的 seq 集合。
      */
-    default Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs) {
-        return Set.of();
-    }
+    Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs);
 
     /**
      * 统计 {@code (afterSeq, upToSeq]} 内对 {@code readerUserId} 有效的未读收件消息数
      *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）。
      */
     default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        return 0L;
+        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
     }
 
     /**
      * 在给定群成员可见版本区间内统计 {@code (afterSeq, upToSeq]} 真实未读收件消息数。
+     *
+     * <p>{@code visibleVersionRanges == null} 表示不限版本；空列表须 fail-closed 返回 {@code 0}；
+     * 非空版本区间不得回退为全量计数。</p>
      */
-    default long countUnreadMessages(
+    long countUnreadMessages(
             String conversationId,
             String readerUserId,
             long afterSeq,
             long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (visibleVersionRanges == null) {
-            return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq);
-        }
-        if (visibleVersionRanges.isEmpty()) {
-            return 0L;
-        }
-        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq);
-    }
+            List<MemberVersionRange> visibleVersionRanges);
 
     /**
      * 批量统计 {@code readerUserId} 在多个会话 {@code (beginSeq, endSeq]} 区间内的真实未读收件消息数；
@@ -345,9 +288,7 @@ public interface MessageHistoryRepository {
     /**
      * 查询指定会话在历史存储中已落盘的最大可见 seq（受群成员可见版本区间约束）；无匹配消息返回 {@code 0}。
      */
-    default long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
-        return 0L;
-    }
+    long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges);
 
     /**
      * 批量查询多个会话已落盘的最大可见 seq。

@@ -58,6 +58,77 @@ class P103BatchHistoryQueryTest {
     }
 
     @Test
+    void pullMessagesPagesBatchShouldDeferSecondConversationWhenFirstHitsExactBudget() {
+        MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
+        when(repo.findCommittedMaxSeq("s:u1:c1")).thenReturn(10L);
+        when(repo.findRevokedMutations(anyList())).thenReturn(List.of());
+        when(repo.findMessagesBySeqRange("s:u1:c1", 1L, 10L, 10))
+                .thenReturn(new MessageHistoryRepository.MessageRangeSlice(
+                        List.of(slot(1L, 100)), 10L, true, 1));
+
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
+
+        // 恰好等于首条估算字节数：256 + 100 = 356。
+        Map<String, SeqRangePage> pages = service.pullMessagesPagesBatch(
+                List.of(range("s:u1:c1", 1L, 10L), range("s:u1:c2", 5L, 20L)), 10, 500, 356);
+
+        SeqRangePage p1 = pages.get("s:u1:c1");
+        assertEquals(1, p1.getMessages().size());
+        assertEquals(10L, p1.getCoveredEndSeq());
+        assertTrue(p1.isCompleted());
+
+        SeqRangePage p2 = pages.get("s:u1:c2");
+        assertTrue(p2.getMessages().isEmpty());
+        assertEquals(4L, p2.getCoveredEndSeq());
+        assertEquals(5L, p2.getNextBeginSeq());
+        assertFalse(p2.isCompleted());
+        verify(repo, never()).findMessagesBySeqRange(eq("s:u1:c2"), eq(5L), eq(20L), eq(10));
+    }
+
+    @Test
+    void pullMessagesPagesBatchShouldAllowOversizedFirstMessageAndLockDuplicateConversationRule() {
+        MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
+        when(repo.findCommittedMaxSeq("s:u1:c1")).thenReturn(20L);
+        when(repo.findRevokedMutations(anyList())).thenReturn(List.of());
+        when(repo.findMessagesBySeqRange("s:u1:c1", 1L, 10L, 10))
+                .thenReturn(new MessageHistoryRepository.MessageRangeSlice(
+                        List.of(slot(1L, 2000), slot(2L, 100)), 10L, true, 1));
+
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
+
+        // 重复会话请求：首条超预算仍放行并耗尽预算，第二条同会话请求被延迟并按 Map 语义覆盖首条。
+        Map<String, SeqRangePage> pages = service.pullMessagesPagesBatch(
+                List.of(range("s:u1:c1", 1L, 10L), range("s:u1:c1", 11L, 20L)), 10, 500, 500);
+
+        SeqRangePage last = pages.get("s:u1:c1");
+        assertTrue(last.getMessages().isEmpty());
+        assertEquals(10L, last.getCoveredEndSeq());
+        assertEquals(11L, last.getNextBeginSeq());
+        assertFalse(last.isCompleted());
+        verify(repo, times(1)).findMessagesBySeqRange(eq("s:u1:c1"), eq(1L), eq(10L), eq(10));
+        verify(repo, never()).findMessagesBySeqRange(eq("s:u1:c1"), eq(11L), eq(20L), eq(10));
+    }
+
+    @Test
+    void pullMessagesPageBySeqRangeShouldPreserveCoveredEndSeqForSparseAndScanLimitedPages() {
+        MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
+        when(repo.findCommittedMaxSeq("s:u1:c1")).thenReturn(100L);
+        when(repo.findRevokedMutations(anyList())).thenReturn(List.of());
+        when(repo.findMessagesBySeqRange("s:u1:c1", 1L, 50L, 10))
+                .thenReturn(new MessageHistoryRepository.MessageRangeSlice(
+                        List.of(slot(2L, 10)), 40L, false, 8));
+
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
+        SeqRangePage page = service.pullMessagesPageBySeqRange("s:u1:c1", 1L, 50L, 10);
+
+        assertEquals(1, page.getMessages().size());
+        assertEquals(40L, page.getCoveredEndSeq());
+        assertEquals(41L, page.getNextBeginSeq());
+        assertFalse(page.isCompleted());
+        assertEquals(8, page.getScannedBlocks());
+    }
+
+    @Test
     void countUnreadMessagesBatchShouldDelegateToSingleRepositoryBatchQuery() {
         MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
         when(repo.countUnreadMessagesBatch(eq("u1"), anyList()))

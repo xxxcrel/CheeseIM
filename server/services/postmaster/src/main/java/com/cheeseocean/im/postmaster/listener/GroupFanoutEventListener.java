@@ -179,6 +179,20 @@ public class GroupFanoutEventListener {
             }
             return;
         }
+        processMultiPageJob(event, messages, minSeq, maxSeq, firstPage, expectedViewReadyClaim);
+    }
+
+    /**
+     * 多页普通群写扩散持久化作业循环：租约认领 → 游标分页推进与检查点 → 全部完成后标记就绪；
+     * 异常退出时仅释放当前 owner 持有且代次匹配的租约。
+     */
+    private void processMultiPageJob(
+            GroupFanoutEvent event,
+            List<Message> messages,
+            long minSeq,
+            long maxSeq,
+            GroupMemberPage firstPage,
+            ConversationViewReadyCoordinator.ProbeClaimResult expectedViewReadyClaim) {
         String ownerToken = UUID.randomUUID().toString();
         GroupFanoutJobStore.Claim claim =
                 claimWithWait(event.getJobId(), event.getMembershipVersion(), ownerToken);

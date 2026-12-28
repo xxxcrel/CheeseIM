@@ -505,6 +505,93 @@ class MongoMessageHistoryRepositoryTest {
                 .isEqualTo(20L);
         assertThat(repository.findMaxPersistedSeq("g:super", List.of()))
                 .isEqualTo(0L);
+        assertThat(repository.findRecentMessages("g:super", 10, 0L, null))
+                .extracting(MessageSlot::getSeq)
+                .containsExactly(40L, 30L, 20L, 10L);
+        assertThat(repository.findRecentMessages("g:super", 10, 0L, List.of()))
+                .isEmpty();
+    }
+
+    @Test
+    void emptyConversationTwoSendersSameClientMsgIdAndDefaultBatchUnreadBaseline() {
+        InMemoryMongoHarness harness = new InMemoryMongoHarness();
+        MongoMessageHistoryRepository repository = harness.repository();
+
+        String emptyConv = "g:mongo-empty";
+        assertThat(repository.findCommittedMaxSeq(emptyConv)).isZero();
+        assertThat(repository.findMinSeq(emptyConv)).isZero();
+        assertThat(repository.findMaxPersistedSeq(emptyConv, null)).isZero();
+        assertThat(repository.findRecentMessages(emptyConv, 10)).isEmpty();
+
+        String groupConv = "g:mongo-shared-cli";
+        HistoryCommitInput fromU1 = commitInput(0, groupConv, "u1", null, "mongo-shared-cli", "same-cli", "hi-1", 1L);
+        HistoryCommitInput fromU2 = commitInput(1, groupConv, "u2", null, "mongo-shared-cli", "same-cli", "hi-2", 1L);
+        List<HistoryCommitResult> committed = repository.commitBatch(List.of(fromU1, fromU2));
+
+        assertThat(committed).extracting(HistoryCommitResult::seq).containsExactly(1L, 2L);
+        assertThat(repository.findMappingByClientMessageId(groupConv, "u1", "same-cli").getSeq()).isEqualTo(1L);
+        assertThat(repository.findMappingByClientMessageId(groupConv, "u2", "same-cli").getSeq()).isEqualTo(2L);
+
+        // Mongo 未覆写 countUnreadMessagesBatch，默认组合行为按会话逐项委托（2 个非空区间 => 2 次 countUnreadMessages 调用）。
+        MongoTemplate mockTemplate = mock(MongoTemplate.class);
+        MongoMessageHistoryRepository mockRepo = new MongoMessageHistoryRepository(mockTemplate, new ObjectMapper());
+        when(mockTemplate.find(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(List.of());
+        com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest r1 =
+                new com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest();
+        r1.setConversationId("s:u1:u2");
+        r1.setBeginSeq(0L);
+        r1.setEndSeq(10L);
+        com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest r2 =
+                new com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest();
+        r2.setConversationId("s:u1:u3");
+        r2.setBeginSeq(0L);
+        r2.setEndSeq(10L);
+        Map<String, Long> batchUnread = mockRepo.countUnreadMessagesBatch("u1", List.of(r1, r2));
+        assertThat(batchUnread).containsEntry("s:u1:u2", 0L).containsEntry("s:u1:u3", 0L);
+        verify(mockTemplate, times(2)).find(any(Query.class), eq(MessageBlockDoc.class));
+    }
+
+    @Test
+    void findSlotAndCommitShouldDecodeBinaryAndDefensivelyCopySnapshotFields() {
+        byte[] nonUtf8 = new byte[]{(byte) 0xFF, 0x00, (byte) 0xFE, 0x01, (byte) 0x80};
+        org.bson.types.Binary binary = new org.bson.types.Binary(nonUtf8.clone());
+        MessageSlot storedSlot = new MessageSlot();
+        storedSlot.setSeq(1L);
+        storedSlot.setServerMsgId("srv-bin");
+        storedSlot.setClientMsgId("cli-bin");
+        storedSlot.setSenderId("u1");
+        storedSlot.setReceiverId("u2");
+        storedSlot.setContent(binary);
+        MessageBlockDoc block = blockDoc("s:u1:u2", 0L, List.of(storedSlot));
+
+        MongoTemplate mockTemplate = mock(MongoTemplate.class);
+        when(mockTemplate.findOne(any(Query.class), eq(MessageBlockDoc.class))).thenReturn(block);
+        MongoMessageHistoryRepository mockRepo =
+                new MongoMessageHistoryRepository(mockTemplate, new ObjectMapper());
+
+        MessageSlot read = mockRepo.findSlot("s:u1:u2", 1L);
+        assertThat(read).isNotNull();
+        assertThat(read.getContent()).isInstanceOf(byte[].class).isEqualTo(nonUtf8);
+        ((byte[]) read.getContent())[0] = 0x11;
+        assertThat(binary.getData()).isEqualTo(nonUtf8);
+
+        InMemoryMongoHarness store = new InMemoryMongoHarness();
+        MongoMessageHistoryRepository repo = store.repository(0L);
+        Message incoming = rawMessage("u1", "u2", null, "cli-copy", ContentType.TEXT, "seed");
+        incoming.setContent(nonUtf8.clone());
+        Map<String, String> attrs = new LinkedHashMap<>();
+        attrs.put("k", "v");
+        incoming.setAttributes(attrs);
+        HistoryCommitResult committed = repo.commitBatch(List.of(
+                commitInput(0, "s:u1:u2", incoming, 0L))).get(0);
+
+        incoming.getContent()[0] = 0x22;
+        incoming.getOptions().setNeedUnreadCount(false);
+        incoming.getAttributes().put("k", "mutated");
+
+        assertThat(committed.snapshot().contentBytes()).isEqualTo(nonUtf8);
+        assertThat(committed.snapshot().getOptions().getNeedUnreadCount()).isTrue();
+        assertThat(committed.snapshot().getAttributes()).containsExactly(Map.entry("k", "v"));
     }
 
     private static HistoryCommitInput commitInput(
