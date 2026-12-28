@@ -42,32 +42,22 @@
     margin-left: 0;
     margin-right: 0;
     flex-wrap: nowrap;
+    justify-content: center;
     gap: clamp(1rem, 2vw, 2rem);
   }
 
-  /* 正文区：占满左侧栏与右 TOC 之间的空间，内部文章与翻页对齐居中定宽 */
+  /* 文章与目录作为整体居中，超宽屏下仍保持固定列间距 */
   .docItemWrapper > :global(.row) > :global(.col:first-child) {
     flex: 1 1 0%;
     min-width: 0;
-    max-width: none !important;
+    max-width: 86rem !important;
     padding: 0;
-  }
-
-  .docItemWrapper > :global(.row) > :global(.col:first-child) > * {
-    max-width: 86rem;
-    margin-left: auto;
-    margin-right: auto;
-  }
-
-  .docItemWrapper :global(.markdown) {
-    max-width: 100%;
   }
 
   .docItemWrapper > :global(.row) > :global(.col--3):has(:global(.cheese-toc > button[aria-expanded="false"])) {
     --toc-width: 2.25rem;
   }
 
-  /* 右侧目录列：固定紧凑宽度并贴近右侧边缘，避免宽屏下右侧过宽留白 */
   .docItemWrapper > :global(.row) > :global(.col--3) {
     --ifm-col-width: var(--toc-width, 14rem);
     flex: 0 0 var(--ifm-col-width);

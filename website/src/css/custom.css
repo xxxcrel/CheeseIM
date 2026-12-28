@@ -86,17 +86,30 @@ html[data-theme='dark'] {
   border-radius: 7px;
 }
 
-/* 正文居中限宽，图、表、代码和架构图图片使用整列。 */
+/* 统一文章左边界，仅限制连续阅读的文本行长。 */
 .theme-doc-markdown {
+  container-type: inline-size;
   overflow-wrap: anywhere;
 }
 
-.theme-doc-markdown > :where(:not(.cheese-diagram, .cheese-table, .theme-code-block, .home-portals, p:has(> img:only-child))),
-article > .theme-doc-breadcrumbs,
-article > .theme-doc-footer,
-.pagination-nav {
-  max-width: 48rem;
-  margin-inline: auto;
+.theme-doc-markdown > :is(p:not(:has(> img:only-child)), ul, ol, blockquote) {
+  max-width: 54rem;
+}
+
+.theme-doc-markdown > .cheese-intro {
+  max-width: 66rem;
+}
+
+@container (min-width: 72rem) {
+  .cheese-learn-card > ul:has(> li:nth-child(4)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem 3rem;
+  }
+
+  .cheese-learn-card > ul > li {
+    margin-block: 0;
+  }
 }
 
 .markdown h1:first-child {
