@@ -17,7 +17,7 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
-import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
+import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.Unpooled;
@@ -108,7 +108,7 @@ class GatewayLifecycleAndBackpressureTest {
                 providerOf(null),
                 providerOf(null));
         BusinessMessageExecutor businessExecutor = new BusinessMessageExecutor(props);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         MessageHandler echoHandler = mock(MessageHandler.class);
         when(factory.getHandler(CommandType.CHAT_SEND)).thenReturn(echoHandler);
         when(echoHandler.handle(any(), any())).thenAnswer(inv -> {
@@ -416,7 +416,7 @@ class GatewayLifecycleAndBackpressureTest {
                 providerOf(null),
                 providerOf(null));
         BusinessMessageExecutor businessExecutor = new BusinessMessageExecutor(props);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         MessageHandler handler = mock(MessageHandler.class);
         CountDownLatch handlerEntered = new CountDownLatch(1);
         CountDownLatch releaseHandler = new CountDownLatch(1);

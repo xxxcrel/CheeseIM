@@ -13,7 +13,7 @@ import com.cheeseocean.im.postoffice.handler.AsyncMessageHandler;
 import com.cheeseocean.im.postoffice.handler.GatewayErrorMapper;
 import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
-import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
+import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.SimpleChannelInboundHandler;
 import io.netty.handler.timeout.IdleState;
@@ -37,17 +37,17 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
     protected static final Logger log = CommonLoggers.POSTOFFICE;
 
     protected final ConnectionManager connectionManager;
-    protected final MessageHandlerFactory messageHandlerFactory;
+    protected final MessageHandlerRegistry messageHandlerRegistry;
     protected final BusinessMessageExecutor businessMessageExecutor;
     protected final IntSupplier authTimeoutSecondsSupplier;
 
     protected AbstractGatewayChannelHandler(
             ConnectionManager connectionManager,
-            MessageHandlerFactory messageHandlerFactory,
+            MessageHandlerRegistry messageHandlerRegistry,
             BusinessMessageExecutor businessMessageExecutor,
             IntSupplier authTimeoutSecondsSupplier) {
         this.connectionManager = connectionManager;
-        this.messageHandlerFactory = messageHandlerFactory;
+        this.messageHandlerRegistry = messageHandlerRegistry;
         this.businessMessageExecutor = businessMessageExecutor;
         this.authTimeoutSecondsSupplier = authTimeoutSecondsSupplier;
     }
@@ -63,7 +63,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
 
     /**
      * 协议专有命令拦截钩子（例如 WebSocket 的显式 {@code CONNECT} 响应）；
-     * 返回 {@code true} 表示已处理完毕，不再进入 {@link MessageHandlerFactory}。
+     * 返回 {@code true} 表示已处理完毕，不再进入 {@link MessageHandlerRegistry}。
      */
     protected boolean handleProtocolCommand(
             ChannelHandlerContext ctx,
@@ -105,7 +105,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             // 已认证且本地租约有效的心跳直返 EventLoop，避免高频心跳打满业务队列。
             MessageHandler preloadedHandler = null;
             if (envelope.getCommand() == CommandType.HEARTBEAT) {
-                preloadedHandler = messageHandlerFactory.getHandler(CommandType.HEARTBEAT);
+                preloadedHandler = messageHandlerRegistry.getHandler(CommandType.HEARTBEAT);
                 if (preloadedHandler instanceof HeartbeatMessageHandler heartbeatHandler) {
                     ServerEnvelope fastResponse = heartbeatHandler.tryHandleFastPath(connection, envelope);
                     if (fastResponse != null) {
@@ -183,7 +183,7 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             }
             MessageHandler handler = preloadedHandler != null
                     ? preloadedHandler
-                    : messageHandlerFactory.getHandler(commandType);
+                    : messageHandlerRegistry.getHandler(commandType);
             if (handler == null) {
                 log.warn("event=unsupported_command command={} remote={}",
                         commandType, ctx.channel().remoteAddress());

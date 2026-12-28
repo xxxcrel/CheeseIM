@@ -188,102 +188,184 @@ public class ConnectionManager {
         ReentrantLock connectionLock = registry.connectionLock(connectionId);
         ReentrantLock userLock = registry.userLock(userId);
 
-        // 阶段 1：锁内纯内存检查同身份重认证与可提升前置条件。
-        boolean needRefreshRoute = false;
-        boolean reauthHandled = false;
-        boolean reauthAccepted = false;
-        LoginLease pendingLease = null;
+        // 阶段 1：锁内预检同身份重认证与可提升前置条件。
+        PrecheckOutcome precheck = precheckPromotionLocked(connection, session, connectionLock, userLock);
+        if (precheck.action() == PrecheckAction.REJECTED) {
+            return false;
+        }
+        if (precheck.action() == PrecheckAction.REAUTH_ACCEPTED) {
+            if (precheck.refreshRoute()) {
+                registerOnlineRouteSafely(connection);
+            }
+            return true;
+        }
+
+        // 阶段 2：锁外执行全局登录租约抢占（启用全局租约时由 Redis 单 key Lua 原子保证并发互斥与 generation fencing）。
+        ClaimOutcome claim = claimLoginLeaseIfEnforced(connectionId, userId, precheck.pendingLease());
+        if (!claim.accepted()) {
+            return false;
+        }
+
+        // 阶段 3：锁内二次确认并提交本地索引；未提交时将本 generation 租约的补偿释放责任显式交回锁外执行。
+        CommitOutcome commit = commitPromotionLocked(connection, session, claim.leaseToken(), connectionLock, userLock);
+        if (!commit.committed()) {
+            releaseLoginLeaseToken(commit.leaseToRelease());
+            return false;
+        }
+
+        // 阶段 4：锁外注册在线路由并派发跨节点/本地踢线；注册失败或期间断开时按实例与本 generation 回收。
+        return finalizePromotion(connection, claim.evicted(), commit.connectionsToKick());
+    }
+
+    /** 阶段 1（锁内预检）结果动作。 */
+    private enum PrecheckAction {
+        REJECTED,
+        REAUTH_ACCEPTED,
+        PROCEED
+    }
+
+    /** 阶段 1（锁内预检）结果，显式区分拒绝、重认证完成与待抢占/提交。 */
+    private record PrecheckOutcome(PrecheckAction action, boolean refreshRoute, LoginLease pendingLease) {
+        static PrecheckOutcome rejected() {
+            return new PrecheckOutcome(PrecheckAction.REJECTED, false, null);
+        }
+
+        static PrecheckOutcome reauthAccepted(boolean refreshRoute) {
+            return new PrecheckOutcome(PrecheckAction.REAUTH_ACCEPTED, refreshRoute, null);
+        }
+
+        static PrecheckOutcome proceed(LoginLease pendingLease) {
+            return new PrecheckOutcome(PrecheckAction.PROCEED, false, pendingLease);
+        }
+    }
+
+    /** 阶段 2（锁外全局登录租约抢占）结果，显式承载本 generation 释放令牌与被驱逐旧租约。 */
+    private record ClaimOutcome(boolean accepted, LoginLeaseRenewal leaseToken, List<LoginLease> evicted) {
+        static ClaimOutcome skipped() {
+            return new ClaimOutcome(true, null, List.of());
+        }
+
+        static ClaimOutcome rejected() {
+            return new ClaimOutcome(false, null, List.of());
+        }
+
+        static ClaimOutcome claimed(LoginLeaseRenewal leaseToken, List<LoginLease> evicted) {
+            return new ClaimOutcome(true, leaseToken, evicted == null ? List.of() : List.copyOf(evicted));
+        }
+    }
+
+    /** 阶段 3（锁内本地提交）结果，失败时通过 {@code leaseToRelease} 明确锁外补偿释放责任。 */
+    private record CommitOutcome(
+            boolean committed,
+            List<UserConnection> connectionsToKick,
+            LoginLeaseRenewal leaseToRelease) {
+        static CommitOutcome committed(List<UserConnection> connectionsToKick) {
+            return new CommitOutcome(true,
+                    connectionsToKick == null ? List.of() : List.copyOf(connectionsToKick),
+                    null);
+        }
+
+        static CommitOutcome aborted(LoginLeaseRenewal leaseToRelease) {
+            return new CommitOutcome(false, List.of(), leaseToRelease);
+        }
+    }
+
+    private PrecheckOutcome precheckPromotionLocked(
+            UserConnection connection,
+            SessionPrincipal session,
+            ReentrantLock connectionLock,
+            ReentrantLock userLock) {
+        String connectionId = connection.getConnectionId();
         connectionLock.lock();
         userLock.lock();
         try {
             UserConnection existingConnection = registry.getConnection(connectionId);
-            if (existingConnection != connection || !connection.isActive()
-                    || connection.isClosed()) {
+            if (existingConnection != connection || !connection.isActive() || connection.isClosed()) {
                 log.warn("event=connection_not_promotable connectionId={}", connectionId);
-                return false;
+                return PrecheckOutcome.rejected();
             }
             if (connection.isAuthenticated()) {
-                reauthHandled = true;
                 boolean sameIdentity = Objects.equals(connection.getUserId(), session.getUserId())
                         && Objects.equals(connection.getDeviceId(), session.getDeviceId())
                         && Objects.equals(connection.getPlatform(), session.getPlatform());
-                if (sameIdentity) {
-                    String oldSessionId = connection.getSessionId();
-                    String newSessionId = session.getSessionId();
-                    if (!Objects.equals(oldSessionId, newSessionId)) {
-                        registry.rebindSessionLocked(connectionId, oldSessionId, newSessionId);
-                        connection.setSessionId(newSessionId);
-                        needRefreshRoute = true;
-                    }
-                    if (session.getLoginAt() != null) {
-                        connection.setTokenIssuedAtMs(session.getLoginAt());
-                    }
-                    if (session.getExpiresAt() != null) {
-                        connection.setTokenExpiresAtMs(session.getExpiresAt());
-                    }
-                    connection.setSessionValidatedAt(System.currentTimeMillis());
-                    connection.updateLastActiveTime();
-                    reauthAccepted = true;
+                if (!sameIdentity) {
+                    return PrecheckOutcome.rejected();
                 }
-            } else {
-                if (connection.getState() != ConnectionState.PENDING) {
-                    return false;
+                boolean needRefreshRoute = false;
+                String oldSessionId = connection.getSessionId();
+                String newSessionId = session.getSessionId();
+                if (!Objects.equals(oldSessionId, newSessionId)) {
+                    registry.rebindSessionLocked(connectionId, oldSessionId, newSessionId);
+                    connection.setSessionId(newSessionId);
+                    needRefreshRoute = true;
                 }
-                if (loginLeaseEnforced) {
-                    pendingLease = buildPendingLoginLease(connection, session);
+                if (session.getLoginAt() != null) {
+                    connection.setTokenIssuedAtMs(session.getLoginAt());
                 }
+                if (session.getExpiresAt() != null) {
+                    connection.setTokenExpiresAtMs(session.getExpiresAt());
+                }
+                connection.setSessionValidatedAt(System.currentTimeMillis());
+                connection.updateLastActiveTime();
+                return PrecheckOutcome.reauthAccepted(needRefreshRoute);
             }
+            if (connection.getState() != ConnectionState.PENDING) {
+                return PrecheckOutcome.rejected();
+            }
+            LoginLease pendingLease = loginLeaseEnforced ? buildPendingLoginLease(connection, session) : null;
+            return PrecheckOutcome.proceed(pendingLease);
         } finally {
             userLock.unlock();
             connectionLock.unlock();
         }
+    }
 
-        if (reauthHandled) {
-            if (reauthAccepted && needRefreshRoute) {
-                registerOnlineRouteSafely(connection);
-            }
-            return reauthAccepted;
+    private ClaimOutcome claimLoginLeaseIfEnforced(String connectionId, String userId, LoginLease pendingLease) {
+        if (!loginLeaseEnforced) {
+            return ClaimOutcome.skipped();
         }
-
-        // 阶段 2：锁外执行全局登录租约抢占（Redis 单 key Lua 原子保证并发互斥与 generation fencing）。
-        List<LoginLease> globallyEvicted = List.of();
-        Long claimedGeneration = null;
-        if (loginLeaseEnforced) {
-            try {
-                LoginLeaseClaim claim = loginLeaseStore.claim(
-                        pendingLease,
-                        currentMultiLoginStrategy().name(),
-                        currentMaxConnectionsPerUser());
-                if (!claim.accepted()) {
-                    rejectedConnectionCount.incrementAndGet();
-                    log.warn("event=global_user_connection_limit_reached userId={} maxConnectionsPerUser={}",
-                            userId, currentMaxConnectionsPerUser());
-                    return false;
-                }
-                claimedGeneration = claim.generation();
-                globallyEvicted = claim.evicted();
-            } catch (Exception e) {
-                log.error("event=global_login_lease_claim_failed connectionId={}", connectionId,
-                        SafeLogSanitizer.sanitizeThrowable(e));
-                return false;
+        try {
+            LoginLeaseClaim claim = loginLeaseStore.claim(
+                    pendingLease,
+                    currentMultiLoginStrategy().name(),
+                    currentMaxConnectionsPerUser());
+            if (!claim.accepted()) {
+                rejectedConnectionCount.incrementAndGet();
+                log.warn("event=global_user_connection_limit_reached userId={} maxConnectionsPerUser={}",
+                        userId, currentMaxConnectionsPerUser());
+                return ClaimOutcome.rejected();
             }
+            LoginLeaseRenewal leaseToken = new LoginLeaseRenewal(
+                    pendingLease.tenantId(), userId, connectionId, claim.generation());
+            return ClaimOutcome.claimed(leaseToken, claim.evicted());
+        } catch (Exception e) {
+            log.error("event=global_login_lease_claim_failed connectionId={}", connectionId,
+                    SafeLogSanitizer.sanitizeThrowable(e));
+            return ClaimOutcome.rejected();
         }
+    }
 
-        // 阶段 3：锁内纯内存提交身份绑定与本地连接索引（二次校验期间未断连）。
+    private CommitOutcome commitPromotionLocked(
+            UserConnection connection,
+            SessionPrincipal session,
+            LoginLeaseRenewal leaseToken,
+            ReentrantLock connectionLock,
+            ReentrantLock userLock) {
+        String connectionId = connection.getConnectionId();
+        String userId = session.getUserId();
         List<UserConnection> connectionsToKick = List.of();
-        boolean added = false;
         connectionLock.lock();
         userLock.lock();
         try {
             UserConnection existingConnection = registry.getConnection(connectionId);
             if (existingConnection != connection || !connection.isActive()
-                    || connection.getState() != ConnectionState.PENDING) {
+                    || connection.isClosed() || connection.getState() != ConnectionState.PENDING) {
                 log.warn("event=connection_promotion_aborted connectionId={}", connectionId);
-                return false;
+                return CommitOutcome.aborted(leaseToken);
             }
-            if (claimedGeneration != null) {
+            if (leaseToken != null) {
                 bindIdentityLocked(connection, session);
-                connection.setLoginLeaseGeneration(claimedGeneration);
+                connection.setLoginLeaseGeneration(leaseToken.generation());
             } else if (!loginLeaseEnforced) {
                 List<UserConnection> existingConnections = registry.getUserConnections(userId);
                 PlatformType pendingPlatform = PlatformType.fromName(session.getPlatform());
@@ -299,7 +381,7 @@ public class ConnectionManager {
                     rejectedConnectionCount.incrementAndGet();
                     log.warn("event=user_connection_limit_reached userId={} maxConnectionsPerUser={}",
                             userId, currentMaxConnectionsPerUser());
-                    return false;
+                    return CommitOutcome.aborted(null);
                 }
                 bindIdentityLocked(connection, session);
             } else {
@@ -308,54 +390,60 @@ public class ConnectionManager {
 
             registry.bindAuthenticatedIndexesLocked(connection);
             connection.markAuthenticated();
-            added = true;
             log.debug("event=connection_added userId={} connectionId={} platform={} totalConnections={}",
                     userId, connectionId, connection.getPlatformName(), registry.getTotalConnectionCount());
+            return CommitOutcome.committed(connectionsToKick);
         } catch (Exception e) {
             log.error("event=connection_add_failed connectionId={}", connectionId, SafeLogSanitizer.sanitizeThrowable(e));
             if (registry.getConnection(connectionId) == connection) {
                 registry.detachLocalLocked(connectionId);
             }
-            return false;
+            return CommitOutcome.aborted(leaseToken);
         } finally {
             userLock.unlock();
             connectionLock.unlock();
-            if (claimedGeneration != null && !added) {
-                releaseLoginLeaseByValues(
-                        Objects.toString(session.getTenantId(), "default"),
-                        userId,
-                        connectionId,
-                        claimedGeneration);
-            }
         }
+    }
 
-        // 阶段 4：锁外执行在线路由注册与跨节点/本地踢线；注册期间若连接已关闭则按 connectionId fencing 回收。
+    private boolean finalizePromotion(
+            UserConnection connection,
+            List<LoginLease> globallyEvicted,
+            List<UserConnection> connectionsToKick) {
+        String connectionId = connection.getConnectionId();
         if (!registerOnlineRouteSafely(connection)) {
-            removeConnection(connectionId);
+            if (registry.getConnection(connectionId) == connection) {
+                removeConnection(connectionId);
+            }
             return false;
         }
-        if (loginLeaseEnforced && globallyEvicted != null && !globallyEvicted.isEmpty()) {
-            // Redis claimLua 已按 generation 隔离旧租约；跨节点踢线异步派发，防止死节点阻断 10 万重连用户。
-            List<LoginLease> evictedSnapshot = List.copyOf(globallyEvicted);
-            String incomingDeviceId = routeDeviceId(connection);
-            try {
-                connectionCleanupExecutor.execute(() -> {
-                    if (!dispatchEvictedConnections(evictedSnapshot, incomingDeviceId)) {
-                        log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={}",
-                                connection.getUserId(), connectionId);
-                    }
-                });
-            } catch (RuntimeException rejected) {
-                log.warn("event=global_login_victim_enqueue_failed userId={} connectionId={}",
-                        connection.getUserId(), connectionId, SafeLogSanitizer.sanitizeThrowable(rejected));
-            }
-        }
+        dispatchGlobalEvictionsAsync(connection, globallyEvicted);
         for (UserConnection connToKick : connectionsToKick) {
             kickConnection(connToKick, DisplayMessageResolver.defaultResolver().resolve(
                     DisplayMessageResolver.KEY_GATEWAY_KICKED_OTHER_DEVICE,
                     "Your account was signed in on another device"));
         }
         return true;
+    }
+
+    private void dispatchGlobalEvictionsAsync(UserConnection connection, List<LoginLease> globallyEvicted) {
+        if (!loginLeaseEnforced || globallyEvicted == null || globallyEvicted.isEmpty()) {
+            return;
+        }
+        // Redis claimLua 已按 generation 隔离旧租约；跨节点踢线异步派发，防止死节点阻断重连用户。
+        List<LoginLease> evictedSnapshot = List.copyOf(globallyEvicted);
+        String incomingDeviceId = routeDeviceId(connection);
+        String connectionId = connection.getConnectionId();
+        try {
+            connectionCleanupExecutor.execute(() -> {
+                if (!dispatchEvictedConnections(evictedSnapshot, incomingDeviceId)) {
+                    log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={}",
+                            connection.getUserId(), connectionId);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            log.warn("event=global_login_victim_enqueue_failed userId={} connectionId={}",
+                    connection.getUserId(), connectionId, SafeLogSanitizer.sanitizeThrowable(rejected));
+        }
     }
 
     private LoginLease buildPendingLoginLease(UserConnection connection, SessionPrincipal session) {
@@ -399,15 +487,15 @@ public class ConnectionManager {
         }
     }
 
-    private void releaseLoginLeaseByValues(String tenantId, String userId, String connectionId, long generation) {
-        if (!loginLeaseEnforced || loginLeaseStore == null) {
+    private void releaseLoginLeaseToken(LoginLeaseRenewal token) {
+        if (!loginLeaseEnforced || loginLeaseStore == null || token == null) {
             return;
         }
         try {
-            loginLeaseStore.release(new LoginLeaseRenewal(tenantId, userId, connectionId, generation));
+            loginLeaseStore.release(token);
         } catch (RuntimeException exception) {
-            log.warn("event=uncommitted_login_lease_release_failed connectionId={}",
-                    connectionId, SafeLogSanitizer.sanitizeThrowable(exception));
+            log.warn("event=uncommitted_login_lease_release_failed connectionId={} generation={}",
+                    token.connectionId(), token.generation(), SafeLogSanitizer.sanitizeThrowable(exception));
         }
     }
 

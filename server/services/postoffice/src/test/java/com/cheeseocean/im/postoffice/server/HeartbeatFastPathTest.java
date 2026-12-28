@@ -11,7 +11,7 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
-import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
+import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import com.cheeseocean.im.postoffice.connection.LoginLeaseHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.connection.RouteHeartbeatBuffer;
 import io.netty.buffer.ByteBufAllocator;
@@ -46,7 +46,7 @@ class HeartbeatFastPathTest {
     @Test
     void validLeaseHeartbeatShouldBypassBusinessExecutorOnTcpAndWs() throws Exception {
         ConnectionManager manager = mock(ConnectionManager.class);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         BusinessMessageExecutor businessExecutor = mock(BusinessMessageExecutor.class);
         RouteHeartbeatBuffer routeBuffer = mock(RouteHeartbeatBuffer.class);
         LoginLeaseHeartbeatBuffer leaseBuffer = mock(LoginLeaseHeartbeatBuffer.class);
@@ -96,7 +96,7 @@ class HeartbeatFastPathTest {
     @Test
     void expiredLeaseHeartbeatShouldFallBackToBusinessExecutor() throws Exception {
         ConnectionManager manager = mock(ConnectionManager.class);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         BusinessMessageExecutor businessExecutor = mock(BusinessMessageExecutor.class);
         when(businessExecutor.submit(any(), any())).thenReturn(true);
         ServerProperties properties = new ServerProperties();

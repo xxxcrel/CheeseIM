@@ -212,7 +212,7 @@ class GatewayErrorMapperTest {
     @Test
     void gatewayChannelHandlerShouldNotFabricateRequestIdOnDecodeFailureAndShouldUse1902OnQueueFull() throws Exception {
         ConnectionManager manager = mock(ConnectionManager.class);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
 
         Channel channel = mock(Channel.class);

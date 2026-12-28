@@ -13,7 +13,7 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.GatewayErrorMapper;
-import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
+import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -34,10 +34,10 @@ public class WsServerHandler extends AbstractGatewayChannelHandler<BinaryWebSock
 
     public WsServerHandler(
             ConnectionManager connectionManager,
-            MessageHandlerFactory messageHandlerFactory,
+            MessageHandlerRegistry messageHandlerRegistry,
             BusinessMessageExecutor businessMessageExecutor,
             ServerProperties serverProperties) {
-        super(connectionManager, messageHandlerFactory, businessMessageExecutor,
+        super(connectionManager, messageHandlerRegistry, businessMessageExecutor,
                 () -> serverProperties.getWebsocket().getAuthTimeoutSeconds());
     }
 

@@ -10,7 +10,7 @@ import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
-import com.cheeseocean.im.postoffice.handler.MessageHandlerFactory;
+import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -34,7 +34,7 @@ class WsServerHandlerTest {
     @Test
     void binaryProtobufEnvelopeShouldDispatchToCommandHandler() throws Exception {
         ConnectionManager manager = mock(ConnectionManager.class);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         MessageHandler handler = mock(MessageHandler.class);
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         Channel channel = mock(Channel.class);
@@ -71,7 +71,7 @@ class WsServerHandlerTest {
     @Test
     void channelActiveShouldRegisterPendingConnectionAndCloseWhenRejected() throws Exception {
         ConnectionManager manager = mock(ConnectionManager.class);
-        MessageHandlerFactory factory = mock(MessageHandlerFactory.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
         Channel channel = mock(Channel.class);
         when(ctx.channel()).thenReturn(channel);

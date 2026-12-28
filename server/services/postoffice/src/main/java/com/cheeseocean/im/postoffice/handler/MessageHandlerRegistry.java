@@ -14,11 +14,13 @@ import java.util.Map;
 /**
  * 客户端命令处理器注册表，按 {@link CommandType} 路由到对应 {@link MessageHandler}。
  *
+ * <p>同一非空 {@link CommandType} 重复注册时在初始化阶段直接失败，禁止静默覆盖。</p>
+ *
  * @author xxxcrel
  */
 @Component
 @RequiredArgsConstructor
-public class MessageHandlerFactory {
+public class MessageHandlerRegistry {
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
 
@@ -34,7 +36,14 @@ public class MessageHandlerFactory {
                 log.debug("event=message_handler_skipped handler={}", handler.getClass().getSimpleName());
                 continue;
             }
-            handlerMap.put(commandType, handler);
+            MessageHandler existing = handlerMap.putIfAbsent(commandType, handler);
+            if (existing != null) {
+                throw new IllegalStateException(String.format(
+                        "Duplicate message handler registered for command %s: %s and %s",
+                        commandType,
+                        existing.getClass().getName(),
+                        handler.getClass().getName()));
+            }
 
             log.info("event=command_handler_registered command={} handler={}",
                     commandType,
