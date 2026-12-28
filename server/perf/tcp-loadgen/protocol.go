@@ -35,8 +35,13 @@ const (
 	MsgErrorResp      byte = 90
 
 	ContentTypeText        = 101
+	ContentTypeSeqNudge    = 7003
 	ChatTypeSingle         = 1
+	ChatTypeGroup          = 2
 	ChatSendBrokerAccepted = 1
+
+	GroupTypeNormal = 2
+	GroupTypeSuper  = 3
 )
 
 var (
@@ -124,6 +129,11 @@ func PrivateConversationID(a, b string) string {
 	return "s:" + b + ":" + a
 }
 
+// GroupConversationID 与服务端 ConversationIdUtil 群聊 canonical 规则一致（g:<groupId>）。
+func GroupConversationID(groupID string) string {
+	return "g:" + groupID
+}
+
 // ---- Protobuf 轻量 wire 编码（严格对齐 message_protocol.proto 字段号） ----
 
 func appendTag(dst []byte, fieldNum uint64, wireType uint64) []byte {
@@ -174,6 +184,18 @@ func EncodeSingleChatMessage(clientMsgID, receiverID string, content []byte, sen
 	return buf
 }
 
+// EncodeGroupChatMessage 编码群聊 ProtoMessage（field 5 = group_id, field 8 = ChatTypeGroup）。
+func EncodeGroupChatMessage(clientMsgID, groupID string, content []byte, sendTimeMs int64) []byte {
+	buf := make([]byte, 0, len(clientMsgID)+len(groupID)+len(content)+32)
+	buf = appendStringField(buf, 1, clientMsgID)
+	buf = appendStringField(buf, 5, groupID)
+	buf = appendBytesField(buf, 6, content)
+	buf = appendInt64Field(buf, 7, ContentTypeText)
+	buf = appendInt64Field(buf, 8, ChatTypeGroup)
+	buf = appendInt64Field(buf, 9, sendTimeMs)
+	return buf
+}
+
 // EncodeDeliveryAck 编码 ProtoChatDeliveryAckCommand（1:convId, 2:maxDeliveredSeq, 3:deviceId, 4:opId）。
 func EncodeDeliveryAck(conversationID string, maxDeliveredSeq int64, deviceID, opID string) []byte {
 	buf := make([]byte, 0, len(conversationID)+len(deviceID)+len(opID)+24)
@@ -209,7 +231,10 @@ type DecodedRecvMessage struct {
 	ServerMsgID string
 	SenderID    string
 	ReceiverID  string
+	GroupID     string
 	Content     []byte
+	ContentType int32
+	ChatType    int32
 	Seq         int64
 	SendTime    int64
 }
@@ -415,12 +440,33 @@ func DecodeRecvMessage(data []byte) (DecodedRecvMessage, error) {
 			}
 			out.ReceiverID = string(b)
 			data = data[m:]
+		case fieldNum == 5 && wireType == 2:
+			b, m, err := readProtoBytes(data)
+			if err != nil {
+				return out, err
+			}
+			out.GroupID = string(b)
+			data = data[m:]
 		case fieldNum == 6 && wireType == 2:
 			b, m, err := readProtoBytes(data)
 			if err != nil {
 				return out, err
 			}
 			out.Content = append([]byte(nil), b...)
+			data = data[m:]
+		case fieldNum == 7 && wireType == 0:
+			v, m, err := readProtoVarint(data)
+			if err != nil {
+				return out, err
+			}
+			out.ContentType = int32(v)
+			data = data[m:]
+		case fieldNum == 8 && wireType == 0:
+			v, m, err := readProtoVarint(data)
+			if err != nil {
+				return out, err
+			}
+			out.ChatType = int32(v)
 			data = data[m:]
 		case fieldNum == 9 && wireType == 0:
 			v, m, err := readProtoVarint(data)

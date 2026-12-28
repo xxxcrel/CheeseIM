@@ -58,28 +58,79 @@ func ParseRateStages(spec string) ([]RateStage, error) {
 	return stages, nil
 }
 
+const (
+	ScenarioDirect      = "direct"
+	ScenarioNormalGroup = "normal-group"
+	ScenarioSuperGroup  = "super-group"
+)
+
 // RunConfig 定义单次压测运行的全部参数。
 type RunConfig struct {
-	RunID           string
-	ModeLabel       string
-	Addrs           []string
-	LocalIPs        []net.IP
-	Connections     int
-	Ramp            time.Duration
-	Hold            time.Duration
-	Drain           time.Duration
-	RatePerSec      int
-	RateStages      []RateStage
-	Heartbeat       time.Duration
-	DialTimeout     time.Duration
-	AuthTimeout     time.Duration
-	WriteTimeout    time.Duration
-	PayloadBytes    int
-	SendDeliveryAck bool
-	SendReadAck     bool
-	UserPrefix      string
-	PlatformID      int
-	Token           TokenConfig
+	RunID                string
+	ModeLabel            string
+	Scenario             string
+	Addrs                []string
+	LocalIPs             []net.IP
+	Connections          int
+	Ramp                 time.Duration
+	Hold                 time.Duration
+	Drain                time.Duration
+	RatePerSec           int
+	RateStages           []RateStage
+	Heartbeat            time.Duration
+	DialTimeout          time.Duration
+	AuthTimeout          time.Duration
+	WriteTimeout         time.Duration
+	PayloadBytes         int
+	SendDeliveryAck      bool
+	DeliveryAckInterval  time.Duration
+	SendReadAck          bool
+	UserPrefix           string
+	PlatformID           int
+	Token                TokenConfig
+	HotRatio             float64
+	HotPairs             int
+	GroupID              string
+	GroupSize            int
+	APIBase              string
+	ServerSecret         string
+	ProvisionGroup       bool
+	SuperGroupPullSample int
+}
+
+type HotspotReport struct {
+	HotRatio      float64         `json:"hotRatio"`
+	HotPairs      int             `json:"hotPairs"`
+	HotSent       int64           `json:"hotSent"`
+	ColdSent      int64           `json:"coldSent"`
+	HotReceived   int64           `json:"hotReceived"`
+	ColdReceived  int64           `json:"coldReceived"`
+	HotAckLatency LatencySnapshot `json:"hotAckLatency"`
+	ColdAckLatency LatencySnapshot `json:"coldAckLatency"`
+	HotE2ELatency LatencySnapshot `json:"hotE2ELatency"`
+	ColdE2ELatency LatencySnapshot `json:"coldE2ELatency"`
+}
+
+type GroupReport struct {
+	GroupID                     string  `json:"groupId"`
+	GroupType                   string  `json:"groupType"`
+	GroupSize                   int     `json:"groupSize"`
+	FanoutFactor                int     `json:"fanoutFactor"`
+	ExpectedDeliveries          int64   `json:"expectedDeliveries"`
+	EffectiveDeliveryRatePerSec float64 `json:"effectiveDeliveryRatePerSec"`
+}
+
+type SuperGroupReport struct {
+	GroupID                 string          `json:"groupId"`
+	GroupSize               int             `json:"groupSize"`
+	NudgesReceived          int64           `json:"nudgesReceived"`
+	NudgeDistinctRecipients int             `json:"nudgeDistinctRecipients"`
+	NudgeCoverageRate       float64         `json:"nudgeCoverageRate"`
+	NudgeMaxSeqObserved     int64           `json:"nudgeMaxSeqObserved"`
+	PullSampledClients      int             `json:"pullSampledClients"`
+	PullConvergedClients    int             `json:"pullConvergedClients"`
+	PullErrors              []string        `json:"pullErrors,omitempty"`
+	PullLatency             LatencySnapshot `json:"pullLatency"`
 }
 
 type StageReport struct {
@@ -95,49 +146,54 @@ type StageReport struct {
 }
 
 type RunSummary struct {
-	RunID                 string          `json:"runId"`
-	ModeLabel             string          `json:"modeLabel"`
-	StartedAt             string          `json:"startedAt"`
-	EndedAt               string          `json:"endedAt"`
-	DurationSeconds       float64         `json:"durationSeconds"`
-	TargetConnections     int             `json:"targetConnections"`
-	TargetRatePerSec      int             `json:"targetRatePerSec"`
-	Addrs                 []string        `json:"addrs"`
-	ClientMsgIDPrefix     string          `json:"clientMsgIdPrefix"`
-	ConnectAttempted      int64           `json:"connectAttempted"`
-	Connected             int64           `json:"connected"`
-	ConnectFailed         int64           `json:"connectFailed"`
-	AuthOk                int64           `json:"authOk"`
-	AuthFailed            int64           `json:"authFailed"`
-	UnexpectedDisconnects int64           `json:"unexpectedDisconnects"`
-	HeartbeatsSent        int64           `json:"heartbeatsSent"`
-	HeartbeatsRecv        int64           `json:"heartbeatsRecv"`
-	ChatSent              int64           `json:"chatSent"`
-	ChatSendFailed        int64           `json:"chatSendFailed"`
-	BrokerAccepted        int64           `json:"brokerAccepted"`
-	ReceivedUnique        int64           `json:"receivedUnique"`
-	ReceivedSelfSync      int64           `json:"receivedSelfSync"`
-	ReceivedDuplicate     int64           `json:"receivedDuplicate"`
-	ReceivedOutOfOrder    int64           `json:"receivedOutOfOrder"`
-	ReceivedMissing       int64           `json:"receivedMissing"`
-	ReceivedUnexpected    int64           `json:"receivedUnexpected"`
-	DeliveryAckSent       int64           `json:"deliveryAckSent"`
-	DeliveryAckProcessed  int64           `json:"deliveryAckProcessed"`
-	ReadAckSent           int64           `json:"readAckSent"`
-	ProtocolErrors        int64           `json:"protocolErrors"`
-	ServerErrors          int64           `json:"serverErrors"`
-	ForceLogouts          int64           `json:"forceLogouts"`
-	ServerErrorCodes      map[int32]int64 `json:"serverErrorCodes"`
-	ConnectSuccessRate    float64         `json:"connectSuccessRate"`
-	AuthSuccessRate       float64         `json:"authSuccessRate"`
-	BrokerAcceptRate      float64         `json:"brokerAcceptRate"`
-	DeliveryReceiveRate   float64         `json:"deliveryReceiveRate"`
-	AuthLatency           LatencySnapshot `json:"authLatency"`
-	BrokerAckLatency      LatencySnapshot `json:"brokerAckLatency"`
-	E2EDeliveryLatency    LatencySnapshot `json:"e2eDeliveryLatency"`
-	Stages                []StageReport   `json:"stages,omitempty"`
-	Passed                bool            `json:"passed"`
-	FailureReasons        []string        `json:"failureReasons,omitempty"`
+	RunID                 string            `json:"runId"`
+	ModeLabel             string            `json:"modeLabel"`
+	Scenario              string            `json:"scenario"`
+	StartedAt             string            `json:"startedAt"`
+	EndedAt               string            `json:"endedAt"`
+	DurationSeconds       float64           `json:"durationSeconds"`
+	TargetConnections     int               `json:"targetConnections"`
+	TargetRatePerSec      int               `json:"targetRatePerSec"`
+	Addrs                 []string          `json:"addrs"`
+	ClientMsgIDPrefix     string            `json:"clientMsgIdPrefix"`
+	ConnectAttempted      int64             `json:"connectAttempted"`
+	Connected             int64             `json:"connected"`
+	ConnectFailed         int64             `json:"connectFailed"`
+	AuthOk                int64             `json:"authOk"`
+	AuthFailed            int64             `json:"authFailed"`
+	UnexpectedDisconnects int64             `json:"unexpectedDisconnects"`
+	HeartbeatsSent        int64             `json:"heartbeatsSent"`
+	HeartbeatsRecv        int64             `json:"heartbeatsRecv"`
+	ChatSent              int64             `json:"chatSent"`
+	ChatSendFailed        int64             `json:"chatSendFailed"`
+	BrokerAccepted        int64             `json:"brokerAccepted"`
+	ExpectedDeliveries    int64             `json:"expectedDeliveries"`
+	ReceivedUnique        int64             `json:"receivedUnique"`
+	ReceivedSelfSync      int64             `json:"receivedSelfSync"`
+	ReceivedDuplicate     int64             `json:"receivedDuplicate"`
+	ReceivedOutOfOrder    int64             `json:"receivedOutOfOrder"`
+	ReceivedMissing       int64             `json:"receivedMissing"`
+	ReceivedUnexpected    int64             `json:"receivedUnexpected"`
+	DeliveryAckSent       int64             `json:"deliveryAckSent"`
+	DeliveryAckProcessed  int64             `json:"deliveryAckProcessed"`
+	ReadAckSent           int64             `json:"readAckSent"`
+	ProtocolErrors        int64             `json:"protocolErrors"`
+	ServerErrors          int64             `json:"serverErrors"`
+	ForceLogouts          int64             `json:"forceLogouts"`
+	ServerErrorCodes      map[int32]int64   `json:"serverErrorCodes"`
+	ConnectSuccessRate    float64           `json:"connectSuccessRate"`
+	AuthSuccessRate       float64           `json:"authSuccessRate"`
+	BrokerAcceptRate      float64           `json:"brokerAcceptRate"`
+	DeliveryReceiveRate   float64           `json:"deliveryReceiveRate"`
+	AuthLatency           LatencySnapshot   `json:"authLatency"`
+	BrokerAckLatency      LatencySnapshot   `json:"brokerAckLatency"`
+	E2EDeliveryLatency    LatencySnapshot   `json:"e2eDeliveryLatency"`
+	Hotspot               *HotspotReport    `json:"hotspot,omitempty"`
+	Group                 *GroupReport      `json:"group,omitempty"`
+	SuperGroup            *SuperGroupReport `json:"superGroup,omitempty"`
+	Stages                []StageReport     `json:"stages,omitempty"`
+	Passed                bool              `json:"passed"`
+	FailureReasons        []string          `json:"failureReasons,omitempty"`
 }
 
 type clientConn struct {
@@ -146,6 +202,8 @@ type clientConn struct {
 	peerID   string
 	deviceID string
 	convID   string
+	isHot    bool
+	inGroup  bool
 	token    string
 	addr     string
 	localIP  net.IP
@@ -169,6 +227,8 @@ type clientConn struct {
 	received          map[string]receivedIdentity
 	pendingDelivery   map[string]deliveryRequest
 	processedDelivery map[string]struct{}
+	nudgesReceived    int64
+	maxNudgeSeq       int64
 }
 
 type pendingSend struct {
@@ -180,6 +240,7 @@ type conversationProgress struct {
 	maxReceivedSeq     int64
 	maxAckSentSeq      int64
 	maxAckProcessedSeq int64
+	lastAckSentNs      int64
 }
 
 type receivedIdentity struct {
@@ -223,16 +284,73 @@ func (c *clientConn) closeGraceful() {
 }
 
 type Runner struct {
-	cfg     RunConfig
-	metrics *Metrics
-	reqSeq  atomic.Uint64
-	clients []*clientConn
-	wg      sync.WaitGroup
+	cfg           RunConfig
+	metrics       *Metrics
+	reqSeq        atomic.Uint64
+	clients       []*clientConn
+	groupAPI      *groupAPIClient
+	activeSendSec float64
+	superPull     *superGroupPullOutcome
+	wg            sync.WaitGroup
+}
+
+type superGroupPullOutcome struct {
+	sampled   int
+	converged int
+	errors    []string
 }
 
 func NewRunner(cfg RunConfig) (*Runner, error) {
-	if cfg.Connections <= 0 || cfg.Connections%2 != 0 {
-		return nil, fmt.Errorf("connections must be a positive even number, got %d", cfg.Connections)
+	if cfg.Scenario == "" {
+		cfg.Scenario = ScenarioDirect
+	}
+	switch cfg.Scenario {
+	case ScenarioDirect:
+		if cfg.Connections <= 0 || cfg.Connections%2 != 0 {
+			return nil, fmt.Errorf("connections must be a positive even number for direct scenario, got %d", cfg.Connections)
+		}
+		if cfg.HotRatio < 0 || cfg.HotRatio > 1 {
+			return nil, fmt.Errorf("hot-ratio must be in [0, 1], got %f", cfg.HotRatio)
+		}
+		if cfg.HotRatio > 0 {
+			if cfg.HotPairs <= 0 {
+				cfg.HotPairs = 1
+			}
+			if cfg.HotPairs*2 >= cfg.Connections {
+				return nil, fmt.Errorf("hot-pairs (%d) requires connections > %d to leave cold pairs", cfg.HotPairs, cfg.HotPairs*2)
+			}
+		}
+	case ScenarioNormalGroup:
+		if cfg.Connections < 2 {
+			return nil, fmt.Errorf("connections must be >= 2 for normal-group scenario, got %d", cfg.Connections)
+		}
+		if cfg.GroupSize <= 0 {
+			cfg.GroupSize = cfg.Connections
+		}
+		if cfg.GroupSize < 2 || cfg.GroupSize > 500 || cfg.GroupSize > cfg.Connections {
+			return nil, fmt.Errorf("normal-group size must be in [2, min(500, connections=%d)], got %d", cfg.Connections, cfg.GroupSize)
+		}
+		if strings.TrimSpace(cfg.GroupID) == "" {
+			cfg.GroupID = fmt.Sprintf("perf_ng_%s", cfg.RunID)
+		}
+	case ScenarioSuperGroup:
+		if cfg.Connections < 2 {
+			return nil, fmt.Errorf("connections must be >= 2 for super-group scenario, got %d", cfg.Connections)
+		}
+		if cfg.GroupSize <= 0 {
+			cfg.GroupSize = cfg.Connections
+		}
+		if cfg.GroupSize < 2 || cfg.GroupSize > cfg.Connections {
+			return nil, fmt.Errorf("super-group size must be in [2, connections=%d], got %d", cfg.Connections, cfg.GroupSize)
+		}
+		if strings.TrimSpace(cfg.GroupID) == "" {
+			cfg.GroupID = fmt.Sprintf("perf_sg_%s", cfg.RunID)
+		}
+		if cfg.SuperGroupPullSample < 0 {
+			cfg.SuperGroupPullSample = 0
+		}
+	default:
+		return nil, fmt.Errorf("unsupported scenario %q (expected direct | normal-group | super-group)", cfg.Scenario)
 	}
 	if len(cfg.Addrs) == 0 {
 		return nil, errors.New("at least one TCP target address is required")
@@ -256,16 +374,26 @@ func NewRunner(cfg RunConfig) (*Runner, error) {
 		cfg.PlatformID = 1
 	}
 
+	var apiClient *groupAPIClient
+	if strings.TrimSpace(cfg.APIBase) != "" {
+		apiClient = newGroupAPIClient(cfg.APIBase, cfg.ServerSecret)
+	}
+
 	r := &Runner{
-		cfg:     cfg,
-		metrics: NewMetrics(),
-		clients: make([]*clientConn, cfg.Connections),
+		cfg:      cfg,
+		metrics:  NewMetrics(),
+		clients:  make([]*clientConn, cfg.Connections),
+		groupAPI: apiClient,
 	}
 
 	now := time.Now()
 	for i := 0; i < cfg.Connections; i++ {
 		uid := fmt.Sprintf("perf_%s_u%06d", cfg.UserPrefix, i)
-		peerUID := fmt.Sprintf("perf_%s_u%06d", cfg.UserPrefix, i^1)
+		peerIdx := i ^ 1
+		if peerIdx >= cfg.Connections {
+			peerIdx = 0
+		}
+		peerUID := fmt.Sprintf("perf_%s_u%06d", cfg.UserPrefix, peerIdx)
 		did := fmt.Sprintf("d%06d", i)
 		jti := fmt.Sprintf("%s-%d", cfg.RunID, i)
 		tok, err := IssueIMToken(cfg.Token, uid, did, cfg.PlatformID, jti, now)
@@ -276,12 +404,23 @@ func NewRunner(cfg RunConfig) (*Runner, error) {
 		if len(cfg.LocalIPs) > 0 {
 			localIP = cfg.LocalIPs[i%len(cfg.LocalIPs)]
 		}
+		convID := PrivateConversationID(uid, peerUID)
+		inGroup := false
+		if cfg.Scenario == ScenarioNormalGroup || cfg.Scenario == ScenarioSuperGroup {
+			inGroup = i < cfg.GroupSize
+			if inGroup {
+				convID = GroupConversationID(cfg.GroupID)
+			}
+		}
+		isHot := cfg.Scenario == ScenarioDirect && cfg.HotRatio > 0 && i < cfg.HotPairs*2
 		r.clients[i] = &clientConn{
 			idx:               i,
 			userID:            uid,
 			peerID:            peerUID,
 			deviceID:          did,
-			convID:            PrivateConversationID(uid, peerUID),
+			convID:            convID,
+			isHot:             isHot,
+			inGroup:           inGroup,
 			token:             tok,
 			addr:              cfg.Addrs[i%len(cfg.Addrs)],
 			localIP:           localIP,
@@ -309,6 +448,29 @@ func (r *Runner) nextRequestID() string {
 
 func (r *Runner) Run(ctx context.Context) RunSummary {
 	startedAt := time.Now()
+
+	// 0) 群聊场景按需通过 S2S 管理接口自动建群并填充成员
+	if (r.cfg.Scenario == ScenarioNormalGroup || r.cfg.Scenario == ScenarioSuperGroup) &&
+		r.cfg.ProvisionGroup && r.groupAPI != nil {
+		groupType := GroupTypeNormal
+		if r.cfg.Scenario == ScenarioSuperGroup {
+			groupType = GroupTypeSuper
+		}
+		memberIDs := make([]string, 0, r.cfg.GroupSize)
+		for i := 0; i < r.cfg.GroupSize; i++ {
+			memberIDs = append(memberIDs, r.clients[i].userID)
+		}
+		fmt.Printf("[provision] creating groupId=%s type=%d members=%d via %s\n",
+			r.cfg.GroupID, groupType, len(memberIDs), r.cfg.APIBase)
+		if err := r.groupAPI.ProvisionGroup(ctx, r.cfg.GroupID, groupType, memberIDs); err != nil {
+			endedAt := time.Now()
+			s := r.buildSummary(startedAt, endedAt, nil)
+			s.Passed = false
+			s.FailureReasons = append([]string{fmt.Sprintf("group provision failed: %v", err)}, s.FailureReasons...)
+			return s
+		}
+	}
+
 	progressCtx, cancelProgress := context.WithCancel(ctx)
 	var bgWg sync.WaitGroup
 
@@ -349,6 +511,7 @@ func (r *Runner) Run(ctx context.Context) RunSummary {
 		}}
 	}
 
+	sendStart := time.Now()
 	for idx, st := range stages {
 		if ctx.Err() != nil {
 			break
@@ -374,6 +537,7 @@ func (r *Runner) Run(ctx context.Context) RunSummary {
 			E2ELatencyAfter: r.metrics.E2EDeliveryLatency.Snapshot(),
 		})
 	}
+	r.activeSendSec = time.Since(sendStart).Seconds()
 
 	// 5) 停止发消息并排空在途 ACK 与推送
 	if r.cfg.Drain > 0 && ctx.Err() == nil && r.metrics.ChatSent.Load() > 0 {
@@ -382,6 +546,12 @@ func (r *Runner) Run(ctx context.Context) RunSummary {
 		case <-time.After(r.cfg.Drain):
 		case <-ctx.Done():
 		}
+	}
+
+	// 5b) 超级大群场景：抽样（含首/中/尾成员）经 HTTP /max-seqs + /sync/pull 验证读扩散收敛
+	if r.cfg.Scenario == ScenarioSuperGroup && r.groupAPI != nil &&
+		r.cfg.SuperGroupPullSample > 0 && r.metrics.BrokerAccepted.Load() > 0 && ctx.Err() == nil {
+		r.superPull = r.runSuperGroupPullVerification(ctx, r.metrics.BrokerAccepted.Load())
 	}
 
 	// 6) 平滑关闭连接并等待协程退出
@@ -517,6 +687,22 @@ func (r *Runner) readLoop(c *clientConn) {
 
 	reader := bufio.NewReaderSize(c.conn, 2048)
 	for {
+		if r.cfg.SendDeliveryAck && r.cfg.DeliveryAckInterval > 0 {
+			// 仅在帧边界 Peek(1) 上设读超时，避免在帧中途超时破坏 TCP 帧边界。
+			_ = c.conn.SetReadDeadline(time.Now().Add(r.cfg.DeliveryAckInterval))
+			if _, err := reader.Peek(1); err != nil {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					r.flushPendingDeliveryAcks(c, time.Now().UnixNano())
+					continue
+				}
+				if !c.closing.Load() && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+					r.metrics.ProtocolErrors.Add(1)
+				}
+				return
+			}
+			_ = c.conn.SetReadDeadline(time.Time{})
+		}
 		frame, err := ReadTCPFrame(reader)
 		if err != nil {
 			if !c.closing.Load() && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
@@ -566,7 +752,15 @@ func (r *Runner) handleFrame(c *clientConn, frame TCPFrame) {
 		}
 		c.accepted[ack.ServerMsgID] = ack.ClientMsgID
 		r.metrics.BrokerAccepted.Add(1)
-		r.metrics.BrokerAckLatency.RecordNs(nowNs - pending.sentNs)
+		ackLatencyNs := nowNs - pending.sentNs
+		r.metrics.BrokerAckLatency.RecordNs(ackLatencyNs)
+		if r.cfg.HotRatio > 0 {
+			if c.isHot {
+				r.metrics.HotBrokerAckLatency.RecordNs(ackLatencyNs)
+			} else {
+				r.metrics.ColdBrokerAckLatency.RecordNs(ackLatencyNs)
+			}
+		}
 	case MsgRecvMsgNotify:
 		r.handleRecvMessage(c, frame.Payload, nowNs)
 	case MsgDeliveryNotify:
@@ -596,6 +790,15 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 		r.metrics.ProtocolErrors.Add(1)
 		return
 	}
+	// 超级大群节流水位提示（SEQ_NUDGE=7003）单独统计，不计入写扩散消息与设备送达 ACK。
+	if msg.ContentType == ContentTypeSeqNudge {
+		c.nudgesReceived++
+		if msg.Seq > c.maxNudgeSeq {
+			c.maxNudgeSeq = msg.Seq
+		}
+		r.metrics.NudgesReceived.Add(1)
+		return
+	}
 	// 发件人多端自同步副本单独计数，不计入对端接收与 ACK 回执。
 	if msg.SenderID == c.userID {
 		r.metrics.ReceivedSelfSync.Add(1)
@@ -605,20 +808,45 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 		r.metrics.ReceivedDuplicate.Add(1)
 		return
 	}
-	c.received[msg.ServerMsgID] = receivedIdentity{msg.ClientMsgID, msg.SenderID, msg.ReceiverID}
+	isGroupMsg := msg.ChatType == ChatTypeGroup || msg.GroupID != ""
+	targetField := msg.ReceiverID
+	if isGroupMsg {
+		targetField = msg.GroupID
+	}
+	c.received[msg.ServerMsgID] = receivedIdentity{msg.ClientMsgID, msg.SenderID, targetField}
 	r.metrics.ReceivedUnique.Add(1)
 
 	// 从消息体前 8 字节解析纳秒发送时间戳，计算同机 E2E 投递延迟
+	var e2eNs int64 = -1
 	if len(msg.Content) >= 8 {
 		sentNs := int64(binary.BigEndian.Uint64(msg.Content[0:8]))
 		if sentNs > 0 && nowNs >= sentNs && (nowNs-sentNs) < int64(10*time.Minute) {
-			r.metrics.E2EDeliveryLatency.RecordNs(nowNs - sentNs)
+			e2eNs = nowNs - sentNs
+			r.metrics.E2EDeliveryLatency.RecordNs(e2eNs)
+		}
+	}
+	if r.cfg.HotRatio > 0 {
+		if c.isHot {
+			r.metrics.HotReceivedUnique.Add(1)
+			if e2eNs >= 0 {
+				r.metrics.HotE2EDeliveryLatency.RecordNs(e2eNs)
+			}
+		} else {
+			r.metrics.ColdReceivedUnique.Add(1)
+			if e2eNs >= 0 {
+				r.metrics.ColdE2EDeliveryLatency.RecordNs(e2eNs)
+			}
 		}
 	}
 
-	convID := PrivateConversationID(c.userID, msg.SenderID)
-	if msg.SenderID == "" {
-		convID = c.convID
+	var convID string
+	if isGroupMsg {
+		convID = GroupConversationID(msg.GroupID)
+	} else {
+		convID = PrivateConversationID(c.userID, msg.SenderID)
+		if msg.SenderID == "" {
+			convID = c.convID
+		}
 	}
 	progress := c.conversations[convID]
 	if progress == nil {
@@ -631,13 +859,9 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 	progress.maxReceivedSeq = max(progress.maxReceivedSeq, msg.Seq)
 
 	if r.cfg.SendDeliveryAck && msg.Seq > progress.maxAckSentSeq {
-		reqID := r.nextRequestID()
-		body := EncodeDeliveryAck(convID, msg.Seq, c.deviceID, reqID)
-		frame, err := EncodeTCPFrame(MsgDeliveryAckReq, reqID, time.Now().UnixMilli(), body)
-		if err == nil && c.writeFrame(frame, r.cfg.WriteTimeout) == nil {
-			c.pendingDelivery[reqID] = deliveryRequest{convID, msg.Seq}
-			progress.maxAckSentSeq = msg.Seq
-			r.metrics.DeliveryAckSent.Add(1)
+		if r.cfg.DeliveryAckInterval <= 0 || progress.lastAckSentNs == 0 ||
+			nowNs-progress.lastAckSentNs >= int64(r.cfg.DeliveryAckInterval) {
+			r.sendDeliveryAck(c, convID, progress, nowNs)
 		}
 	}
 	if r.cfg.SendReadAck && msg.Seq == progress.maxReceivedSeq {
@@ -646,6 +870,29 @@ func (r *Runner) handleRecvMessage(c *clientConn, payload []byte, nowNs int64) {
 		frame, err := EncodeTCPFrame(MsgReadMsgReq, reqID, time.Now().UnixMilli(), body)
 		if err == nil && c.writeFrame(frame, r.cfg.WriteTimeout) == nil {
 			r.metrics.ReadAckSent.Add(1)
+		}
+	}
+}
+
+func (r *Runner) sendDeliveryAck(c *clientConn, convID string, progress *conversationProgress, nowNs int64) {
+	if progress.maxReceivedSeq <= progress.maxAckSentSeq {
+		return
+	}
+	reqID := r.nextRequestID()
+	body := EncodeDeliveryAck(convID, progress.maxReceivedSeq, c.deviceID, reqID)
+	frame, err := EncodeTCPFrame(MsgDeliveryAckReq, reqID, time.Now().UnixMilli(), body)
+	if err == nil && c.writeFrame(frame, r.cfg.WriteTimeout) == nil {
+		c.pendingDelivery[reqID] = deliveryRequest{convID, progress.maxReceivedSeq}
+		progress.maxAckSentSeq = progress.maxReceivedSeq
+		progress.lastAckSentNs = nowNs
+		r.metrics.DeliveryAckSent.Add(1)
+	}
+}
+
+func (r *Runner) flushPendingDeliveryAcks(c *clientConn, nowNs int64) {
+	for convID, progress := range c.conversations {
+		if progress.maxReceivedSeq > progress.maxAckSentSeq {
+			r.sendDeliveryAck(c, convID, progress, nowNs)
 		}
 	}
 }
@@ -716,12 +963,30 @@ func (r *Runner) runSendStage(ctx context.Context, ratePerSec int, duration time
 		return
 	}
 
-	// 收集当前双向均已认证的发送候选索引
+	// 收集当前可发送候选连接：单聊要求双方均已认证；群聊要求成员本身已认证。
 	ready := make([]*clientConn, 0, len(r.clients))
+	hotReady := make([]*clientConn, 0, r.cfg.HotPairs*2)
+	coldReady := make([]*clientConn, 0, len(r.clients))
 	for _, c := range r.clients {
+		if !c.authenticated.Load() || c.closed.Load() {
+			continue
+		}
+		if r.cfg.Scenario == ScenarioNormalGroup || r.cfg.Scenario == ScenarioSuperGroup {
+			if c.inGroup {
+				ready = append(ready, c)
+			}
+			continue
+		}
 		peer := r.clients[c.idx^1]
-		if c.authenticated.Load() && !c.closed.Load() && peer.authenticated.Load() && !peer.closed.Load() {
+		if peer.authenticated.Load() && !peer.closed.Load() {
 			ready = append(ready, c)
+			if r.cfg.HotRatio > 0 {
+				if c.isHot {
+					hotReady = append(hotReady, c)
+				} else {
+					coldReady = append(coldReady, c)
+				}
+			}
 		}
 	}
 	if len(ready) == 0 {
@@ -759,8 +1024,12 @@ func (r *Runner) runSendStage(ctx context.Context, ratePerSec int, duration time
 	defer ticker.Stop()
 
 	var accumulator float64
+	var hotAccumulator float64
 	perTick := float64(ratePerSec) * tickInterval.Seconds()
 	cursor := 0
+	hotCursor := 0
+	coldCursor := 0
+	useHotSplit := r.cfg.Scenario == ScenarioDirect && r.cfg.HotRatio > 0 && len(hotReady) > 0 && len(coldReady) > 0
 
 	for {
 		select {
@@ -773,8 +1042,21 @@ func (r *Runner) runSendStage(ctx context.Context, ratePerSec int, duration time
 			toSend := int(accumulator)
 			accumulator -= float64(toSend)
 			for i := 0; i < toSend; i++ {
-				c := ready[cursor%len(ready)]
-				cursor++
+				var c *clientConn
+				if useHotSplit {
+					hotAccumulator += r.cfg.HotRatio
+					if hotAccumulator >= 1.0 {
+						hotAccumulator -= 1.0
+						c = hotReady[hotCursor%len(hotReady)]
+						hotCursor++
+					} else {
+						c = coldReady[coldCursor%len(coldReady)]
+						coldCursor++
+					}
+				} else {
+					c = ready[cursor%len(ready)]
+					cursor++
+				}
 				select {
 				case sendCh <- c:
 				default:
@@ -801,7 +1083,12 @@ func (r *Runner) sendOneMessage(c *clientConn, template []byte) {
 	copy(content, template)
 	binary.BigEndian.PutUint64(content[0:8], uint64(nowNs))
 
-	body := EncodeSingleChatMessage(clientMsgID, c.peerID, content, nowMs)
+	var body []byte
+	if r.cfg.Scenario == ScenarioNormalGroup || r.cfg.Scenario == ScenarioSuperGroup {
+		body = EncodeGroupChatMessage(clientMsgID, r.cfg.GroupID, content, nowMs)
+	} else {
+		body = EncodeSingleChatMessage(clientMsgID, c.peerID, content, nowMs)
+	}
 	frame, err := EncodeTCPFrame(MsgSendMsgReq, reqID, nowMs, body)
 	if err != nil {
 		r.metrics.ChatSendFailed.Add(1)
@@ -820,6 +1107,68 @@ func (r *Runner) sendOneMessage(c *clientConn, template []byte) {
 		return
 	}
 	r.metrics.ChatSent.Add(1)
+	if r.cfg.HotRatio > 0 {
+		if c.isHot {
+			r.metrics.HotChatSent.Add(1)
+		} else {
+			r.metrics.ColdChatSent.Add(1)
+		}
+	}
+}
+
+func (r *Runner) runSuperGroupPullVerification(ctx context.Context, expectedMinMaxSeq int64) *superGroupPullOutcome {
+	sampleIndices := selectSuperGroupSampleIndices(r.cfg.GroupSize, r.cfg.SuperGroupPullSample)
+	outcome := &superGroupPullOutcome{sampled: len(sampleIndices)}
+	convID := GroupConversationID(r.cfg.GroupID)
+	fmt.Printf("[super-group-pull] sampling %d members (including tail idx=%d) expectedMaxSeq>=%d...\n",
+		len(sampleIndices), r.cfg.GroupSize-1, expectedMinMaxSeq)
+	for _, idx := range sampleIndices {
+		c := r.clients[idx]
+		_, _, elapsed, err := r.groupAPI.VerifySuperGroupPull(ctx, c.token, convID, expectedMinMaxSeq, 200)
+		r.metrics.SuperGroupPullLatency.RecordNs(elapsed.Nanoseconds())
+		if err != nil {
+			outcome.errors = append(outcome.errors, fmt.Sprintf("member[%d](%s): %v", idx, c.userID, err))
+			continue
+		}
+		outcome.converged++
+	}
+	return outcome
+}
+
+func selectSuperGroupSampleIndices(groupSize, maxSamples int) []int {
+	if groupSize <= 0 || maxSamples <= 0 {
+		return nil
+	}
+	if maxSamples >= groupSize {
+		out := make([]int, groupSize)
+		for i := range out {
+			out[i] = i
+		}
+		return out
+	}
+	seen := make(map[int]struct{}, maxSamples)
+	out := make([]int, 0, maxSamples)
+	add := func(idx int) {
+		if idx < 0 || idx >= groupSize {
+			return
+		}
+		if _, ok := seen[idx]; ok {
+			return
+		}
+		seen[idx] = struct{}{}
+		out = append(out, idx)
+	}
+	// 始终覆盖首位、尾位与中位成员，其余均匀采样。
+	add(0)
+	add(groupSize - 1)
+	add(groupSize / 2)
+	if len(out) < maxSamples {
+		step := float64(groupSize-1) / float64(maxSamples-1)
+		for i := 0; i < maxSamples && len(out) < maxSamples; i++ {
+			add(int(math.Round(float64(i) * step)))
+		}
+	}
+	return out
 }
 
 func (r *Runner) reportProgressLoop(ctx context.Context) {
@@ -874,9 +1223,17 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 		return math.Round(float64(num)/float64(den)*100000) / 100000
 	}
 
+	expectedDeliveries := accepted
+	if r.cfg.Scenario == ScenarioNormalGroup {
+		expectedDeliveries = accepted * int64(r.cfg.GroupSize-1)
+	} else if r.cfg.Scenario == ScenarioSuperGroup {
+		expectedDeliveries = 0
+	}
+
 	s := RunSummary{
 		RunID:                 r.cfg.RunID,
 		ModeLabel:             r.cfg.ModeLabel,
+		Scenario:              r.cfg.Scenario,
 		StartedAt:             startedAt.Format(time.RFC3339),
 		EndedAt:               endedAt.Format(time.RFC3339),
 		DurationSeconds:       round2(endedAt.Sub(startedAt).Seconds()),
@@ -895,6 +1252,7 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 		ChatSent:              sent,
 		ChatSendFailed:        r.metrics.ChatSendFailed.Load(),
 		BrokerAccepted:        accepted,
+		ExpectedDeliveries:    expectedDeliveries,
 		ReceivedUnique:        received,
 		ReceivedSelfSync:      r.metrics.ReceivedSelfSync.Load(),
 		ReceivedDuplicate:     dups,
@@ -909,56 +1267,160 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 		ConnectSuccessRate:    ratio(connected, attempted),
 		AuthSuccessRate:       ratio(authOk, int64(r.cfg.Connections)),
 		BrokerAcceptRate:      ratio(accepted, sent),
-		DeliveryReceiveRate:   ratio(received, accepted),
+		DeliveryReceiveRate:   ratio(received, expectedDeliveries),
 		AuthLatency:           r.metrics.AuthLatency.Snapshot(),
 		BrokerAckLatency:      r.metrics.BrokerAckLatency.Snapshot(),
 		E2EDeliveryLatency:    r.metrics.E2EDeliveryLatency.Snapshot(),
 		Stages:                stages,
 	}
 
-	// 当前负载模型为固定单聊对、每用户一台设备。以排空后的受理集合为分母。
-	for _, c := range r.clients {
-		sender := r.clients[c.idx^1]
-		for id, clientID := range sender.accepted {
-			if c.received[id] != (receivedIdentity{clientID, sender.userID, c.userID}) {
-				s.ReceivedMissing++
-			}
-		}
-		for id, identity := range c.received {
-			clientID, exists := sender.accepted[id]
-			if !exists || identity != (receivedIdentity{clientID, sender.userID, c.userID}) {
-				s.ReceivedUnexpected++
-			}
+	if r.cfg.Scenario == ScenarioDirect && r.cfg.HotRatio > 0 {
+		s.Hotspot = &HotspotReport{
+			HotRatio:       r.cfg.HotRatio,
+			HotPairs:       r.cfg.HotPairs,
+			HotSent:        r.metrics.HotChatSent.Load(),
+			ColdSent:       r.metrics.ColdChatSent.Load(),
+			HotReceived:    r.metrics.HotReceivedUnique.Load(),
+			ColdReceived:   r.metrics.ColdReceivedUnique.Load(),
+			HotAckLatency:  r.metrics.HotBrokerAckLatency.Snapshot(),
+			ColdAckLatency: r.metrics.ColdBrokerAckLatency.Snapshot(),
+			HotE2ELatency:  r.metrics.HotE2EDeliveryLatency.Snapshot(),
+			ColdE2ELatency: r.metrics.ColdE2EDeliveryLatency.Snapshot(),
 		}
 	}
+
+	switch r.cfg.Scenario {
+	case ScenarioDirect:
+		// 单聊负载模型为固定单聊对、每用户一台设备。以排空后的受理集合为分母。
+		for _, c := range r.clients {
+			sender := r.clients[c.idx^1]
+			for id, clientID := range sender.accepted {
+				if c.received[id] != (receivedIdentity{clientID, sender.userID, c.userID}) {
+					s.ReceivedMissing++
+				}
+			}
+			for id, identity := range c.received {
+				clientID, exists := sender.accepted[id]
+				if !exists || identity != (receivedIdentity{clientID, sender.userID, c.userID}) {
+					s.ReceivedUnexpected++
+				}
+			}
+		}
+	case ScenarioNormalGroup:
+		// 普通群独立按 (成员数 - 1) × 受理数 核对每名非发件成员的精确应收集合。
+		acceptedByID := make(map[string]receivedIdentity, accepted)
+		for i := 0; i < r.cfg.GroupSize; i++ {
+			sender := r.clients[i]
+			for srvID, clientID := range sender.accepted {
+				acceptedByID[srvID] = receivedIdentity{clientID, sender.userID, r.cfg.GroupID}
+			}
+		}
+		for i := 0; i < r.cfg.GroupSize; i++ {
+			member := r.clients[i]
+			for srvID, expected := range acceptedByID {
+				if expected.senderID == member.userID {
+					continue
+				}
+				if member.received[srvID] != expected {
+					s.ReceivedMissing++
+				}
+			}
+			for srvID, actual := range member.received {
+				expected, exists := acceptedByID[srvID]
+				if !exists || expected.senderID == member.userID || actual != expected {
+					s.ReceivedUnexpected++
+				}
+			}
+		}
+		var effectiveRate float64
+		if r.activeSendSec > 0 {
+			effectiveRate = round2(float64(received) / r.activeSendSec)
+		}
+		s.Group = &GroupReport{
+			GroupID:                     r.cfg.GroupID,
+			GroupType:                   "NORMAL_GROUP",
+			GroupSize:                   r.cfg.GroupSize,
+			FanoutFactor:                r.cfg.GroupSize - 1,
+			ExpectedDeliveries:          expectedDeliveries,
+			EffectiveDeliveryRatePerSec: effectiveRate,
+		}
+	case ScenarioSuperGroup:
+		var distinctNudged int
+		var maxNudgeSeq int64
+		for i := 0; i < r.cfg.GroupSize; i++ {
+			member := r.clients[i]
+			if member.nudgesReceived > 0 {
+				distinctNudged++
+			}
+			if member.maxNudgeSeq > maxNudgeSeq {
+				maxNudgeSeq = member.maxNudgeSeq
+			}
+		}
+		sg := &SuperGroupReport{
+			GroupID:                 r.cfg.GroupID,
+			GroupSize:               r.cfg.GroupSize,
+			NudgesReceived:          r.metrics.NudgesReceived.Load(),
+			NudgeDistinctRecipients: distinctNudged,
+			NudgeCoverageRate:       ratio(int64(distinctNudged), int64(r.cfg.GroupSize)),
+			NudgeMaxSeqObserved:     maxNudgeSeq,
+			PullLatency:             r.metrics.SuperGroupPullLatency.Snapshot(),
+		}
+		if r.superPull != nil {
+			sg.PullSampledClients = r.superPull.sampled
+			sg.PullConvergedClients = r.superPull.converged
+			sg.PullErrors = r.superPull.errors
+		}
+		s.SuperGroup = sg
+	}
+
 	var reasons []string
 	messageLoad := r.cfg.RatePerSec > 0 && len(r.cfg.RateStages) == 0
 	for _, stage := range r.cfg.RateStages {
 		messageLoad = messageLoad || stage.RatePerSec > 0
 	}
-	if messageLoad && (sent == 0 || accepted == 0 || s.E2EDeliveryLatency.Count == 0) {
-		reasons = append(reasons, "missing message load samples")
-	}
-	if s.E2EDeliveryLatency.Count != received || s.BrokerAckLatency.Count != accepted {
-		reasons = append(reasons, "missing latency samples")
-	}
-	if s.ReceivedMissing > 0 || s.ReceivedUnexpected > 0 {
-		reasons = append(reasons, fmt.Sprintf("delivery reconciliation missing=%d unexpected=%d", s.ReceivedMissing, s.ReceivedUnexpected))
-	}
-	if r.cfg.SendDeliveryAck && (s.DeliveryAckSent != s.DeliveryAckProcessed || (received > 0 && s.DeliveryAckSent == 0)) {
-		reasons = append(reasons, fmt.Sprintf("delivery ACK sent=%d processed=%d", s.DeliveryAckSent, s.DeliveryAckProcessed))
-	}
-	if r.cfg.SendDeliveryAck {
-		var incomplete int
-		for _, c := range r.clients {
-			for _, progress := range c.conversations {
-				if progress.maxAckSentSeq < progress.maxReceivedSeq || progress.maxAckProcessedSeq < progress.maxReceivedSeq {
-					incomplete++
+	if r.cfg.Scenario == ScenarioSuperGroup {
+		if messageLoad && (sent == 0 || accepted == 0) {
+			reasons = append(reasons, "missing message load samples")
+		}
+		if s.BrokerAckLatency.Count != accepted {
+			reasons = append(reasons, "missing broker ACK latency samples")
+		}
+		if received > 0 {
+			reasons = append(reasons, fmt.Sprintf("super-group unexpectedly write-fanned out %d chat frames", received))
+		}
+		if s.SuperGroup != nil && s.SuperGroup.PullSampledClients > 0 &&
+			s.SuperGroup.PullConvergedClients != s.SuperGroup.PullSampledClients {
+			reasons = append(reasons, fmt.Sprintf("super-group pull convergence %d/%d",
+				s.SuperGroup.PullConvergedClients, s.SuperGroup.PullSampledClients))
+		}
+	} else {
+		if messageLoad && (sent == 0 || accepted == 0 || s.E2EDeliveryLatency.Count == 0) {
+			reasons = append(reasons, "missing message load samples")
+		}
+		if s.E2EDeliveryLatency.Count != received || s.BrokerAckLatency.Count != accepted {
+			reasons = append(reasons, "missing latency samples")
+		}
+		if s.ReceivedMissing > 0 || s.ReceivedUnexpected > 0 {
+			reasons = append(reasons, fmt.Sprintf("delivery reconciliation missing=%d unexpected=%d", s.ReceivedMissing, s.ReceivedUnexpected))
+		}
+		if r.cfg.SendDeliveryAck && (s.DeliveryAckSent != s.DeliveryAckProcessed || (received > 0 && s.DeliveryAckSent == 0)) {
+			reasons = append(reasons, fmt.Sprintf("delivery ACK sent=%d processed=%d", s.DeliveryAckSent, s.DeliveryAckProcessed))
+		}
+		if r.cfg.SendDeliveryAck {
+			var incomplete int
+			for _, c := range r.clients {
+				for _, progress := range c.conversations {
+					if progress.maxAckSentSeq < progress.maxReceivedSeq || progress.maxAckProcessedSeq < progress.maxReceivedSeq {
+						incomplete++
+					}
 				}
 			}
+			if incomplete > 0 {
+				reasons = append(reasons, fmt.Sprintf("delivery ACK incomplete device/conversation pairs=%d", incomplete))
+			}
 		}
-		if incomplete > 0 {
-			reasons = append(reasons, fmt.Sprintf("delivery ACK incomplete device/conversation pairs=%d", incomplete))
+		if expectedDeliveries != received {
+			reasons = append(reasons, fmt.Sprintf("deliveryReceiveRate=%.5f (expected 1)", s.DeliveryReceiveRate))
 		}
 	}
 	if protoErrs > 0 {
@@ -975,9 +1437,6 @@ func (r *Runner) buildSummary(startedAt, endedAt time.Time, stages []StageReport
 	}
 	if sent != accepted {
 		reasons = append(reasons, fmt.Sprintf("brokerAcceptRate=%.5f (expected 1)", s.BrokerAcceptRate))
-	}
-	if accepted != received {
-		reasons = append(reasons, fmt.Sprintf("deliveryReceiveRate=%.5f (expected 1)", s.DeliveryReceiveRate))
 	}
 	s.FailureReasons = reasons
 	s.Passed = len(reasons) == 0

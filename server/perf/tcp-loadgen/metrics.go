@@ -174,6 +174,11 @@ type Metrics struct {
 	ReceivedSelfSync     atomic.Int64
 	ReceivedDuplicate    atomic.Int64
 	ReceivedOutOfOrder   atomic.Int64
+	NudgesReceived       atomic.Int64
+	HotChatSent          atomic.Int64
+	ColdChatSent         atomic.Int64
+	HotReceivedUnique    atomic.Int64
+	ColdReceivedUnique   atomic.Int64
 	DeliveryAckSent      atomic.Int64
 	DeliveryAckProcessed atomic.Int64
 	ReadAckSent          atomic.Int64
@@ -181,9 +186,14 @@ type Metrics struct {
 	ServerErrors         atomic.Int64
 	ForceLogouts         atomic.Int64
 
-	AuthLatency        *LatencyHistogram
-	BrokerAckLatency   *LatencyHistogram
-	E2EDeliveryLatency *LatencyHistogram
+	AuthLatency            *LatencyHistogram
+	BrokerAckLatency       *LatencyHistogram
+	E2EDeliveryLatency     *LatencyHistogram
+	HotBrokerAckLatency    *LatencyHistogram
+	ColdBrokerAckLatency   *LatencyHistogram
+	HotE2EDeliveryLatency  *LatencyHistogram
+	ColdE2EDeliveryLatency *LatencyHistogram
+	SuperGroupPullLatency  *LatencyHistogram
 
 	errMu        sync.Mutex
 	serverErrMap map[int32]int64
@@ -191,10 +201,15 @@ type Metrics struct {
 
 func NewMetrics() *Metrics {
 	return &Metrics{
-		AuthLatency:        NewLatencyHistogram(),
-		BrokerAckLatency:   NewLatencyHistogram(),
-		E2EDeliveryLatency: NewLatencyHistogram(),
-		serverErrMap:       make(map[int32]int64),
+		AuthLatency:            NewLatencyHistogram(),
+		BrokerAckLatency:       NewLatencyHistogram(),
+		E2EDeliveryLatency:     NewLatencyHistogram(),
+		HotBrokerAckLatency:    NewLatencyHistogram(),
+		ColdBrokerAckLatency:   NewLatencyHistogram(),
+		HotE2EDeliveryLatency:  NewLatencyHistogram(),
+		ColdE2EDeliveryLatency: NewLatencyHistogram(),
+		SuperGroupPullLatency:  NewLatencyHistogram(),
+		serverErrMap:           make(map[int32]int64),
 	}
 }
 

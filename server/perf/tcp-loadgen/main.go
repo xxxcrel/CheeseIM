@@ -16,29 +16,39 @@ import (
 
 func main() {
 	var (
-		runID           = flag.String("run-id", fmt.Sprintf("tcp-%d", time.Now().Unix()), "唯一压测批次 ID（同时作为 clientMsgId 前缀）")
-		modeLabel       = flag.String("mode", "all-in-one", "模式标签（如 all-in-one / microservices）")
-		addrsRaw        = flag.String("addrs", "127.0.0.1:5148", "逗号分隔的 TCP 网关地址列表")
-		localIPsRaw     = flag.String("local-ips", "", "逗号分隔的本地源 IP 列表（用于 5w/10w 突破单 IP 端口限制）")
-		connections     = flag.Int("connections", 10000, "目标并发 TCP 连接数（必须为偶数）")
-		ramp            = flag.Duration("ramp", 10*time.Second, "建连爬坡时长")
-		hold            = flag.Duration("hold", 5*time.Minute, "稳态保持时长（未配置 rate-stages 时生效）")
-		drain           = flag.Duration("drain", 15*time.Second, "停止发送后的收尾排空时长")
-		rate            = flag.Int("rate", 500, "全局目标发送速率（msg/s，0 表示纯连接心跳测试）")
-		rateStagesRaw   = flag.String("rate-stages", "", "阶梯速率配置，例如 500:2m,1000:2m,1500:2m,2000:2m")
-		heartbeat       = flag.Duration("heartbeat", 30*time.Second, "心跳周期（0 表示关闭心跳）")
-		dialTimeout     = flag.Duration("dial-timeout", 5*time.Second, "TCP 建连超时")
-		authTimeout     = flag.Duration("auth-timeout", 10*time.Second, "AUTH 响应超时")
-		writeTimeout    = flag.Duration("write-timeout", 3*time.Second, "单帧写入超时")
-		payloadBytes    = flag.Int("payload-bytes", 64, "单条消息 content 字节数（>=16）")
-		sendDeliveryAck = flag.Bool("send-delivery-ack", true, "收件人是否发送 CHAT_DELIVERY ACK")
-		sendReadAck     = flag.Bool("send-read-ack", false, "收件人是否发送 CHAT_READ ACK")
-		userPrefix      = flag.String("user-prefix", "tcp1w", "压测用户 ID 前缀")
-		platformID      = flag.Int("platform-id", 1, "IM Token 平台码")
-		tokenSecret     = flag.String("token-secret", envOrDefault("CHEESEIM_TOKEN_SECRET", "cheeseim-dev-token-secret-change-in-production-32bytes"), "HS256 IM Token 密钥（>=32 字节）")
-		tokenIssuer     = flag.String("token-issuer", envOrDefault("CHEESEIM_TOKEN_ISSUER", "cheeseim"), "IM Token iss")
-		tokenTTL        = flag.Int64("token-ttl", 7200, "IM Token TTL（秒）")
-		summaryOut      = flag.String("summary-out", "", "输出 JSON summary 文件路径")
+		runID                = flag.String("run-id", fmt.Sprintf("tcp-%d", time.Now().Unix()), "唯一压测批次 ID（同时作为 clientMsgId 前缀）")
+		modeLabel            = flag.String("mode", "all-in-one", "模式标签（如 all-in-one / microservices）")
+		scenario             = flag.String("scenario", ScenarioDirect, "压测场景：direct（单聊/热点）| normal-group（普通群）| super-group（超级群）")
+		addrsRaw             = flag.String("addrs", "127.0.0.1:5148", "逗号分隔的 TCP 网关地址列表")
+		localIPsRaw          = flag.String("local-ips", "", "逗号分隔的本地源 IP 列表（用于 5w/10w 突破单 IP 端口限制）")
+		connections          = flag.Int("connections", 10000, "目标并发 TCP 连接数（direct 场景必须为偶数）")
+		ramp                 = flag.Duration("ramp", 10*time.Second, "建连爬坡时长")
+		hold                 = flag.Duration("hold", 5*time.Minute, "稳态保持时长（未配置 rate-stages 时生效）")
+		drain                = flag.Duration("drain", 15*time.Second, "停止发送后的收尾排空时长")
+		rate                 = flag.Int("rate", 500, "全局目标发送速率（msg/s，0 表示纯连接心跳测试）")
+		rateStagesRaw        = flag.String("rate-stages", "", "阶梯速率配置，例如 500:2m,1000:2m,1500:2m,2000:2m")
+		heartbeat            = flag.Duration("heartbeat", 30*time.Second, "心跳周期（0 表示关闭心跳）")
+		dialTimeout          = flag.Duration("dial-timeout", 5*time.Second, "TCP 建连超时")
+		authTimeout          = flag.Duration("auth-timeout", 10*time.Second, "AUTH 响应超时")
+		writeTimeout         = flag.Duration("write-timeout", 3*time.Second, "单帧写入超时")
+		payloadBytes         = flag.Int("payload-bytes", 64, "单条消息 content 字节数（>=16）")
+		sendDeliveryAck      = flag.Bool("send-delivery-ack", true, "收件人是否发送 CHAT_DELIVERY ACK")
+		deliveryAckInterval  = flag.Duration("delivery-ack-interval", 0, "CHAT_DELIVERY 水位批量确认间隔（0 表示逐条立即发送；群聊建议 200ms–500ms）")
+		sendReadAck          = flag.Bool("send-read-ack", false, "收件人是否发送 CHAT_READ ACK")
+		userPrefix           = flag.String("user-prefix", "tcp1w", "压测用户 ID 前缀")
+		platformID           = flag.Int("platform-id", 1, "IM Token 平台码")
+		tokenSecret          = flag.String("token-secret", envOrDefault("CHEESEIM_TOKEN_SECRET", "cheeseim-dev-token-secret-change-in-production-32bytes"), "HS256 IM Token 密钥（>=32 字节）")
+		tokenIssuer          = flag.String("token-issuer", envOrDefault("CHEESEIM_TOKEN_ISSUER", "cheeseim"), "IM Token iss")
+		tokenTTL             = flag.Int64("token-ttl", 7200, "IM Token TTL（秒）")
+		hotRatio             = flag.Float64("hot-ratio", 0, "T7 热点会话流量占比（0..1，如 0.5 / 0.9，仅 direct 场景生效）")
+		hotPairs             = flag.Int("hot-pairs", 1, "T7 热点单聊会话对数量（默认 1 对）")
+		groupID              = flag.String("group-id", "", "T5/T6 群组 ID（为空时按 run-id 自动生成）")
+		groupSize            = flag.Int("group-size", 0, "T5/T6 群成员数（0 默认等于 connections）")
+		apiBase              = flag.String("api-base", envOrDefault("CHEESEIM_API_BASE", ""), "postdesk HTTP 基址（群自动建群与超级群拉取校验用，如 http://127.0.0.1:8080）")
+		serverSecret         = flag.String("server-secret", envOrDefault("CHEESEIM_SERVER_API_SECRET", ""), "S2S 管理密钥 X-IM-Server-Secret")
+		provisionGroup       = flag.Bool("provision-group", true, "群聊场景是否经 /api/server/groups 自动建群")
+		superGroupPullSample = flag.Int("super-group-pull-sample", 20, "T6 超级群排空后经 HTTP 抽样校验 /max-seqs + /sync/pull 的成员数（0 关闭）")
+		summaryOut           = flag.String("summary-out", "", "输出 JSON summary 文件路径")
 	)
 	flag.Parse()
 
@@ -60,25 +70,35 @@ func main() {
 	}
 
 	cfg := RunConfig{
-		RunID:           *runID,
-		ModeLabel:       *modeLabel,
-		Addrs:           addrs,
-		LocalIPs:        localIPs,
-		Connections:     *connections,
-		Ramp:            *ramp,
-		Hold:            *hold,
-		Drain:           *drain,
-		RatePerSec:      *rate,
-		RateStages:      stages,
-		Heartbeat:       *heartbeat,
-		DialTimeout:     *dialTimeout,
-		AuthTimeout:     *authTimeout,
-		WriteTimeout:    *writeTimeout,
-		PayloadBytes:    *payloadBytes,
-		SendDeliveryAck: *sendDeliveryAck,
-		SendReadAck:     *sendReadAck,
-		UserPrefix:      *userPrefix,
-		PlatformID:      *platformID,
+		RunID:                *runID,
+		ModeLabel:            *modeLabel,
+		Scenario:             *scenario,
+		Addrs:                addrs,
+		LocalIPs:             localIPs,
+		Connections:          *connections,
+		Ramp:                 *ramp,
+		Hold:                 *hold,
+		Drain:                *drain,
+		RatePerSec:           *rate,
+		RateStages:           stages,
+		Heartbeat:            *heartbeat,
+		DialTimeout:          *dialTimeout,
+		AuthTimeout:          *authTimeout,
+		WriteTimeout:         *writeTimeout,
+		PayloadBytes:         *payloadBytes,
+		SendDeliveryAck:      *sendDeliveryAck,
+		DeliveryAckInterval:  *deliveryAckInterval,
+		SendReadAck:          *sendReadAck,
+		UserPrefix:           *userPrefix,
+		PlatformID:           *platformID,
+		HotRatio:             *hotRatio,
+		HotPairs:             *hotPairs,
+		GroupID:              *groupID,
+		GroupSize:            *groupSize,
+		APIBase:              *apiBase,
+		ServerSecret:         *serverSecret,
+		ProvisionGroup:       *provisionGroup,
+		SuperGroupPullSample: *superGroupPullSample,
 		Token: TokenConfig{
 			Secret:     *tokenSecret,
 			Issuer:     *tokenIssuer,
@@ -95,8 +115,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d deliveryAck=%v readAck=%v\n",
-		cfg.RunID, cfg.ModeLabel, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.SendDeliveryAck, cfg.SendReadAck)
+	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s scenario=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d hotRatio=%.2f groupSize=%d deliveryAck=%v readAck=%v\n",
+		cfg.RunID, cfg.ModeLabel, cfg.Scenario, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.HotRatio, cfg.GroupSize, cfg.SendDeliveryAck, cfg.SendReadAck)
 
 	summary := runner.Run(ctx)
 

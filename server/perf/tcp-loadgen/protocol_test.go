@@ -132,4 +132,37 @@ func TestPrivateConversationIDCanonical(t *testing.T) {
 	if got := PrivateConversationID("u1", "u2"); got != "s:u1:u2" {
 		t.Fatalf("unexpected convId: %s", got)
 	}
+	if got := GroupConversationID("g100"); got != "g:g100" {
+		t.Fatalf("unexpected group convId: %s", got)
+	}
+}
+
+func TestGroupChatMessageAndSeqNudgeDecode(t *testing.T) {
+	groupBytes := EncodeGroupChatMessage("perf-g1-1", "grp-50", []byte("group-hi"), 1700000000123)
+	groupBytes = appendStringField(groupBytes, 2, "srv-g-1")
+	groupBytes = appendStringField(groupBytes, 3, "u1")
+	groupBytes = appendInt64Field(groupBytes, 17, 7)
+
+	decoded, err := DecodeRecvMessage(groupBytes)
+	if err != nil {
+		t.Fatalf("DecodeRecvMessage(group) failed: %v", err)
+	}
+	if decoded.GroupID != "grp-50" || decoded.ChatType != ChatTypeGroup ||
+		decoded.ContentType != ContentTypeText || decoded.Seq != 7 {
+		t.Fatalf("unexpected decoded group message: %+v", decoded)
+	}
+
+	var nudgeBytes []byte
+	nudgeBytes = appendStringField(nudgeBytes, 2, "nudge:g:mega:55")
+	nudgeBytes = appendStringField(nudgeBytes, 5, "mega")
+	nudgeBytes = appendInt64Field(nudgeBytes, 7, ContentTypeSeqNudge)
+	nudgeBytes = appendInt64Field(nudgeBytes, 8, ChatTypeGroup)
+	nudgeBytes = appendInt64Field(nudgeBytes, 17, 55)
+	nudge, err := DecodeRecvMessage(nudgeBytes)
+	if err != nil {
+		t.Fatalf("DecodeRecvMessage(nudge) failed: %v", err)
+	}
+	if nudge.ContentType != ContentTypeSeqNudge || nudge.GroupID != "mega" || nudge.Seq != 55 {
+		t.Fatalf("unexpected decoded nudge: %+v", nudge)
+	}
 }

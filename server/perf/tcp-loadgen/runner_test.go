@@ -131,3 +131,140 @@ func TestEmptyMessageLoadFails(t *testing.T) {
 		t.Fatalf("connection-only load failed: %+v", summary.FailureReasons)
 	}
 }
+
+func groupRecvPayload(clientID, serverID, sender, groupID string, seq int64, now int64) []byte {
+	payload := appendStringField(nil, 1, clientID)
+	payload = appendStringField(payload, 2, serverID)
+	payload = appendStringField(payload, 3, sender)
+	payload = appendStringField(payload, 5, groupID)
+	content := binary.BigEndian.AppendUint64(nil, uint64(now-2000))
+	payload = appendBytesField(payload, 6, content)
+	payload = appendInt64Field(payload, 7, ContentTypeText)
+	payload = appendInt64Field(payload, 8, ChatTypeGroup)
+	return appendInt64Field(payload, 17, seq)
+}
+
+func TestHotspotSeparatesHotAndColdLatencyMetrics(t *testing.T) {
+	r, err := NewRunner(RunConfig{
+		RunID: "hot", Scenario: ScenarioDirect, Connections: 4, Addrs: []string{"unused"},
+		RatePerSec: 10, SendDeliveryAck: false, HotRatio: 0.5, HotPairs: 1,
+		Token: TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.clients[0].isHot || !r.clients[1].isHot || r.clients[2].isHot || r.clients[3].isHot {
+		t.Fatal("hot/cold client partition mismatch")
+	}
+	r.metrics.AuthOk.Store(4)
+	r.metrics.ChatSent.Store(2)
+	r.metrics.HotChatSent.Store(1)
+	r.metrics.ColdChatSent.Store(1)
+
+	now := time.Now()
+	nowNs := now.UnixNano()
+	for _, pair := range [][2]int{{0, 1}, {2, 3}} {
+		sender, recv := r.clients[pair[0]], r.clients[pair[1]]
+		reqID := "r-" + sender.userID
+		srvID := "srv-" + sender.userID
+		cliID := "cli-" + sender.userID
+		sender.pending[reqID] = pendingSend{cliID, nowNs - int64(5*time.Millisecond)}
+		ack := appendStringField(nil, 1, srvID)
+		ack = appendStringField(ack, 2, cliID)
+		ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+		r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: reqID, Payload: ack})
+		r.handleRecvMessage(recv, recvPayload(cliID, srvID, sender.userID, recv.userID, 1, nowNs), nowNs)
+	}
+
+	summary := r.buildSummary(now, now, nil)
+	if !summary.Passed || summary.Hotspot == nil {
+		t.Fatalf("expected hotspot summary pass, got passed=%v reasons=%+v", summary.Passed, summary.FailureReasons)
+	}
+	if summary.Hotspot.HotReceived != 1 || summary.Hotspot.ColdReceived != 1 ||
+		summary.Hotspot.HotAckLatency.Count != 1 || summary.Hotspot.ColdAckLatency.Count != 1 ||
+		summary.Hotspot.HotE2ELatency.Count != 1 || summary.Hotspot.ColdE2ELatency.Count != 1 {
+		t.Fatalf("unexpected hotspot metrics: %+v", summary.Hotspot)
+	}
+}
+
+func TestNormalGroupReconciliationAccountsExactFanout(t *testing.T) {
+	r, err := NewRunner(RunConfig{
+		RunID: "ng", Scenario: ScenarioNormalGroup, Connections: 3, GroupSize: 3, GroupID: "grp-3",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: false,
+		Token: TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.metrics.AuthOk.Store(3)
+	r.metrics.ChatSent.Store(1)
+	now := time.Now()
+	nowNs := now.UnixNano()
+
+	sender := r.clients[0]
+	sender.pending["req-1"] = pendingSend{"cli-1", nowNs - 1000}
+	ack := appendStringField(nil, 1, "srv-g1")
+	ack = appendStringField(ack, 2, "cli-1")
+	ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+	r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: "req-1", Payload: ack})
+
+	// 仅成员 1 收到，成员 2 漏收 -> 必须核账失败（ExpectedDeliveries=2, Missing=1）
+	r.handleRecvMessage(r.clients[1], groupRecvPayload("cli-1", "srv-g1", sender.userID, "grp-3", 1, nowNs), nowNs)
+	partial := r.buildSummary(now, now, nil)
+	if partial.Passed || partial.ExpectedDeliveries != 2 || partial.ReceivedMissing != 1 {
+		t.Fatalf("partial fanout should fail: %+v", partial)
+	}
+
+	// 成员 2 收到后，2/2 应收完整 -> 通过
+	r.handleRecvMessage(r.clients[2], groupRecvPayload("cli-1", "srv-g1", sender.userID, "grp-3", 1, nowNs), nowNs)
+	full := r.buildSummary(now, now, nil)
+	if !full.Passed || full.Group == nil || full.Group.FanoutFactor != 2 || full.DeliveryReceiveRate != 1 {
+		t.Fatalf("full normal-group fanout failed: %+v reasons=%+v", full.Group, full.FailureReasons)
+	}
+}
+
+func TestSuperGroupNudgeTrackingAndSampleSelection(t *testing.T) {
+	r, err := NewRunner(RunConfig{
+		RunID: "sg", Scenario: ScenarioSuperGroup, Connections: 5, GroupSize: 5, GroupID: "mega-5",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: false,
+		Token: TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.metrics.AuthOk.Store(5)
+	r.metrics.ChatSent.Store(1)
+	now := time.Now()
+	nowNs := now.UnixNano()
+
+	sender := r.clients[0]
+	sender.pending["req-1"] = pendingSend{"cli-1", nowNs - 1000}
+	ack := appendStringField(nil, 1, "srv-sg1")
+	ack = appendStringField(ack, 2, "cli-1")
+	ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+	r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: "req-1", Payload: ack})
+
+	nudge := appendStringField(nil, 2, "nudge:g:mega-5:1")
+	nudge = appendStringField(nudge, 5, "mega-5")
+	nudge = appendInt64Field(nudge, 7, ContentTypeSeqNudge)
+	nudge = appendInt64Field(nudge, 8, ChatTypeGroup)
+	nudge = appendInt64Field(nudge, 17, 1)
+	for i := 1; i < 5; i++ {
+		r.handleRecvMessage(r.clients[i], nudge, nowNs)
+	}
+	r.superPull = &superGroupPullOutcome{sampled: 3, converged: 3}
+
+	summary := r.buildSummary(now, now, nil)
+	if !summary.Passed || summary.SuperGroup == nil {
+		t.Fatalf("super-group summary failed: %+v reasons=%+v", summary.SuperGroup, summary.FailureReasons)
+	}
+	if summary.SuperGroup.NudgesReceived != 4 || summary.SuperGroup.NudgeDistinctRecipients != 4 ||
+		summary.SuperGroup.NudgeMaxSeqObserved != 1 || summary.ReceivedUnique != 0 {
+		t.Fatalf("unexpected super-group stats: %+v", summary.SuperGroup)
+	}
+
+	indices := selectSuperGroupSampleIndices(1000, 10)
+	if len(indices) != 10 || indices[0] != 0 || indices[1] != 999 || indices[2] != 500 {
+		t.Fatalf("sample indices must include head/tail/mid: %+v", indices)
+	}
+}
