@@ -19,12 +19,12 @@ description: 深入拆解无状态消息发送编排管线的幂等抢占、远�
 
 ## 1. 定位与双入口复用
 
-`MessageSendPipeline` 只依赖 `common-core` 端口（`IngressMessagePublisher`、`MessageSendInboxStore`、`MessageHistoryRepository`、`MessageContentFilter`、`OpsEmergencyGuard` 与权限服务 Supplier），不耦合任何具体存储引擎或队列实现：
+`MessageSendPipeline` 只依赖 `common-core` 端口（`IngressMessagePublisher`、`MessageSendInboxStore`、`MessageHistoryRepository`、`MessageContentFilter`、`OpsEmergencyGuard` 与权限服务 Supplier），不耦合任何具体存储引擎或队列实现，并通过具名静态工厂显式区分两类入口（隐藏多参构造器，预处理结果以 sealed `PreparedSend` = `ImmediateResult | ReadyToPublish` 表达）：
 
-| 调用入口 | 所属模块 | 调度模式 | `MessageHistoryRepository` | 适用场景 |
+| 调用入口 | 所属模块 | 工厂与调度模式 | `MessageHistoryRepository` | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `GatewayMessageSender` | `postoffice` | `sendMessageAsync`（全链路异步） | 固定传 `null`（零 DB 依赖，`all-in-one` 与独立部署一致） | 客户端长连接 `CHAT_SEND` 唯一上行入口 |
-| `MessageSenderImpl` | `postmaster` | `sendMessage`（同步阻塞等待） | 注入历史仓储 | `postdesk` S2S 代发、`NotificationSender` 系统通知 |
+| `GatewayMessageSender` | `postoffice` | `MessageSendPipeline.forGateway(...)` + `sendMessageAsync`（全链路异步） | 固定不注入（零 DB 依赖，`all-in-one` 与独立部署一致） | 客户端长连接 `CHAT_SEND` 唯一上行入口 |
+| `MessageSenderImpl` | `postmaster` | `MessageSendPipeline.forDurableRecovery(...)` + `sendMessage`（同步阻塞等待） | 注入历史仓储 | `postdesk` S2S 代发、`NotificationSender` 系统通知 |
 
 ## 2. 核心编排流程
 
@@ -93,7 +93,7 @@ flowchart TD
 
 ### 3.4 Redis 过期后的远期重放恢复与两级兜底边界
 
-Redis `send-inbox` 带有有限 TTL（集群默认 900s）以控制内存占用。若消息已落库，但客户端在 TTL 过期或 Redis 切主后仍以同一 `clientMsgId` 重发，`claim` 会重新返回 `CLAIMED`。针对这一跨 TTL 窗口的场景，系统按“**入口可选拦截 + 下游历史事务权威裁决**”两级分工收口：
+Redis `send-inbox` 带有有限 TTL（集群默认 `180s`，单机默认 `900s`）以控制高吞吐下的内存占用。若消息已落库，但客户端在 TTL 过期或 Redis 切主后仍以同一 `clientMsgId` 重发，`claim` 会重新返回 `CLAIMED`。针对这一跨 TTL 窗口的场景，系统按“**入口可选拦截 + 下游历史事务权威裁决**”两级分工收口：
 
 1. **入口同步恢复（`postmaster` · `MessageSenderImpl`）**：
    `postmaster` 同进程持有 `MessageHistoryRepository`，`claim` 返回 `CLAIMED` 后零额外网络跳数直接执行 `tryRecoverFromDurableMapping`：
@@ -102,7 +102,7 @@ Redis `send-inbox` 带有有限 TTL（集群默认 900s）以控制内存占用�
    - **指纹冲突**：释放当前 `ownerToken` 租约，入口同步返回 `IDEMPOTENCY_CONFLICT`。
 2. **网关零 DB 边界与下游最终兜底（`postoffice` · `GatewayMessageSender`）**：
    `postoffice` 保持零数据库依赖，**固定传 `null` 跳过 `tryRecoverFromDurableMapping`**（`all-in-one` 同样传 `null`，确保本地联调与生产独立部署走同一条代码路径，不遮盖真实下游兜底链路）：
-   - **为何不在网关补查库 RPC**：禁止在发送热链路引入同步查历史映射的 Dubbo RPC，避免为极低频的“15 分钟后远期重放”让所有正常首发消息多付一次跨进程查库延迟。
+   - **为何不在网关补查库 RPC**：禁止在发送热链路引入同步查历史映射的 Dubbo RPC，避免为极低频的远期重放让所有正常首发消息多付一次跨进程查库延迟。
    - **如何保证最终一致性**：即使跳过入口查库，管线仍由 `MessageSendFingerprint.deterministicServerMsgId(senderId, canonicalConversationId, clientMsgId)` 确定性派生出相同的 `serverMsgId`；消息进入 `INGRESS` 后，下游 `postmaster` 的 `IngressEventListener` 在 `MessageHistoryRepository.commitBatch` 同一历史事务内按业务三元组与 `payloadFingerprint` 做权威裁决——
      - **同内容重放**：直接复用已提交的 `seq`、`serverMsgId` 与 `sendTime`，**不重复分号、不产生重复可见消息**。
      - **异内容篡改**：抛出 `HistoryIdentityConflictException`，由 `IngressEventListener` 缩批将该坏消息精准隔离至 `.DLT`，**不覆盖原消息，也不连坐同批正常消息**。
@@ -153,6 +153,7 @@ flowchart LR
 1. **卸载 `Prepare` 至 `prepareExecutor`**：单个网关分片线程对应多个连接。若直接在分片线程同步等待 Redis `claim` 与 `postbook` 权限 RPC，下游短暂 50ms 抖动即可引发跨连接队头阻塞。
 2. **卸载 `Completion` 至 `completionExecutor`**：`QueueAdapter.sendAsync` 回调默认运行在队列 Producer I/O 线程（如 Kafka `NetworkClient`）。将 Redis `markAccepted` / `release` 切离 Producer I/O 线程，可防止 Redis 抖动拖垮整台网关节点的 MQ 发送吞吐。
 3. **Broker ACK 后置 `markAccepted`**：若抢占后或发送前提前标记 `accepted`，一旦 MQ 写入失败或网关宕机，客户端重发会直接命中 `ACCEPTED` 返回成功并导致消息静默丢失。因此必须收到 Broker ACK 后再 `markAccepted`；失败时通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约，并以 `addSuppressed` 保留原始故障。
+4. **Broker ACK 后群权限拒绝收敛**：网关对群发送放行允许短 TTL L1 缓存（集群默认 15s）。若发送者在缓存窗内被踢出群或禁言、消息已获 `CHAT_SEND_BROKER_ACCEPTED` 但未通过 `postmaster` 权威权限复核，`IngressEventListener` 经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)` 并尽力在线推送 `CHAT_RECV(content_type=7004)`，驱动发送端将消息状态由 `broker_accepted` 收敛为 `failed`（离线端通过 `/api/im/conversations/control-events` 补齐）；已提交历史映射的合法重放不会误触发拒收。
 
 ### 3.7 租约异常场景与恢复流程图
 

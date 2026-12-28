@@ -62,7 +62,7 @@ After HS256 verification in the Filter layer, `postdesk` applies two-level rate 
 
 ## 2. Gateway Thread Pools and Backpressure Isolation
 
-`AbstractGatewayChannelHandler` is the shared inbound scheduling base for TCP and WebSocket channels. The Netty EventLoop only handles encoding and decoding, idle detection, fast-heartbeat checks, and final writes. All operations that may call Redis, Dubbo, or MQ are dispatched through separate pools in `BusinessMessageExecutor` and `GatewayMessageSender`:
+`AbstractGatewayChannelHandler` is the shared inbound scheduling base for TCP and WebSocket channels, backed by `MessageHandlerRegistry` (which fails fast at startup if duplicate handlers register for the same command). The Netty EventLoop only handles encoding and decoding, idle detection, fast-heartbeat checks, and final writes. All operations that may call Redis, Dubbo, or MQ are dispatched through separate pools in `BusinessMessageExecutor` and `GatewayMessageSender`:
 
 ```mermaid
 flowchart TD
@@ -87,7 +87,7 @@ flowchart TD
 | Executor | Routed commands | Queue model and default threads | Default queue capacity | Saturation behavior |
 | --- | --- | --- | --- | --- |
 | `authExecutor` | `AUTH` | Concurrent pool; default `max(8, CPU * 4)` | `8,000` | `AbortPolicy`, return `1902` immediately |
-| `statusExecutor` | `CHAT_DELIVERY`, `CHAT_READ`, `CHAT_TYPING` | Concurrent pool; default `max(4, CPU * 2)` | `20,000` | `AbortPolicy`, return `1902` immediately |
+| `statusExecutor` | `CHAT_DELIVERY`, `CHAT_READ`, `CHAT_TYPING` | Concurrent pool; default `clamp(CPU * 4, 16, 128)` | `20,000` | `AbortPolicy`, return `1902` immediately |
 | `executors[shard]` | `CHAT_SEND`, `CHAT_REVOKE`, fallback `HEARTBEAT`, etc. | Fixed single-thread shard array; default total `max(2, CPU * 2)` threads | Default total capacity `40,000` (evenly divided across shards) | `AbortPolicy`, return `1902` immediately |
 
 The three pools are isolated by semantics and blocking behavior, so they do not compete for resources:

@@ -40,8 +40,8 @@ On startup, services strictly validate that actual topics match the contract and
 | `CHEESEIM_STORAGE_TYPE` | Storage-backed services | `postgres` (primary implementation) or `mysql` / `mongo` |
 | `CHEESEIM_POSTGRES_URL` / `USERNAME` / `PASSWORD` | `postbook` / `postdepot` / `postmaster` / `postman` | Business database connection; `postmaster` optionally supports `CHEESEIM_HISTORY_POSTGRES_URL` to physically split the history database |
 | `KAFKA_BOOTSTRAP_SERVERS` | Queue-connected services | Kafka broker list (cluster defaults to `KAFKA_TRANSACTIONAL_SEND=false`, idempotent Producer + `acks=all`) |
-| `CONSUL_SERVER_ADDR` | All 6 services | Service discovery and Dubbo metadata reporting |
-| `REDIS_CLUSTER_NODES` or `REDIS_SENTINEL_*` | All 6 services | Choose one matching `redis-cluster` / `redis-sentinel` profile (Lettuce adaptive topology refresh enabled by default) |
+| `CONSUL_SERVER_ADDR` | All 7 services | Service discovery and Dubbo metadata reporting |
+| `REDIS_CLUSTER_NODES` or `REDIS_SENTINEL_*` | All 7 services | Choose one matching `redis-cluster` / `redis-sentinel` profile (Lettuce adaptive topology refresh enabled by default) |
 | `CHEESEIM_TOKEN_SECRET` | `postdesk` / Required for `postoffice` | ≥32-byte HS256 master secret for IM tokens |
 | `CHEESEIM_SERVER_API_SECRET` | `postdesk` only | ≥32-byte S2S secret for `/api/server/**` (fail-closed by default when unset) |
 | `CHEESEIM_NODE_ID` | Required for `postoffice` | Stable node ID (use Pod name under StatefulSet; must not change across restarts) |

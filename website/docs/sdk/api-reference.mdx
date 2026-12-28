@@ -56,5 +56,5 @@ description: github.com/cheeseim/cheeseim-go-sdk/client 与 types 核心导出�
 ## 核心领域类型（`sdks/go/types`）
 
 - `types.Message`：包含 `Sequence`、`ClientMsgID`、`ServerMsgID`、`SenderID`、`ReceiverID`、`GroupID`、`ContentType`、`ChatType`、`Content`、`SendTime`、`Attributes` 等字段。
-- `types.MessageDeliveryState`：`sending` / `broker_accepted` / `delivered` / `read`。
-- `types.ControlEventType`：`ControlEventReadAdvanced (1)`、`ControlEventMessageRevoked (2)`、`ControlEventTypingStarted (3)`、`ControlEventTypingStopped (4)`、`ControlEventDeliveryAdvanced (5)`。
+- `types.MessageDeliveryState`：`sending` / `broker_accepted` / `committed` / `delivered` / `read` / `failed`。
+- `types.ControlEventType`：`ControlEventReadAdvanced (1)`、`ControlEventMessageRevoked (2)`、`ControlEventTypingStarted (3)`、`ControlEventTypingStopped (4)`、`ControlEventDeliveryAdvanced (5)`、`ControlEventMessageSendRejected (7)`（对应在线下行 `ContentTypeMessageSendRejected = 7004`）。

@@ -178,7 +178,7 @@ sequenceDiagram
 
 | Redis Key | 类型 | 默认 TTL | 字段与格式 |
 | --- | --- | --- | --- |
-| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s`（`modules/postbox.yml`） | `state:{userId}` 存储 `DeliveryState`；<br/>`attempt:{userId}` 存储 `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
+| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s`（集群 `300s`） | `state:{userId}` 存储 `DeliveryState`；<br/>`attempt:{userId}` 存储 `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
 | `cheese_im:push_daily_quota:{yyyy-MM-dd}:{userId}` | STRING | 至次日 UTC 0 点 | 当日已预占推送计数；仅在用户配置 `maxDailyCount > 0` 时经 Lua 原子 `INCR` / 失败 `DECR` |
 
 ### 3.2 租约状态机与 `ownerToken` 围栏
@@ -306,7 +306,7 @@ flowchart TD
 | `cheeseim.queue.consumer.max-attempts` | `6` | `6` | 否 | 含 5 次重试（跨度 `20s > 15s` `AMBIGUOUS` 租约） |
 | `cheeseim.queue.consumer.retry-interval-millis` | `4000` | `4000` | 否 | 重试间隔（集群显式保留 `4s`，不被全局 `1s` 覆盖） |
 | `cheeseim.push-state.lease-ms` | `15000` | `15000` | 否 | `CLAIMED` 与 `AMBIGUOUS` 冷却租约时长（ms） |
-| `cheeseim.push-state.ttl-seconds` | `3600` | `3600` | 否 | `cheese_im:push_state:{serverMsgId}` 键 TTL（s） |
+| `cheeseim.push-state.ttl-seconds` | `3600` | `300` | 否 | `cheese_im:push_state:{serverMsgId}` 键 TTL（s，集群缩短以控制高吞吐 Redis 内存） |
 | `cheeseim.push-state.max-attempts` | `3` | `3` | 否 | 单条离线推送状态机最大尝试次数 |
 | `cheeseim.push.executor.batch-core/max-pool-size` | `64 / 128` | `64 / 128` | 否 | 批量编排线程池容量（队列 `1024`） |
 | `cheeseim.push.executor.core/max-pool-size` | `64 / 128` | `64 / 128` | 否 | 厂商派发线程池容量（队列 `512`） |

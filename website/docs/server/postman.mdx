@@ -28,7 +28,7 @@ description: 纯内网在线投递与控制通知补偿服务：DELIVERY 批消�
 
 | 核心组件 | 所在位置 | 职责边界 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `postman/listener` | 批量消费 `DELIVERY`（组 `push-delivery`，`batchSize=200, batchIntervalMs=5, groupByKey=false`），聚合路由、并发合帧直推、收敛节点结果、同步定向重投与批量发布离线事件 |
+| `DeliveryEventListener` | `postman/listener` | 批量消费 `DELIVERY`（组 `push-delivery`，`batchSize=200, batchIntervalMs=5, groupByKey=false`），经 `deliverBatch` 六阶段流水线与 `RequeueDecision` 完成路由聚合、合帧直推、结果收敛、同步定向重投与离线转交 |
 | `NettyGatewayPushTransport` | `common-core/gateway` | 纯内网 Netty 多路复用长连接直推客户端，维护节点地址缓存、多通道保序槽位、`≤64` 条二进制合帧、`HashedWheelTimer` 超时回收、断链/超时分离熔断与 AIMD 流控 |
 | `LocalAwareGatewayPushTransport` | `common-core/gateway` | 本地节点感知装饰器；`all-in-one` 模式命中同 JVM `LocalGatewayDeliveryHandler` 时跳过回环 TCP 编解码直接异步派发，远程节点与踢线透传至底层传输 |
 | `OnlineRouteService` | `common-core / infra-state` | 直连 Redis `online:user:v2:{userId}` 单 RTT 批量查路由（Standalone pipeline / Cluster 异步扇出）；未装配时回退 `OnlineRouteQueryService` Dubbo 查询 |
@@ -41,6 +41,7 @@ description: 纯内网在线投递与控制通知补偿服务：DELIVERY 批消�
 classDiagram
     class DeliveryEventListener {
         +onBatch(messages)
+        -deliverBatch(messages)
         -findUsersRoutes(receivers, senderOnly)
         -flushBatchedNodeRequests(batched)
         -requeuePartialFailures(failed)
@@ -156,7 +157,7 @@ sequenceDiagram
 ### 2.2 发件人多端同步与内部元数据剥离
 
 1. **非阻塞发件人同步**：单聊（`ChatType.PRIVATE`、非通知且 `senderId != receiverId`）会将 `senderId` 合并进同一批路由查询并复用合帧推送通道，但其 `CompletableFuture` 仅注册异步 `whenComplete` 告警回调，绝不在 Kafka 消费线程 `.join()` 阻塞接收方主链路。
-2. **内部控制属性剥离**：定向重投会在消息 `attributes` 中暂存 `_cheeseim_delivery_retry_count` 与 `_cheeseim_delivery_first_retry_ms`。构造 `DispatchPayload` 前，`stripInternalRetryAttribute` 会通过 Protobuf 深拷贝剔除这两个内部键并保留 `gatewayRecvAtMs`，防止队列内部元数据泄漏至网关或客户端。
+2. **内部控制属性隔离与深拷贝**：定向重投经 `ProtoMessageMapper` 深拷贝消息并在副本 `attributes` 中暂存 `_cheeseim_delivery_retry_count` 与 `_cheeseim_delivery_first_retry_ms`（严禁原地修改批内共享 `Message`）。构造 `DispatchPayload` 前，`stripInternalRetryAttribute` 剔除这两个内部键并保留 `gatewayRecvAtMs`，防止队列内部元数据泄漏至网关或客户端。
 
 ---
 
@@ -253,7 +254,7 @@ flowchart TD
    - 作为 Dubbo 服务（`retries = 0`）供 `postbook` 与 `postmaster` 直接调用 `dispatch` / `dispatchBatch`。
    - 内部与 `DeliveryEventListener` 共享同一套 `OnlineRouteService` 批查 + `NettyGatewayPushTransport` 按节点合帧直推能力；离线端无需在线补推，由客户端重连后通过控制事件游标接口追赶。
 2. **多桶分片 Outbox 补偿路径（`ControlEventDeliveryScheduler`）**：
-   - `postbook` 与 `postmaster` 将需要可靠收敛的控制事件（`READ_ADVANCED`、`MESSAGE_REVOKED`、`DELIVERY_ADVANCED`）持久化到 `conversation_control_event` 表（按 64 个 `cursorShard` 分布）。
+   - `postbook` 与 `postmaster` 将需要可靠收敛的控制事件（`READ_ADVANCED`、`MESSAGE_REVOKED`、`DELIVERY_ADVANCED`、`MESSAGE_SEND_REJECTED`）持久化到 `conversation_control_event` 表（按 64 个 `cursorShard` 分布）。
    - 若实时直推因网络抖动或节点切换未能送达在线目标，由 `ControlEventDeliveryScheduler` 周期性分桶补偿并推进至 `DELIVERED`：
 
 ```mermaid

@@ -17,7 +17,8 @@ description: 消息编排中心深度设计：Ingress 批处理与历史事务�
 
 | 核心组件 | 职责边界 |
 | --- | --- |
-| `IngressEventListener` | 消费 `INGRESS`（`batchSize=500, groupByKey=false`），串联去重、群权限聚合、策略路由、`commitBatch` 与确定性失败下标收敛 |
+| `IngressEventListener` | 消费 `INGRESS`（`batchSize=500, groupByKey=false`），串联去重、群权限聚合、策略路由、`CommitBatchOutcome` 迭代冲突恢复与 `runPostCommitPipeline` 编排 |
+| `IngressSendRejectionNotifier` | 收敛 Broker ACK 后的确定性群发送权限拒绝：先持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)`，再尽力在线直推 `CHAT_RECV(content_type=7004)`，绝不对已提交历史映射的重放误触发 |
 | `IngressInboxCoordinator` | 收口 `IngressMessageInboxStore` 批量 `claim`、`CONFLICT` 前缀保留与尾项释放、活跃租约等待重入及异常安全清理 |
 | `ConversationViewReadyCoordinator` | 统一单聊批量与普通群 `conv:view_ready` 探针占位（`P:*`）、`DEL:*` 并发删除防护及 CAS 就绪写回 |
 | `IngressHotStateUpdater` | 维护单聊 seq 感知热未读增量、触发 `UserMaxSeqPersistenceWriter` 异步落库及群会话发布进度推进 |
@@ -80,7 +81,7 @@ sequenceDiagram
 1. **会话序号唯一分配路径**：`ConversationSeqAllocator` 仅作为无状态计算器运行在 `MessageHistoryRepository.commitBatch` 的历史存储本地事务内。事务按会话升序获取行锁后依据已锁定上界批量分号，并随消息历史、附件元数据与 `MessageIdMapping` 原子提交；不存在独立的 Redis 号段预分配或跨事务暴露未提交号。
 2. **故障收敛与无静默丢消息**：
    - 进程在 `commitBatch` 成功后、`inbox` 标记完成前崩溃，队列重放会再次进入 `commitBatch` 并命中已有同指纹映射，直接恢复原 `serverMsgId`、时间、`seq` 与 `membershipVersion`，绝不分配第二个 `seq`；下游重复投递由 `postoffice` `DeliveryDedupStore` 幂等吸收。
-   - 若群权限拒绝早于批内冲突下标，先收敛到更早原始位置完成健康前缀，再抛出 `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` 隔离毒消息。
+   - 若群权限拒绝早于批内冲突下标，先收敛到更早原始位置完成健康前缀，再经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7` 并尽力直推 `ContentType=7004` 向发送方收敛，随后抛出 `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` 隔离毒消息。
 
 ---
 
@@ -121,7 +122,7 @@ flowchart LR
     READ --> NUDGE["SuperGroupSeqNudgeService\n按群合并最高 seq + 受控窗口切片推送 SEQ_NUDGE"]
 ```
 
-- **写扩散（`NORMAL_GROUP`）**：`INGRESS` 不加载群成员列表、不执行 $O(N)$ 水位更新；`GroupFanoutEventListener` 对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存，`MessageProducer.publishForTargets` 仅通过 Protobuf builder 替换 `receiverId` 避免深拷贝，投递键 `g:{groupId}:{memberId}` 确保同群同成员严格有序。
+- **写扩散（`NORMAL_GROUP`）**：`INGRESS` 不加载群成员列表、不执行 $O(N)$ 水位更新；`GroupFanoutEventListener` 对 `(groupId, membershipVersion, cursor, pageSize)` 不可变成员页快照提供进程内短 TTL 缓存，多页任务经 `processMultiPageJob` 执行租约续跑；每页严格先 `advanceUserMaxSeqBatch` 推进成员水位再调用 `MessageProducer.publishForTargets` 发布 `DELIVERY`，消除收件端送达回执早于成员水位导致的截断；投递仅通过 Protobuf builder 替换 `receiverId` 避免深拷贝，投递键 `g:{groupId}:{memberId}` 确保同群同成员严格有序。
 - **读扩散（`SUPER_GROUP`）**：不进入 `GROUP_FANOUT` 或 `DELIVERY`，而是由 `SuperGroupSeqNudgeService` 按群合并窗口内最高序号并受控续跑至尾部成员；即使在线提示丢失，客户端也可由会话同步水位兜底发现末条消息。
 
 ---
@@ -129,7 +130,7 @@ flowchart LR
 ## 5. 一致读视图、热状态写后缓冲与控制变更
 
 1. **一致读视图（`MessageHistoryQueryServiceImpl`）**：
-   `pullMessagesPageBySeqRange` 直接读取同一历史库的 `findCommittedMaxSeq` 作为可靠上界钳制 `endSeq`（请求超前时返回 `completed=false`），结合 `max(minSeq, deletedSeq)`、`visibleVersionRanges`（空集合 fail-closed）以及撤回覆盖态，确保跨客户端分页既不漏读也不提前暴露未提交空洞。
+   `pullMessagesPageBySeqRange` 直接读取同一历史库的 `findCommittedMaxSeq` 作为可靠上界钳制 `endSeq`（请求超前时返回 `completed=false`），与 `postbook` 共享 `MessagePullBudget` 执行字节与条数预算裁剪，并结合 `max(minSeq, deletedSeq)`、`visibleVersionRanges`（空集合 fail-closed）以及撤回覆盖态，确保跨客户端分页既不漏读也不提前暴露未提交空洞。
 2. **seq 感知热未读与异步落库（`IngressHotStateUpdater` + `UserMaxSeqPersistenceWriter`）**：
    - Redis 热状态推进传入 `minBatchSeq` 与排除自身及 `needUnreadCount=false` 后的收件 `unreadSeqs`，Lua 仅统计 `seq > currentMaxSeq` 的新收件消息以抵御重放，冷未读仅在 `minBatchSeq == 1` 时初始化，否则交由历史回算。
    - `UserMaxSeqPersistenceWriter` 基于 `ShardedAsyncBatchWriter` 按 `userId` 分桶聚合最大水位并单调批量 upsert（`GREATEST` / `$max`），停机排空等待上限 5s 匹配 K8s 优雅退出窗口。

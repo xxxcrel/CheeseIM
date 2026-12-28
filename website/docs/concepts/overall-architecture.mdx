@@ -6,13 +6,13 @@ description: CheeseIM 控制面与数据面分离、邮局域七大服务分工�
 # 总体架构与邮局域模型 <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM 将即时通讯系统明确划分为**控制面（HTTP + RPC）**与**实时数据面（TCP/WS + 异步消息流水线）**，并用「邮局（Postal）」领域隐喻拆解为七个边界清晰的微服务，在 Gradle 的 23 个模块分层与 7 项构建期门禁下约束模块依赖。
+CheeseIM 将即时通讯系统明确划分为**控制面（HTTP + RPC）**与**实时数据面（TCP/WS + 异步消息流水线）**，并用「邮局（Postal）」领域隐喻拆解为七个边界清晰的微服务，在 Gradle 的 23 个模块分层与 9 项构建期门禁下约束模块依赖、代码规范与错误契约。
 </Intro>
 
 <YouWillLearn>
 - 控制面与实时数据面的正交职责切分
 - 邮局域七个微服务在分布式 IM 中的精确角色与零 DB 边缘设计
-- 23 个 Java 子模块的分层依赖约束与 7 项构建期门禁
+- 23 个 Java 子模块的分层依赖约束与 9 项构建期门禁
 - `all-in-one`、`standalone` 与 `cluster` 三种运行形态
 </YouWillLearn>
 
@@ -106,7 +106,7 @@ flowchart LR
 | **七大邮局域服务** | `postdesk`、`postbook`、`postdepot`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、业务域、媒体仓、网关、定序落库与群扩散、合帧直推、离线推送 |
 | **运行与运维入口** | `bootstrap-all`、`ops-cli`、`ops-center` | 单 JVM 全量开发联调入口、独立 DLT 运维工具、内网运维控制面 |
 
-`server/build.gradle` 内置 7 项构建期边界验证任务，确保代码演进不破坏分层：
+`server/build.gradle` 内置 9 项构建期验证门禁（7 项架构边界 + 代码规范 + 错误契约），确保代码演进不破坏分层与一致性：
 
 1. `verifyBusinessStorageArchitectureBoundary`：禁止领域与业务服务直接依赖 `org.jooq.*`、`org.springframework.jdbc.*` 或 `org.springframework.data.mongodb.*`。
 2. `verifyHistoryArchitectureBoundary`：隔离消息历史存储实现，防止历史写入耦合到业务服务。
@@ -115,6 +115,8 @@ flowchart LR
 5. `verifyModuleDependencyGraphBoundary`：防止服务间循环依赖与违规跨层引用。
 6. `verifyPackageOwnershipBoundary`：约束包归属与公共契约集中管理。
 7. `verifyObjectStorageArchitectureBoundary`：隔离对象存储实现与业务层。
+8. `verifyCodeConventions`：校验构造器注入、日志归口、缩进与代码风格红线。
+9. `verifyErrorHandlingGates`：校验跨语言公共错误码契约与边缘层错误映射。
 
 ## 4. 三种运行模式与容量口径
 

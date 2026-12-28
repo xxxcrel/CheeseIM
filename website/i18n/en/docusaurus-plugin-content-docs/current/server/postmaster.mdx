@@ -17,7 +17,8 @@ Within the seven-service split, `postmaster` makes the durable-state decisions b
 
 | Core component | Responsibility boundary |
 | --- | --- |
-| `IngressEventListener` | Consumes `INGRESS` (`batchSize=500, groupByKey=false`), coordinating deduplication, aggregated group authorization, policy routing, `commitBatch`, and deterministic failed-index convergence |
+| `IngressEventListener` | Consumes `INGRESS` (`batchSize=500, groupByKey=false`), coordinating deduplication, aggregated group authorization, policy routing, iterative `CommitBatchOutcome` conflict recovery, and `runPostCommitPipeline` orchestration |
+| `IngressSendRejectionNotifier` | Converges deterministic post-ACK group send rejections: persists `ControlEventType=7 (MESSAGE_SEND_REJECTED)` first, then best-effort pushes `CHAT_RECV(content_type=7004)` online, strictly skipping already-committed history replays |
 | `IngressInboxCoordinator` | Centralizes batch `claim` operations on `IngressMessageInboxStore`, `CONFLICT` prefix retention and suffix release, re-entry after waiting for active leases, and exception-safe cleanup |
 | `ConversationViewReadyCoordinator` | Coordinates one-to-one batch and normal-group `conv:view_ready` probe reservations (`P:*`), concurrent deletion protection with `DEL:*`, and CAS readiness writes |
 | `IngressHotStateUpdater` | Maintains seq-aware hot unread increments for one-to-one messages, triggers asynchronous persistence through `UserMaxSeqPersistenceWriter`, and advances group conversation publication progress |
@@ -80,7 +81,7 @@ sequenceDiagram
 1. **One conversation-sequence allocation path**: `ConversationSeqAllocator` runs only as a stateless calculator inside the history-store local transaction in `MessageHistoryRepository.commitBatch`. The transaction locks rows in conversation order, batch-assigns sequences from the locked upper bounds, and atomically commits message history, attachment metadata, and `MessageIdMapping`. There is no independent Redis range preallocation or exposure of uncommitted numbers across transactions.
 2. **Failure convergence and no silent message loss**:
    - If the process crashes after `commitBatch` succeeds but before the `inbox` is marked complete, queue replay enters `commitBatch` again and finds the existing mapping with the same fingerprint. It restores the original `serverMsgId`, timestamp, `seq`, and `membershipVersion` without allocating a second `seq`; downstream duplicate delivery is absorbed idempotently by `postoffice`'s `DeliveryDedupStore`.
-   - If group authorization rejects an item before the in-batch conflict index, converge first at the earlier original position and complete the healthy prefix, then throw `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` to isolate the poison message.
+   - If group authorization rejects an item before the in-batch conflict index, converge first at the earlier original position and complete the healthy prefix, then notify the sender via `IngressSendRejectionNotifier` (`ControlEventType=7` + best-effort `ContentType=7004`) before throwing `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` to isolate the poison message.
 
 ---
 
@@ -121,7 +122,7 @@ flowchart LR
     READ --> NUDGE["SuperGroupSeqNudgeService\ncoalesce highest seq per group + push SEQ_NUDGE in controlled window slices"]
 ```
 
-- **Write fanout (`NORMAL_GROUP`)**: `INGRESS` does not load the group member list or perform $O(N)$ watermark updates. `GroupFanoutEventListener` provides an in-process short-TTL cache for immutable member-page snapshots keyed by `(groupId, membershipVersion, cursor, pageSize)`. `MessageProducer.publishForTargets` replaces only `receiverId` through the Protobuf builder to avoid deep copies, and delivery key `g:{groupId}:{memberId}` preserves strict ordering for each member in a group.
+- **Write fanout (`NORMAL_GROUP`)**: `INGRESS` does not load the group member list or perform $O(N)$ watermark updates. `GroupFanoutEventListener` provides an in-process short-TTL cache for immutable member-page snapshots keyed by `(groupId, membershipVersion, cursor, pageSize)` and handles multi-page lease continuation via `processMultiPageJob`. Each page strictly advances member watermarks (`advanceUserMaxSeqBatch`) before publishing `DELIVERY` via `MessageProducer.publishForTargets`, eliminating delivery-ACK watermark clamping races. `MessageProducer.publishForTargets` replaces only `receiverId` through the Protobuf builder to avoid deep copies, and delivery key `g:{groupId}:{memberId}` preserves strict ordering for each member in a group.
 - **Read fanout (`SUPER_GROUP`)**: Messages do not enter `GROUP_FANOUT` or `DELIVERY`. `SuperGroupSeqNudgeService` coalesces the highest sequence number per group within a window and resumes through the tail members under control. Even if an online hint is lost, clients can discover the latest message through conversation-sync watermarks.
 
 ---
@@ -129,7 +130,7 @@ flowchart LR
 ## 5. Consistent Read Views, Buffered Hot-State Writes, and Control Changes
 
 1. **Consistent read view (`MessageHistoryQueryServiceImpl`)**:
-   `pullMessagesPageBySeqRange` reads `findCommittedMaxSeq` from the same history store and uses it as the reliable upper bound for `endSeq` (if a request is ahead, it returns `completed=false`). Combined with `max(minSeq, deletedSeq)`, `visibleVersionRanges` (an empty set fails closed), and revoke overlays, this ensures cross-client pagination neither skips messages nor exposes uncommitted gaps early.
+   `pullMessagesPageBySeqRange` reads `findCommittedMaxSeq` from the same history store and uses it as the reliable upper bound for `endSeq` (if a request is ahead, it returns `completed=false`), sharing `MessagePullBudget` with `postbook` for unified byte and count budgeting. Combined with `max(minSeq, deletedSeq)`, `visibleVersionRanges` (an empty set fails closed), and revoke overlays, this ensures cross-client pagination neither skips messages nor exposes uncommitted gaps early.
 2. **Seq-aware hot unread state and asynchronous persistence (`IngressHotStateUpdater` + `UserMaxSeqPersistenceWriter`)**:
    - Redis hot-state advancement receives `minBatchSeq` and recipient `unreadSeqs` after excluding the sender and recipients with `needUnreadCount=false`. Lua counts only new recipient messages where `seq > currentMaxSeq` to resist replay. Cold unread state is initialized only when `minBatchSeq == 1`; otherwise history recomputation handles it.
    - `UserMaxSeqPersistenceWriter` uses `ShardedAsyncBatchWriter` to aggregate the maximum watermark by `userId` bucket and perform monotonic batch upserts (`GREATEST` / `$max`). Its shutdown drain wait is capped at 5s to match the Kubernetes graceful-exit window.

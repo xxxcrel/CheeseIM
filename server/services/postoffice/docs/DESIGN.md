@@ -20,7 +20,7 @@ flowchart LR
 
 - **心跳快路径**：`HeartbeatMessageHandler.tryHandleFastPath` 校验本地认证态与 60s 撤销复核租约，命中时直接在 EventLoop 回写 `pong` 并投递至 `RouteHeartbeatBuffer`。
 - **认证与发送解耦**：`AUTH` 走独立 `authExecutor` 并发池（配合 `AuthAdmissionLimiter` 令牌桶，cluster 默认 5,000/s），避免重连风暴下同步 Redis 撤销校验与路由注册阻塞已在线用户的 `CHAT_SEND`。
-- **状态命令解耦**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor`，消除同步业务 RPC 造成的同分片队头阻塞；任一队列满立即返回 `ErrorCode.SERVICE_UNAVAILABLE(1902)`，禁止无界内存堆积。
+- **状态命令解耦**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor`（默认 `clamp(CPU * 4, 16, 128)` 线程），消除同步业务 RPC 造成的同分片队头阻塞；命令处理器由 `MessageHandlerRegistry` 统一登记并对重复注册 fail-fast；任一队列满立即返回 `ErrorCode.SERVICE_UNAVAILABLE(1902)`，禁止无界内存堆积。
 - **公/内网 I/O 隔离**：`GatewayPushServer`（`:5149`）使用独立 `gateway-push-io` EventLoopGroup 与 `1MB/4MB` 写水位，并通过 `requireAuthToken=true` 在集群模式强制鉴权。
 
 ---
@@ -50,6 +50,6 @@ flowchart LR
 
 ## 四、本地发送接入、出站背压与投递去重
 
-- **异步发送管线**：`ChatSendMessageHandler` 校验单连接在途并发上限（`max-inflight-sends-per-conn=16`）后，直接调用 `GatewayMessageSender` → `MessageSendPipeline` → `QueueAdapter.sendAsync(INGRESS)`；单聊/群聊发送权限代理提供短 TTL `BoundedLocalCache`（集群默认 15s）与单聊进程内 single-flight，拒绝与异常始终 fail-closed 透传。
+- **异步发送管线**：`ChatSendMessageHandler` 校验单连接在途并发上限（`max-inflight-sends-per-conn=16`）后，直接调用 `GatewayMessageSender` → `MessageSendPipeline.forGateway(...)` → `QueueAdapter.sendAsync(INGRESS)`；单聊/群聊发送权限代理提供短 TTL `BoundedLocalCache`（集群默认 15s）与单聊进程内 single-flight，拒绝与异常始终 fail-closed 透传。
 - **出站慢连接背压**：`OutboundBackpressureHandler`（`@Sharable`，`modules/postoffice.yml` 水位 `64/256 KiB`）检查 `channel.isActive() && channel.isWritable()`；不可写时立即释放 `ByteBuf`、失败 write promise 并关闭慢连接，阻止单慢连接 OOM 拖垮整节点。
 - **投递幂等去重**：`OnlineDispatcherImpl` 配合 `RedisDeliveryDedupStore`（本地 L1 终态短路 + Redis 单 key Lua `claim/commit/abort`，120s TTL），写结果回调由 `DeliveryWriteFinalizer` 卸载到专用完成池，绝不在 Netty EventLoop 执行 Redis 提交。

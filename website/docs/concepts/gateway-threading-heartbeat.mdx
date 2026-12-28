@@ -62,7 +62,7 @@ sequenceDiagram
 
 ## 2. 网关线程分池与背压隔离
 
-`AbstractGatewayChannelHandler` 是 TCP 与 WebSocket 通道共享的入站调度基类，Netty EventLoop 仅负责编解码、空闲检测、快心跳判断与最终回写，所有可能触发 Redis/Dubbo/MQ 的操作均通过 `BusinessMessageExecutor` 与 `GatewayMessageSender` 分池执行：
+`AbstractGatewayChannelHandler` 是 TCP 与 WebSocket 通道共享的入站调度基类，启动期由 `MessageHandlerRegistry` 登记全部命令处理器（重复注册同一命令时 fail-fast）。Netty EventLoop 仅负责编解码、空闲检测、快心跳判断与最终回写，所有可能触发 Redis/Dubbo/MQ 的操作均通过 `BusinessMessageExecutor` 与 `GatewayMessageSender` 分池执行：
 
 ```mermaid
 flowchart TD
@@ -87,7 +87,7 @@ flowchart TD
 | 执行池 | 路由命令 | 队列模型与默认线程数 | 默认队列容量 | 满载策略 |
 | --- | --- | --- | --- | --- |
 | `authExecutor` | `AUTH` | 并发池；默认 `max(8, CPU * 4)` | `8,000` | `AbortPolicy`，立即返回 `1902` |
-| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `max(4, CPU * 2)` | `20,000` | `AbortPolicy`，立即返回 `1902` |
+| `statusExecutor` | `CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` | 并发池；默认 `clamp(CPU * 4, 16, 128)` | `20,000` | `AbortPolicy`，立即返回 `1902` |
 | `executors[shard]` | `CHAT_SEND`、`CHAT_REVOKE`、回退 `HEARTBEAT` 等 | 固定单线程分片数组；总线程数默认 `max(2, CPU * 2)` | 总容量默认 `40,000`（均分到各 shard） | `AbortPolicy`，立即返回 `1902` |
 
 三类执行池按语义与阻塞特征隔离，互不抢占资源：

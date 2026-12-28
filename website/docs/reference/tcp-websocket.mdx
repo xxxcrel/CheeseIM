@@ -21,12 +21,13 @@ CheeseIM 严禁降级为 JSON 命令体：TCP 与 WebSocket（`/ws`）统一承�
 | --- | --- | --- | --- |
 | 建连鉴权 | `ProtoAuthRequest` | `ProtoAuthResponse` | 建连首帧，携带短期 HS256 IM Token |
 | 心跳保活 | `HEARTBEAT` | `HEARTBEAT` | 维持连接活跃与 600s 在线路由续期 |
-| 发送消息 | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` 上行，`CHAT_SEND_ACK` 回执入队受理，`CHAT_RECV` 下行 |
+| 发送消息 | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` 上行，`CHAT_SEND_ACK` 回执入队受理，`CHAT_RECV` 下行（含 `content_type=7004` 异步群发送拒收收敛通知） |
 | 设备送达 | `ProtoChatDeliveryAckCommand` | `ProtoChatDeliveryNotify` | 本地落盘后携带稳定 `opId` 上报 `maxDeliveredSeq` |
 | 已读回执 | `ProtoChatReadCommand` | `ProtoChatReadNotify` | 推进会话 `readSeq` 并同步多端 |
 | 撤回消息 | `ProtoChatRevokeCommand` | `ProtoChatRevokeNotify` | 撤回时间窗内请求撤回并生成 Tombstone |
 | 输入中 | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` | 纯内存短暂态（默认 TTL 4s） |
 | 强制下线 | — | `ProtoForceLogoutNotify` | 封禁、踢线或同端互踢时下发并关闭连接 |
+| 优雅排空 | — | `ProtoServerGoAwayNotify` | 节点摘流时按批次下发 `SERVER_GOAWAY(38)`，提示客户端抖动重连其他健康节点 |
 
 ## `ProtoMessageOptions` 执行矩阵
 

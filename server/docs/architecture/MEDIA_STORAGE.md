@@ -26,7 +26,7 @@
 2. **数据面与控制面分离**：客户端通过短期预签名 URL 直接向对象存储上传与下载，不经 `postdesk` 或 `postoffice` 代理大文件流量。
 3. **严守热链路红线**：`postoffice` 同步发送链路（`MessageSendPipeline` / `MessageSender`）不新增任何 Dubbo 或对象存储 RPC，通过本地 HMAC `attachmentToken` 完成零 RPC 归属校验。
 4. **物理对象与消息引用解耦**：`MediaObject` 管理物理存储与上传生命周期，`AttachmentMetadata` 管理消息上下文关联；下载鉴权串联 `postmaster`（附件归属与撤回态）与 `postbook`（`ConversationPermissionService` 实时会话成员权限）。
-5. **平滑兼容与渐进扩展**：复用 `BUSINESS` 存储域（PostgreSQL 主实现 + MySQL / MongoDB 扩展适配）与 `attachmentId` 消息约定；Phase 1–4 仅新增 1 个 `postdepot`，重型媒体处理待负载上量后再拆独立 `media-worker`。
+5. **平滑兼容与渐进扩展**：复用 `BUSINESS` 存储域（PostgreSQL 主实现 + MySQL / MongoDB 扩展适配）与 `attachmentId` 消息约定；当前收口于单一 `postdepot` 服务，重型媒体处理待负载上量后再按需拆出独立 `media-worker`。
 
 ### 1.3 第一阶段非目标
 
@@ -199,7 +199,7 @@ public record ObjectStorageCapabilities(
 现有 [schema-history.sql](../../../distro/postgres/schema-history.sql) 中 `im_attachment_metadata` 定义为 `PRIMARY KEY (attachment_id)` 且写入经 `JooqSupport.insertIgnore` 按方言处理主键冲突。据此明确第一阶段兼容契约：
 
 1. 第一阶段保持 `mediaId == attachmentId`，兼容现有 `im_attachment_metadata` 写入链路与 `ProtoMessage` 载荷结构。
-2. **禁止跨会话直接复用同一 `attachmentId`**：单次上传产生的 `mediaId` 仅绑定至一条发送消息；转发或秒传时须生成新的 `attachmentId`（或在 Phase 2 将 `im_attachment_metadata` 升级为复合主键 `(attachment_id, conversation_id, server_msg_id)` 后再开放一物多引）。
+2. **禁止跨会话直接复用同一 `attachmentId`**：单次上传产生的 `mediaId` 仅绑定至一条发送消息；转发或秒传时须生成新的 `attachmentId`（若未来需要一物多引，须先将 `im_attachment_metadata` 升级为复合主键 `(attachment_id, conversation_id, server_msg_id)`）。
 3. **租户字段兼容**：当前 `SessionPrincipal.tenantId` 为预留字段、业务表尚未启用多租户列。媒体新表预留 `tenant_id VARCHAR(64) NOT NULL DEFAULT 'default'`，服务层将 `null`/blank 归一化为 `"default"`，避免依赖未实现的自动填充。
 
 ### 4.2 媒体对象状态机
@@ -230,7 +230,7 @@ stateDiagram-v2
 
 遵循 `distro/postgres/schema-business.sql` 规范（时间字段统一 `BIGINT` 毫秒时间戳，关系型由 jOOQ 从 `distro/postgres/` DDL 生成，MySQL/Mongo 同步适配）：
 
-- **Phase 1–4 核心 2 表**（消除 `im_media_object` 与 `im_media_storage_location` 的位置字段双写冗余，主物理位置归口 `im_media_object`；后续需要多副本迁移时再追加 `im_media_storage_location`）：
+- **核心主表 2 张**（主物理位置归口 `im_media_object`，消除位置字段双写冗余；多副本迁移按需扩展）：
 
 #### `im_media_object`
 
@@ -484,24 +484,23 @@ cheeseim:
 
 ---
 
-## 九、分阶段实施计划与验收标准
+## 九、能力分层与可配置业务策略
 
-| 阶段 | 核心交付 | 验收标准 |
-| --- | --- | --- |
-| **Phase 1：SPI 与本地闭环** | `common-core` `ObjectStorageProvider` SPI / `Registry` / `AttachmentTokenSigner`；`infra/object-storage-local`；共享 Provider TCK | 业务模块零存储 SDK 依赖；`verifyModuleDependencyGraphBoundary` 通过；Local Provider 通过 PUT/Multipart/Head/Range/Delete 契约测试 |
-| **Phase 2：S3 统一适配器** | `infra/object-storage-s3`（AWS SDK v2，支持内/外网双 endpoint、`path-style-access`、Presigned PUT/GET、Multipart、Range GET、健康探针） | 集成测试通过 MinIO（Testcontainers）及目标版本 Ceph RGW 实测；覆盖中断上传、重复完成与异常恢复 |
-| **Phase 3：`postdepot` 与表结构（已落地）** | `im_media_object` / `im_media_upload_session` DDL（PG/MySQL/Mongo）；`MediaRepository`；`postdepot` 上传状态机、Magic Bytes 探测、孤儿清理；`postdesk` `/api/im/media/**`（含批量下载） | 上传/完成幂等；伪造扩展名被 Magic Bytes 拦截；未绑定与已过期会话拒绝越权访问；`bootstrap-all` 单 JVM 联调打通 |
-| **Phase 4：IM 消息全链路集成（已落地）** | `postoffice` `attachmentToken` 本地零 RPC 验签；`postmaster` `MessageHistoryQueryService` 附件与撤回态查询；`postbook` 批量权限校验接入；`MessagePreviewResolver` 与 `OfflinePushEventFactory` 摘要规范化 | 单聊/普通群/超级群图片与文件端到端收发、断线重连拉取、撤回后禁下、非群成员 403 拦截；会话列表与离线推送无 JSON 泄露 |
-| **Phase 5：异步媒体处理与生产化** | `im_media_variant` / `im_media_task`；图片缩略图、视频封面生成；按负载拆独立 `media-worker`；CDN 回源鉴权与跨区异步复制演练 | 媒体处理积压或失败不影响实时消息链路；补齐 `docs/DISASTER_RECOVERY.md` 富媒体 RPO/RTO 验收记录 |
+### 9.1 已落地能力边界
 
----
+| 层次 | 关键组件与职责 |
+| --- | --- |
+| **存储 SPI 与适配器** | `common-core` `ObjectStorageProvider` SPI / `Registry` / `AttachmentTokenSigner`、`object-storage-local`、`object-storage-s3`（AWS SDK v2，支持双 endpoint、Presigned PUT/GET、Multipart、Range GET、启动 bucket 初始化与健康探针）及共享 Provider TCK |
+| **媒体服务与元数据表** | `im_media_object` / `im_media_upload_session` / `im_media_variant` / `im_media_task` DDL（PG/MySQL/Mongo）、`MediaRepository`、`postdepot` 上传状态机、Magic Bytes 探测、孤儿清理、异步缩略图 worker 与 `postdesk` `/api/im/media/**` 批授权入口 |
+| **IM 全链路集成** | `postoffice` `attachmentToken` 本地零 RPC 验签、`postmaster` `MessageHistoryQueryService` 附件与撤回态查询、`postbook` 批量权限校验、`MessagePreviewResolver` 与 `OfflinePushEventFactory` 摘要规范化 |
+| **按需生产扩展项** | 负载上量后独立拆出 `media-worker`、CDN 回源鉴权与跨区异步复制演练（补齐 `docs/DISASTER_RECOVERY.md` 富媒体 RPO/RTO 验收） |
 
-## 十、落地前需确认的业务策略
+### 9.2 可配置业务策略
 
-以下策略由配置承载，不固化在 SPI 中：
+以下策略由运行时配置承载，不固化在 SPI 中：
 
 1. 图片、语音、视频、普通文件的单文件大小上限与允许 MIME 白名单。
-2. 消息撤回后附件是否立即禁止新签发下载链接（默认建议：禁止）。
-3. 群成员退群/被踢后是否继续允许下载历史附件（默认跟随 `ConversationPermissionService` 实时策略：拒绝）。
-4. 头像是否使用独立公开 Bucket / CDN 缓存策略，与私密聊天附件隔离。
+2. 消息撤回后附件禁止新签发下载链接（默认关闭撤回消息下载）。
+3. 群成员退群/被踢后跟随 `ConversationPermissionService` 实时策略拒绝历史附件下载。
+4. 头像可使用独立公开 Bucket / CDN 缓存策略，与私密聊天附件隔离。
 5. 未引用孤儿对象的保留宽限期（默认 24 小时）及历史消息超期后物理对象的保留周期。

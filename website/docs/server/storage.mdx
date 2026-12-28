@@ -16,7 +16,11 @@ CheeseIM 将存储实现收敛在 `server/infra/storage-*` 四个模块中，以
 | `storage-jdbc` | 关系型共享内核 | jOOQ DDL 代码生成、全部业务与历史 JDBC Repository 实现、`SqlDialect` SPI、保留期清理调度器、共享 TCK 测试套件 |
 | `storage-postgres` | **主实现** | `PostgresSqlDialect`、`ON CONFLICT DO UPDATE ... WHERE` 单调更新、30 张表（25 业务 + 5 历史）DDL、32 路分区与 Citus 共置脚本 |
 | `storage-mysql` | 扩展实现 | `MySqlDialect`、`ON DUPLICATE KEY UPDATE` 批写适配与 32 路 KEY 分区脚本 |
-| `storage-mongo` | 扩展实现 | 双域 MongoDB Repository（业务集合 + 分块历史集合）与分片初始化脚本 |
+| `storage-mongo` | 扩展实现 | 双域 MongoDB Repository（业务集合 + 分块历史集合，BSON `Binary` 隔离在适配器内）与分片初始化脚本 |
+
+## 历史端口强契约
+
+`common-core` `MessageHistoryRepository` 将 11 个核心读写与映射方法声明为必需抽象方法（无静默返回 `0`/`null`/空集的默认实现）；查询与重放快照映射统一收口于 `MessageSlotSnapshotSupport`（单一 `receiverId` + 防御拷贝），拉取预算由 `MessagePullBudget` 统一控制。
 
 ## 保留期清理与锁隔离
 

@@ -2,8 +2,7 @@
 
 > 范围：`server/` 全模块（23 个子模块，Java 25 + Spring Boot 4.2 + Dubbo 3 + Gradle 9 + PostgreSQL 主存储（可扩展 MySQL / MongoDB）+ S3 / Local 对象存储 + Redis + Kafka + Consul）
 > 专题入口：存储与分片运维见 [STORAGE.md](STORAGE.md)，媒体与对象存储架构见 [MEDIA_STORAGE.md](MEDIA_STORAGE.md)，实测压测基线见 [BENCHMARKS.md](BENCHMARKS.md)，各模块边界见对应 `ARCH.md`，核心机制深度设计见各模块 `docs/DESIGN.md`。
-> 源码演进计划：[历史契约、消息链路与源码阅读体验执行单](SERVER_DESIGN_PLAN.md)（待实施，沿用本页架构决策）。
-> 错误码与恢复契约：公共错误码真源位于 `common-api` `ErrorCode` / `ErrorAction`（导出至 `contracts/errors/error-codes.json`），边缘层经 `HttpErrorMapper` / `GatewayErrorMapper` / `OpsErrorMapper` 统一映射并填充安全英文默认提示，客户端按 `ErrorAction` 恢复并本地化展示；验收证据见 [ERROR_HANDLING_PLAN.md](ERROR_HANDLING_PLAN.md)。
+> 错误码与恢复契约：公共错误码真源位于 `common-api` `ErrorCode` / `ErrorAction`（导出至 `contracts/errors/error-codes.json`，参考手册见 [website/docs/reference/error-codes.mdx](../../../website/docs/reference/error-codes.mdx)），边缘层经 `HttpErrorMapper` / `GatewayErrorMapper` / `OpsErrorMapper` 统一映射并填充安全英文默认提示，客户端按 `ErrorAction` 恢复并本地化展示。
 
 ---
 
@@ -60,7 +59,7 @@ flowchart LR
 
 | 边界 | 能确认的事实 | 失败与恢复 |
 | --- | --- | --- |
-| 发送受理 | `postoffice` 收到 INGRESS 发布确认后返回受理 ACK。消费端仍需复核群权限 | ACK 丢失时沿用原 `clientMsgId` 重试。受理量、持久提交量与拒绝量分别核账 |
+| 发送受理 | `postoffice` 收到 INGRESS 发布确认后返回受理 ACK。消费端仍需复核群权限 | ACK 丢失时沿用原 `clientMsgId` 重试。ACK 后群权限拒绝由 `postmaster` 持久化 `ControlEventType=7` 并尽力直推 `ContentType=7004` 向发送方收敛。受理量、持久提交量与拒绝量分别核账 |
 | 持久化 | `postmaster` 对持久消息按会话、发送者、客户端消息 ID 核对指纹。同一事务提交序号上界、消息、映射和附件元数据 | 提交前失败回滚。提交后建会话或发布失败，由入站重放恢复原序号、快照与成员版本。同身份不同指纹按冲突处理 |
 | 投递 | 单聊准备会话后发布 DELIVERY。普通群由 postmaster 消费 GROUP_FANOUT，按原成员版本与现行授权交集分页投递。超级群按序号拉取 | 历史事务不覆盖队列发布。下游发布确认后完成对应入站 inbox，重放可能重复传输。网关写成功、设备送达 ACK 与用户已读分别记录 |
 | 同步 | `postbook` 管理会话与用户水位，`postmaster` 在已提交上界内按可见范围查询历史 | 在线提示丢失后由授权端同步补拉。用户水位异步回写，需单独验证进程退出后最后一条消息仍可发现 |
@@ -71,14 +70,14 @@ flowchart LR
 
 | 能力域 | 核心实现与不变量 |
 | --- | --- |
-| **历史事务内原子 `seq` 与提交** | `IngressEventListener` 调用 `MessageHistoryRepository.commitBatch`，在历史库本地事务内按会话升序锁定 `im_conversation_sequence`（或 Mongo `conversation_sequence`），经无状态 `ConversationSeqAllocator` 依据已提交上界批量分号并同事务提交消息历史、附件与带 `payload_fingerprint` 的幂等映射；允许未提交空洞，禁止重复、回退与提前暴露 |
-| **可扩展存储与一致读视图** | PostgreSQL 主实现通过 `storage-jdbc` + `storage-postgres` 提供，`cheeseim.storage.type` + `enabled-domains` 支持 MySQL 8.0+、MongoDB（副本集多文档事务）与关系型物理拆库。`HistoryQueryService` 依据同一历史读视图的 `findCommittedMaxSeq` 钳制分页上界，消除异步落盘滞后与伪缺口猜测 |
-| **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存与 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
-| **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`LocalConnectionRegistry` 1024 分片锁 + 锁外远端 I/O；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor` 隔离重连风暴、`statusExecutor` 隔离状态命令、按连接分片有序池保序 `CHAT_SEND`）；在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
-| **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`postdesk` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存，`IngressEventListener` 批量复核群发送权限，版本化授权缓存归 `postbook` |
-| **会话同步、高水位与控制流** | `ConversationVersionCursor` + `appendBatch` 批量版本日志；`ReadSeq`/`DeliverySeq`/`UserMaxSeq` 走 Redis Lua + `ShardedAsyncBatchWriter` 微批合写（单 writer 停机上限 5s 匹配 30s 优雅停机）；活跃群部分已读免扫历史库；`ControlEventDeliveryScheduler` 16 桶并发批量 `claimBatch`/`markDeliveredBatch` 并复用预加载路由 |
-| **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport` 支持多连接、64 条二进制合帧与断链、超时分离熔断。`DeliveryEventListener` 将可重试失败项按目标键重新追加到投递队列，重试项可能晚于后续消息到达。`postbox` 使用独立双池，按厂商限制并发，处理结果不确定的尝试并摘除失效 Token |
-| **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 依赖图、包所有权与边界门禁 |
+| **历史事务内原子 `seq` 与提交** | `IngressEventListener` 调用 `MessageHistoryRepository.commitBatch`（11 项必需端口契约，无静默默认实现），在历史库本地事务内按会话升序锁定 `im_conversation_sequence`（或 Mongo `conversation_sequence`），经无状态 `ConversationSeqAllocator` 依据已提交上界批量分号并同事务提交消息历史、附件与带 `payload_fingerprint` 的幂等映射；`MessageSlotSnapshotSupport` 统一快照还原与防御拷贝，允许未提交空洞，禁止重复、回退与提前暴露 |
+| **可扩展存储与一致读视图** | PostgreSQL 主实现通过 `storage-jdbc` + `storage-postgres` 提供，`cheeseim.storage.type` + `enabled-domains` 支持 MySQL 8.0+、MongoDB（副本集多文档事务）与关系型物理拆库。`HistoryQueryService` 依据同一历史读视图的 `findCommittedMaxSeq` 钳制分页上界，并与 `postbook` 共享 `MessagePullBudget` 执行字节与条数预算裁剪 |
+| **群扩散分层与超大群通知** | `NORMAL_GROUP` 上限 500（超限事务内自动升 `SUPER_GROUP`），走 `GROUP_FANOUT` + `group_member_epoch` 不可变页缓存、`advanceUserMaxSeqBatch` 先于 `DELIVERY` 1,000 条合批写扩散；`SUPER_GROUP` 走读扩散 + `SuperGroupSeqNudgeService` 节流与游标轮转提示 |
+| **统一二进制协议与连接隔离** | TCP/WS 共享 `message_protocol.proto`；`MessageHandlerRegistry` 启动期重复命令 fail-fast；`ConnectionManager` 四阶段提升与 `LocalConnectionRegistry` 1024 分片锁；`BusinessMessageExecutor` 三池隔离（独立 `authExecutor`、`statusExecutor` 默认 `clamp(CPU*4, 16, 128)`、按连接分片有序池）；`MessageSendPipeline.forGateway` / `forDurableRecovery` 双工厂与在线路由 TTL 600s + `RouteHeartbeatBuffer` 分片抖动批刷 |
+| **无状态鉴权、限流与权限分离** | HS256 IM Token（双密钥轮换）+ Redis `HMGET` 单 RTT 撤销校验；`ApiRateLimitFilter` 验签后才放宽共享出口 IP 限额；`postdesk` 全部 Dubbo 引用禁自动重试并对只读热查询设 `actives=100`；`ConversationPermissionServiceImpl` 保持实时 fail-closed 零正授权缓存（`canAccess` 零冗余查库），`IngressEventListener` 批量复核群发送权限并通过 `IngressSendRejectionNotifier` 收敛 ACK 后群拒收，版本化授权缓存归 `postbook` |
+| **会话同步、高水位与控制流** | `ConversationVersionCursor` + `appendBatch` 批量版本日志；`ConversationVisibilityResolver.resolveAckWatermark` 热态直读 Redis 支撑 `ReadSeq`/`DeliverySeq` + `ShardedAsyncBatchWriter` 微批合写（单 writer 停机上限 5s 匹配 30s 优雅停机）；`PostCommitCacheInvalidator` 依赖最小 `CacheInvalidationRegion` 契约；活跃群部分已读免扫历史库；`ControlEventDeliveryScheduler` 16 桶并发批量 `claimBatch`/`markDeliveredBatch` 并复用预加载路由 |
+| **直连推流与离线信箱舱壁** | `NettyGatewayPushTransport` 支持多连接、64 条二进制合帧与断链、超时分离熔断。`DeliveryEventListener.deliverBatch` 六阶段拆解并经 `RequeueDecision` 与深拷贝重试元数据按目标键定向重投，重试项可能晚于后续消息到达。`postbox` 使用独立双池，按厂商限制并发，处理结果不确定的尝试并摘除失效 Token |
+| **队列与构建门禁** | Kafka 集群 `64/128` 分区、`CooperativeStickyAssignor`、`BatchMessageProcessingException(index)` 单条入 `.DLT`、`IdGenerator` 混入 Pod 熵；Gradle 9 项架构边界、代码规范与错误契约门禁 |
 
 ### 核心架构决策（ADR）
 
@@ -109,19 +108,17 @@ flowchart LR
 | Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 
-**实测边界**：当前已完成单机 10,000 TCP（PostgreSQL 17 `bootstrap-all` 与 6 微服务 MongoDB）及单机分布式集群 4 项 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+**实测边界**：当前已完成单机 10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T5 普通群（500 人 `9,963 delivery/s`）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
 
 ---
 
 ### 集群验收范围
 
-入站消费位点与会话跨页恢复已通过原版本专项复验。跨页恢复依赖持久同步点、持续同步和有效访问权限。持久同步点缺失且热状态同时丢失的情况仍需单独验证。
+入站消费位点与会话跨页恢复已通过专项复验。跨页恢复依赖持久同步点、持续同步和有效访问权限。持久同步点缺失且热状态同时丢失的情况仍需单独验证。
 
 - **负载与长稳**　分别验证高在线和高扇出。按实际 TCP / WS 比例阶梯加压，记录目标稳态、峰值回落和 24 小时持续运行结果。将普通群规模和多设备数纳入投递量估算。
 - **故障恢复**　在隔离集群逐项演练 Kafka 多 Broker 切主与分区重平衡、Redis Cluster 切换、历史库降速和网关中断。恢复后核对消费位点、重复发布、积压消退与水位回写。
 - **业务对账**　压测端独立保存消息身份、发送时成员快照与应收设备，分别核对队列受理、历史可读、设备接收和已读。按场景报告漏收、越权、重复可见、序号复用及未解释差异。
-
-[原负载模型和建议阈值](archive/MILLION_DAU_REMEDIATION.md#acceptance)供实验设计参考，具体门槛待业务分布校准。
 
 ## 四、待验项与演进条件
 
@@ -130,6 +127,6 @@ flowchart LR
 | 热会话拖慢同批冷会话 | 分别以集中、分散和混合流量压测，注入历史库降速再恢复 | 同时观测锁等待、实际批大小、INGRESS lag 与端到端 P99。`history_persist` 已包含在 `postmaster_orchestrate` 内。先核对批大小与连接预算 |
 | 提交后中断或重复发布 | 在历史提交后、下游发布后分别中断消费者并重放，覆盖群成员变更 | 同一身份只有一条可见历史，序号和原成员版本不变，越权用户无法补拉 |
 | 最后一条消息无法通过同步发现 | 禁用在线提示，停止后续发送，在用户水位回写前中断进程，分别测试保留和清空 Redis 后的重连 | 授权端能通过正常同步发现并拉取末条。若仅指定会话查询成功，仍须排查会话发现路径 |
-| 跨引擎事务差异 | 在真实 MySQL 和 MongoDB 副本集复跑并发重放、冲突回滚与拆分存储适用场景 | 各引擎分别记录证据。已有[隔离 PostgreSQL 回归记录](archive/MESSAGE_CONVERGENCE_PLAN.md)不能证明多机容量 |
+| 跨引擎事务差异 | 在真实 MySQL 和 MongoDB 副本集复跑并发重放、冲突回滚与拆分存储适用场景 | 各引擎分别记录证据；单机隔离 PostgreSQL 回归不能外推为多机容量 |
 
 运维端仍保留旧 Redis 序号键的查询与删除入口，详见 [OPS_CENTER.md](OPS_CENTER.md)。该键不参与分号，无法修复历史上界。新增广播索引、独立重试主题或读副本前，需先复现现有路径的瓶颈并验证故障恢复。

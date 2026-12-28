@@ -10,7 +10,7 @@ CheeseIM 采用「统一存储 SPI + PostgreSQL 主实现 + 业务/历史物理�
 </Intro>
 
 <YouWillLearn>
-- 领域层如何与 `jOOQ` / JDBC / MongoDB 彻底解耦
+- 领域层如何与 `jOOQ` / JDBC / MongoDB 彻底解耦，以及 `MessageHistoryRepository` 强制端口契约
 - 业务域（25 张表）与历史域（5 张表）的拆库边界
 - PostgreSQL 主实现的关键工程优化与 MySQL / MongoDB 扩展方式
 </YouWillLearn>
@@ -25,6 +25,11 @@ flowchart TB
     JDBC --> MySQL["storage-mysql (扩展)\nMySQL 8.0+ · 32路 KEY 分区"]
     Ports --> Mongo["storage-mongo (扩展)\nMongoDB 副本集 / 分片集群"]
 ```
+
+### 历史存储端口强制契约与快照归一化
+
+- **`MessageHistoryRepository` 11 项强制能力**：`common-core` 将 `commitBatch`、`findCommittedMaxSeq/Batch`、`findMinSeq`/`setMinSeq`、`findMappingByClientMessageId`、`findMappingsByServerMessageIds`、`findExistingSeqs`、`findMaxPersistedSeq` 等核心能力声明为必需抽象方法，移除无条件返回 `0`/`null`/空集的静默默认实现，保证任意存储适配器与测试替身显式兑现契约。
+- **统一快照映射与类型隔离**：领域快照 `MessageSlot` 统一单一 `receiverId` 与字节访问器，查询与重放映射收口于 `MessageSlotSnapshotSupport` 并执行防御拷贝；BSON `Binary` 等存储驱动类型严格限制在对应适配器模块内部。
 
 ### 按服务收敛存储域（`enabled-domains`）
 

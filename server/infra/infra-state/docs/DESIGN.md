@@ -23,10 +23,10 @@
 | `uc:read:{tag}` / `uc:max:{tag}` / `uc:unread:{tag}` | STRING | `7d` | `RedisConversationStateStore` | ~18 GB（主项） |
 | `conv:maxSeq:{cid}` / `conv:pubState:{cid}` | STRING | `7d` | `RedisConversationStateStore` | < 1 GB |
 | `uc:delivered:{uid}:{did}:{cid}` | STRING | `7d` | `RedisDeliveryStateStore` | ~5 GB |
-| `idem:message-send:*` / `idem:ingress-message:*` | HASH | `900s` | `RedisMessageSendInboxStore` / `RedisIngressMessageInboxStore` | ~3–4 GB |
+| `idem:message-send:*` / `idem:ingress-message:*` | HASH | `180s` | `RedisMessageSendInboxStore` / `RedisIngressMessageInboxStore` | ~1–1.5 GB |
 | `idem:delivery:*` | STRING | `120s`（+ 本地 L1 短路） | `RedisDeliveryDedupStore` | ~2–3 GB |
 | `cheese_im:auth:rev:{tag}` | HASH | `7d`（封禁 `PERSIST`） | `RedisTokenRevocationStore` | < 0.2 GB |
-| `cheese_im:push_state:{serverMsgId}` | HASH | `3600s` | `RedisPushStateStore` | ~1 GB |
+| `cheese_im:push_state:{serverMsgId}` | HASH | `300s` | `RedisPushStateStore` | ~0.2 GB |
 | `cheese_im:user_device_token:{uid}` / `token_active_time:*` | HASH / STRING | `30d` / `37d` | `DeviceTokenServiceImpl` | ~1 GB |
 
 百万 DAU 活跃数据合计约 **28–38 GB**，含主从副本与碎片冗余建议配置 **64–96 GB 级 Redis Cluster**（6–8 主分片 × 16 GB，强制 `database=0`）。

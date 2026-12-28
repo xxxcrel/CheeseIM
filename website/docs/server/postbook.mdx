@@ -164,8 +164,9 @@ flowchart TD
     CAP2 -->|"否"| DONE["透传消息与真实 coveredEndSeq / completed"]
 ```
 
+- **共享拉取预算（`MessagePullBudget`）**：`ConversationSyncServiceImpl.pullMessagesBySeqRanges` 与 `postmaster` 复用 `common-core` `MessagePullBudget` 执行统一字节估算（`256 + content + attr`）与续拉裁剪，确保跨模块预算边界完全一致。
 - **唯一可见水位真源（`ConversationVisibilityResolver`）**：
-  - 所有读路径严禁读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，必须经 `publishedMaxSeq` 钳制防止暴露未提交空洞。
+  - 所有读路径严禁读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，必须经 `publishedMaxSeq` 钳制防止暴露未提交空洞；状态 ACK 热路径（`CHAT_DELIVERY` / `CHAT_READ`）通过 `resolveAckWatermark` 直读 Redis 热水位，跳过冗余 `sync_point` 查库。
   - **超级群（`SUPER_GROUP`）无行支持**：忽略陈旧个人 `uc:max` / `sync_point.max_seq` 与遗留 `uc:unread`，直接按 `group_member_epoch` 可见版本区间校验 `conv:pubState`（未命中或越界时回源 `MessageHistoryQueryService.findMaxPersistedSeq/Batch`），活跃超级群成员即使无持久化 `UserConversation` 行亦可正常查询水位、补拉历史、推进已读与送达。
 - **精确未读与冷回算防击穿（`getConversationReadSnapshots`）**：
   - 普通会话优先读热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时，单次请求最多将 **20 个冷会话** 合并为一次 `MessageHistoryQueryService.countUnreadMessagesBatch`（禁重试）精确回算并 CAS 回填热状态。
@@ -226,7 +227,7 @@ sequenceDiagram
 
 | 权限服务 | 调用方与场景 | 缓存策略与不变量 |
 | --- | --- | --- |
-| **`ConversationPermissionServiceImpl`** | 会话详情/同步、已读/送达 ACK、历史拉取、`postdepot` 媒体下载鉴权 | **零正授权缓存，实时 fail-closed**：`s:`/`n:` 执行 O(1) 规范 ID 归属校验；`g:`/`ng:` 实时查 `group_member`（多群合并单次 `findInGroups` 走 `(user_id, group_id)` 覆盖索引）并校验 `group_member_epoch` 存在有效开放区间（`leftVersionExclusive == Long.MAX_VALUE`）；退群/踢人即时生效，DB 故障一律拒绝 |
+| **`ConversationPermissionServiceImpl`** | 会话详情/同步、已读/送达 ACK、历史拉取、`postdepot` 媒体下载鉴权 | **零正授权缓存，实时 fail-closed**：`s:`/`n:` 执行 O(1) 规范 ID 归属校验；`g:`/`ng:` 实时查 `group_member`（多群合并单次 `findInGroups` 走 `(user_id, group_id)` 覆盖索引）并校验 `group_member_epoch` 存在有效开放区间（`leftVersionExclusive == Long.MAX_VALUE`）；`canAccess` 专供仅需鉴权的 ACK/访问路径，免去冗余 `minSeq`/`deletedSeq` 查库；退群/踢人即时生效，DB 故障一律拒绝 |
 | **`MessageSendPermissionServiceImpl`** | `postoffice` / `postmaster` 单聊发送前校验 | **进程内单次聚合**：先查双向好友表/黑名单（被拉黑直接短路 `BLOCK` 跳过后续查询），再读目标全局 `receiveOpt` 与会话级 `receiveOpt`，消除网关多次往返 RPC |
 | **`GroupMessageSendPermissionServiceImpl`** | `postoffice` 单发送者 / `postmaster` 同群批量发送者校验 | **L1 + Single-Flight + L2 版本化缓存**：<br/>1) `GroupPermissionMetadataCache` 缓存群存在性、状态、`groupType` 与 `membershipVersion`（L1 `3s ± 20%` 抖动 + single-flight + L2 `30s` Redis），先验群状态防解散/封禁群命中旧缓存；<br/>2) 发送者快照按 `group:send-permission:v2:{group-send:<sha256>}:{membershipVersion}:{senderSha256}` 缓存在 Redis（TTL `30s`），同群共享 Redis Cluster hash tag 保证批量 `MGET` 同槽；成员变动递增 `membershipVersion` 使旧键自然隔离 |
 
@@ -251,7 +252,7 @@ flowchart LR
 3. **会话删除与并发创建串行化**：`ConversationSettingsMutationService.deleteConversation` 仅采信用户自身可证明进度单调写入 `deleted_seq`（绝不读取全局 `conv:maxSeq`，绝不修改 `max_seq`），事务前预写 `DEL:*` 阻断 `postmaster` 并发回写 `conv:view_ready`，事务回滚则在 `finally` 清理，提交后写入 `D:*`；消息驱动补建（`ensureSingleChatConversations` / `ensureGroupChatConversations`）在事务内先调用 `syncPointRepository.lockByKeys` 锁行串行化并发删建，再检验 `triggerSeq > max(deleted_seq, min_seq)` 阻断旧重放。
 4. **写后提交缓存失效（`PostCommitCacheInvalidator`）与防击穿**：
    - 所有缓存统一经 `common-core` `CacheStore` 创建 `CacheRegion`（用户资料/接收选项 `5min`、好友关系 `10min`、会话视图 `12h`）；`RedisCacheRegion` 内置进程内 single-flight 合并回源与 `≥ 10s` TTL 的 `±10%` 随机抖动。
-   - `PostCommitCacheInvalidator` 按区域隔离执行 `afterCommit` 失效，单区域失败不阻断其余区域，失败 key 合并进入有界指数退避重试队列并上报指标，绝不回滚已提交业务事务。
+   - `PostCommitCacheInvalidator` 仅依赖最小失效契约 `CacheInvalidationRegion`（`CacheRegion extends CacheInvalidationRegion`），按区域隔离执行 `afterCommit` 失效，单区域失败不阻断其余区域，失败 key 合并进入有界指数退避重试队列并上报指标，绝不回滚已提交业务事务。
 
 ---
 

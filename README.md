@@ -272,7 +272,7 @@ CheeseIM/
 ```
 
 ```bash
-cd server && ./gradlew check                              # Java 服务端测试 + 7 项架构边界与规范门禁
+cd server && ./gradlew check                              # Java 服务端测试 + 9 项架构边界与规范门禁
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI

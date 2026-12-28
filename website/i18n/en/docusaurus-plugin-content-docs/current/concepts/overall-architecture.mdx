@@ -6,13 +6,13 @@ description: How CheeseIM separates control and real-time traffic across seven s
 # Architecture and Postal Services <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM separates the **control plane** (HTTP and RPC) from the **real-time data plane** (TCP, WebSocket, and asynchronous processing). Seven services divide the work of a postal system. Seven build checks enforce the dependency boundaries of 23 Gradle modules.
+CheeseIM separates the **control plane** (HTTP and RPC) from the **real-time data plane** (TCP, WebSocket, and asynchronous processing). Seven services divide the work of a postal system. Nine build checks enforce the dependency boundaries, coding conventions, and error contracts of 23 Gradle modules.
 </Intro>
 
 <YouWillLearn>
 - Which requests use each plane
 - How the seven services divide responsibilities and which ones run without database connections
-- How seven build checks enforce the boundaries of 23 Java modules
+- How nine build checks enforce boundaries, conventions, and error contracts across 23 Java modules
 - When to use `all-in-one`, `standalone`, and `cluster`
 </YouWillLearn>
 
@@ -106,7 +106,7 @@ flowchart LR
 | **Postal services** | `postdesk`, `postbook`, `postdepot`, `postoffice`, `postmaster`, `postman`, `postbox` | HTTP, business logic, media, gateway, sequencing and fanout, direct delivery, and offline push |
 | **Runtime and operations** | `bootstrap-all`, `ops-cli`, `ops-center` | Single-JVM development, DLT operations, and internal administration |
 
-`server/build.gradle` defines seven architecture checks.
+`server/build.gradle` defines nine build-time checks (seven architecture boundary gates plus code conventions and error-handling gates).
 
 1. `verifyBusinessStorageArchitectureBoundary`: Forbids domain and business services from directly depending on `org.jooq.*`, `org.springframework.jdbc.*`, or `org.springframework.data.mongodb.*`.
 2. `verifyHistoryArchitectureBoundary`: Isolates message history storage implementations so history writes never leak into business services.
@@ -114,7 +114,9 @@ flowchart LR
 4. `verifyStateArchitectureBoundary`: Constrains Redis keyspace usage and state access boundaries.
 5. `verifyModuleDependencyGraphBoundary`: Prevents circular dependencies and illegal cross-layer module references.
 6. `verifyPackageOwnershipBoundary`: Enforces package ownership and centralized management of shared contracts.
-7. `verifyObjectStorageArchitectureBoundary` isolates object storage implementations from business logic.
+7. `verifyObjectStorageArchitectureBoundary`: Isolates object storage implementations from business logic.
+8. `verifyCodeConventions`: Enforces constructor injection, centralized module loggers, formatting, and style rules.
+9. `verifyErrorHandlingGates`: Verifies the cross-language public error-code catalog and edge error mapping contracts.
 
 ## 4. Deployment modes and capacity
 

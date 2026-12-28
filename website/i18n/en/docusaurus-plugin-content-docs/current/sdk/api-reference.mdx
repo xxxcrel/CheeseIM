@@ -56,5 +56,5 @@ All signatures below are verified against the repository source files `sdks/go/c
 ## Core Domain Types (`sdks/go/types`)
 
 - `types.Message`: Includes `Sequence`, `ClientMsgID`, `ServerMsgID`, `SenderID`, `ReceiverID`, `GroupID`, `ContentType`, `ChatType`, `Content`, `SendTime`, `Attributes`, and related fields.
-- `types.MessageDeliveryState`: `sending` / `broker_accepted` / `delivered` / `read`.
-- `types.ControlEventType`: `ControlEventReadAdvanced (1)`, `ControlEventMessageRevoked (2)`, `ControlEventTypingStarted (3)`, `ControlEventTypingStopped (4)`, `ControlEventDeliveryAdvanced (5)`.
+- `types.MessageDeliveryState`: `sending` / `broker_accepted` / `committed` / `delivered` / `read` / `failed`.
+- `types.ControlEventType`: `ControlEventReadAdvanced (1)`, `ControlEventMessageRevoked (2)`, `ControlEventTypingStarted (3)`, `ControlEventTypingStopped (4)`, `ControlEventDeliveryAdvanced (5)`, `ControlEventMessageSendRejected (7)` (paired with online `ContentTypeMessageSendRejected = 7004`).

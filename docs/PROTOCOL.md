@@ -20,7 +20,7 @@
 | 输入中 | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` |
 | 强制下线 | — | `ProtoForceLogoutNotify` |
 
-发送成功回执 `ProtoChatSendAck.accepted_state = CHAT_SEND_BROKER_ACCEPTED` 仅确认队列受理。持久消息由 `postmaster` 在历史事务内分配最终 `seq`，提交后再发布投递。已读水位由独立的已读命令推进。
+发送成功回执 `ProtoChatSendAck.accepted_state = CHAT_SEND_BROKER_ACCEPTED` 仅确认队列受理。持久消息由 `postmaster` 在历史事务内分配最终 `seq`，提交后再发布投递。若已获队列受理的群消息在 `postmaster` 权威权限复核中被拒绝（且无已提交历史映射），服务端持久化 `ControlEventTypeEnum.MESSAGE_SEND_REJECTED(7)` 并尽力向发送方在线推送 `CHAT_RECV`（`content_type = 7004`），客户端据此将消息状态收敛为 `failed`（离线端通过 `/api/im/conversations/control-events` 补齐）。已读水位由独立的已读命令推进。
 
 设备送达 ACK 只能在消息成功写入客户端持久化存储后发送。客户端必须持久化待确认的 `operationId + conversationId + maxDeliveredSeq`，以同一 operationId 重试，并在收到对应服务端响应后删除。
 

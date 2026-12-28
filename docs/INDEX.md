@@ -1,6 +1,6 @@
 # CheeseIM 文档地图
 
-> 全仓文档唯一入口。所有模块事实归各自 `ARCH.md`，阶段方案和验收记录按原版本归档。
+> 全仓文档唯一入口。所有模块事实归各自 `ARCH.md`，核心架构边界与待验项归口 `ASSESSMENT.md`。
 > 与代码冲突时以代码为准。
 
 ## 一、入口与通用 AI 开发规范
@@ -31,15 +31,13 @@
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | [七服务边界、消息确认与恢复、容量目标及待验项](../server/docs/architecture/ASSESSMENT.md) |
-| `server/docs/architecture/SERVER_DESIGN_PLAN.md` | [服务端源码设计与演进执行单](../server/docs/architecture/SERVER_DESIGN_PLAN.md)（待实施，含 20 张任务卡、100 项复核和验证命令） |
-| `server/docs/architecture/ERROR_HANDLING_PLAN.md` | [错误码、客户端国际化与日志实施单](../server/docs/architecture/ERROR_HANDLING_PLAN.md)（已落地，保留契约表与验收证据） |
 | `contracts/errors/error-codes.json` | 跨语言公共错误码契约真源（由 `:common-api:exportErrorCatalog` 导出，同步至 Go/TS SDK 与四端应用） |
 | `website/docs/reference/error-codes.mdx` | 公共错误码、HTTP 状态映射与 `ErrorAction` 恢复契约参考手册 |
 | `formal/README.md` | [TLA+ 运行入口](../formal/README.md) · [单聊入站提交、重放与发布模型及反例](../formal/ingress/README.md) |
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
-| `server/docs/architecture/BENCHMARKS.md` | [重构后 1 万 TCP 复测](../server/docs/architecture/BENCHMARKS.md#tcp-940bb8c7)、1w TCP PostgreSQL 17、6 微服务 MongoDB、分布式集群 Chaos 与[批量分号和历史持久化对照](../server/docs/architecture/BENCHMARKS.md#batch-write)、[PostgreSQL 热点竞争与百万行查重](../server/docs/architecture/BENCHMARKS.md#pg-contention) |
+| `server/docs/architecture/BENCHMARKS.md` | [最新 1 万 TCP 双模式与 P1（T4–T10 / P0-2）压测账本](../server/docs/architecture/BENCHMARKS.md)、历史 1w TCP / Chaos、[批量分号和历史持久化对照](../server/docs/architecture/BENCHMARKS.md#batch-write)与[PostgreSQL 热点竞争与百万行查重](../server/docs/architecture/BENCHMARKS.md#pg-contention) |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
@@ -110,26 +108,8 @@
 | `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/k6/verify-summary.test.mjs` | WS 设备集合对账与异常样本回归 |
-| `server/perf/tcp-1w/README.md` | WSL 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
+| `server/perf/tcp-1w/README.md` | 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
 | `server/perf/tcp-loadgen/runner_test.go` | TCP 压测器设备会话水位、回执处理及消息身份核账回归 |
-
-## 六、历史归档
-
-现行设计和待验项见[架构评估](../server/docs/architecture/ASSESSMENT.md)。
-
-<details>
-<summary>消息链路重构、专项复验与旧版容量计划</summary>
-
-| 文档 | 状态 | 原版本范围 |
-| --- | --- | --- |
-| [CONVERGENCE](../server/docs/architecture/archive/CONVERGENCE.md) | 过程 | 收敛方案与对照实验 |
-| [MESSAGE_CONVERGENCE_PLAN](../server/docs/architecture/archive/MESSAGE_CONVERGENCE_PLAN.md) | 过程 | 发送身份与历史事务交付及复测记录 |
-| [MILLION_DAU_REMEDIATION](../server/docs/architecture/archive/MILLION_DAU_REMEDIATION.md) | 过程 | 原链路整改计划与验收矩阵，集群容量仍待验收 |
-| [P0_01_ACCEPTANCE_REVIEW](../server/docs/architecture/archive/P0_01_ACCEPTANCE_REVIEW.md) | 过程 | 入站消费位点专项验收 |
-| [P0_02_IMPLEMENTATION](../server/docs/architecture/archive/P0_02_IMPLEMENTATION.md) | 过程 | 会话创建与删除重放专项实施 |
-| [P0_02_ACCEPTANCE_REVIEW](../server/docs/architecture/archive/P0_02_ACCEPTANCE_REVIEW.md) | 过程 | 会话恢复与续扫专项复验 |
-
-</details>
 
 ## 维护规则
 

@@ -272,7 +272,7 @@ CheeseIM/
 ```
 
 ```bash
-cd server && ./gradlew check                              # Java server tests + 7 architecture & convention gates
+cd server && ./gradlew check                              # Java server tests + 9 architecture & convention gates
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI

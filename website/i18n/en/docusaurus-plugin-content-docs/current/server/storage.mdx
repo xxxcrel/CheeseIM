@@ -16,7 +16,11 @@ CheeseIM consolidates all storage implementations into four `server/infra/storag
 | `storage-jdbc` | Shared relational core | jOOQ DDL code generation, all business and history JDBC Repository implementations, `SqlDialect` SPI, retention cleanup scheduler, and shared TCK test suite |
 | `storage-postgres` | **Primary implementation** | `PostgresSqlDialect`, monotonic `ON CONFLICT DO UPDATE ... WHERE` upserts, DDL for 30 tables (25 business + 5 history), 32-way partitioning, and Citus co-location scripts |
 | `storage-mysql` | Extension implementation | `MySqlDialect`, `ON DUPLICATE KEY UPDATE` batch write adapter, and 32-way KEY partitioning scripts |
-| `storage-mongo` | Extension implementation | Dual-domain MongoDB Repositories (business collections + chunked history collections) and sharding initialization scripts |
+| `storage-mongo` | Extension implementation | Dual-domain MongoDB Repositories (business collections + chunked history collections, keeping BSON `Binary` isolated inside the adapter) and sharding initialization scripts |
+
+## Mandatory History Port Contract
+
+`common-core` `MessageHistoryRepository` declares 11 core read, write, and mapping operations as mandatory abstract methods (with no silent `0`/`null`/empty defaults). Query and replay snapshot mapping is centralized in `MessageSlotSnapshotSupport` (single `receiverId` + defensive copies), and pull sizing is governed uniformly by `MessagePullBudget`.
 
 ## Retention Cleanup & Lock Isolation
 

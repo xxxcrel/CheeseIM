@@ -1,19 +1,19 @@
-# WSL 1w TCP 双模式压测手册（bootstrap-all vs 微服务）
+# 1w TCP 双模式压测手册（bootstrap-all vs 微服务）
 
-> 目标：在当前 WSL 环境对比单 JVM `bootstrap-all` 与 6 独立微服务在 **10,000 TCP 长连接（`:5148`）** 下的连接内存成本、稳态延迟（Broker ACK & 真实 E2E）与吞吐拐点。
+> 目标：在单机 Linux 环境下对比单 JVM `bootstrap-all` 与 6 独立微服务在 **10,000 TCP 长连接（`:5148`）** 下的连接内存成本、稳态延迟（Broker ACK & 真实 E2E）与吞吐拐点。
 
 ## 1. 目录结构
 
 - `server/perf/tcp-loadgen/` — 零外部依赖 Go TCP 压测器（严格对齐 `TcpEnvelopeCodecSupport` 32 字节帧头、16B `requestId`、Protobuf wire 与 `ImTokenService` HS256 离线签发，内置同机 E2E 延迟统计）。
 - `server/perf/tcp-1w/common.env` — 双模式共享环境变量与 JDK 25 自动探测。
-- `server/perf/tcp-1w/01-wsl-tune.sh` — WSL sysctl 调优与环境体检。
+- `server/perf/tcp-1w/01-wsl-tune.sh` — Linux 内核 `sysctl` 调优与环境体检脚本。
 - `server/perf/tcp-1w/02-start-all-in-one.sh` — 模式 A（`bootstrap-all`）构建/启停脚本。
 - `server/perf/tcp-1w/03-start-microservices.sh` — 模式 B（6 微服务）构建/顺序启停脚本。
-- `server/perf/tcp-1w/04-run-suite.sh` — 一键执行 `T0/T1/T2/T3`，自动抓取 Prometheus 快照、系统资源采样与 Mongo 守恒核对。
+- `server/perf/tcp-1w/04-run-suite.sh` — 一键执行 `T0/T1/T2/T3`，自动抓取 Prometheus 快照、系统资源采样与落库守恒核对。
 
 ## 2. 压测前准备
 
-### 2.1 WSL 调优与体检
+### 2.1 内核参数调优与体检
 
 ```bash
 ulimit -n 65536

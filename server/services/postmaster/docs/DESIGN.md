@@ -19,9 +19,9 @@ flowchart TD
 ```
 
 ### 核心一致性不变量
-1. **权限零越权与重放不回退**：群消息按 `(groupId, unique senderIds)` 批量校验成员与禁言态；被现行权限拒绝但命中同指纹已提交映射的重放恢复原快照与原 `membershipVersion`，未命中或指纹冲突精确抛出 `BatchMessageProcessingException(earliestOriginalIdx)` 仅隔离毒消息入 `.DLT`。
-2. **历史事务先提交后可见**：`commitBatch` 事务未提交时禁止推进任何热水位、会话视图或下游投递；事务提交后因后续发布失败释放 inbox 租约重放时，`commitBatch` 命中原映射直接恢复原 `seq`、快照与原版本，不分配第二号。
-3. **重放免疫**：`IngressMessageInboxStore` 维护单消息单 key Lua 租约（集群 900s TTL），配合历史库唯一键、`payloadFingerprint` 校验与 `postoffice` 投递去重实现端到端精确幂等。
+1. **权限零越权与重放不回退**：群消息按 `(groupId, unique senderIds)` 批量校验成员与禁言态；被现行权限拒绝但命中同指纹已提交映射的重放恢复原快照与原 `membershipVersion`，未命中则经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7` 并尽力直推 `ContentType=7004` 向发送方收敛，随后（及指纹冲突场景）通过 `CommitBatchOutcome` 迭代恢复前缀并精确抛出 `BatchMessageProcessingException(earliestOriginalIdx)` 仅隔离毒消息入 `.DLT`。
+2. **历史事务先提交后可见**：`commitBatch` 事务未提交时禁止推进任何热水位、会话视图或下游投递；事务提交后经 `runPostCommitPipeline` 更新热状态并编排下游，若因后续发布失败释放 inbox 租约重放，`commitBatch` 命中原映射直接恢复原 `seq`、快照与原版本，不分配第二号。
+3. **重放免疫**：`IngressMessageInboxStore` 维护单消息单 key Lua 租约（集群 180s TTL），配合历史库唯一键、`payloadFingerprint` 校验与 `postoffice` 投递去重实现端到端精确幂等。
 
 ---
 
@@ -46,7 +46,7 @@ flowchart TD
 
 | 群类型 | 判定边界 | 扩散策略 |
 | --- | --- | --- |
-| `NORMAL_GROUP` | 成员数 ≤ 500（超限在 `GroupMembershipCommandServiceImpl` 事务内自动升格 `SUPER_GROUP`） | 异步写扩散：`INGRESS` 仅写紧凑 `GROUP_FANOUT` 任务（key=`g:{groupId}`）；`GroupFanoutEventListener` 按 `group_member_epoch` 不可变快照分页（200 人/页，带 30s 本地页缓存），批量推进成员 `maxSeq`/未读，并按 1,000 条合批投递 `DELIVERY`（key=`g:{groupId}:{memberId}` 打散热点） |
+| `NORMAL_GROUP` | 成员数 ≤ 500（超限在 `GroupMembershipCommandServiceImpl` 事务内自动升格 `SUPER_GROUP`） | 异步写扩散：`INGRESS` 仅写紧凑 `GROUP_FANOUT` 任务（key=`g:{groupId}`）；`GroupFanoutEventListener` 按 `group_member_epoch` 不可变快照分页（200 人/页，带 30s 本地页缓存，多页经 `processMultiPageJob` 续跑），严格先 `advanceUserMaxSeqBatch` 推进成员 `maxSeq`/未读，再按 1,000 条合批投递 `DELIVERY`（key=`g:{groupId}:{memberId}` 打散热点） |
 | `SUPER_GROUP` | 成员数 > 500 或显式创建的超级群 | 读扩散：不进 `GROUP_FANOUT` / `DELIVERY`，仅持久化并推进会话 `maxSeq`；辅以 `SuperGroupSeqNudgeService` 异步推送轻量 `SEQ_NUDGE`（`needHistory=false, needUnreadCount=false, needOfflinePush=false`） |
 
 - **超大群游标轮转**：`SuperGroupSeqNudgeService` 按群节流（默认 2,000ms），单轮默认最多扫描 20 页（4,000 人），并通过 `BoundedLocalCache<String, NudgeCursor>` 记录未扫完的下一页游标，在下个节流窗继续向后轮转覆盖全群成员（直至扫描到尾部绕回），消除 2,000+ 成员永久收不到水位提示的问题。

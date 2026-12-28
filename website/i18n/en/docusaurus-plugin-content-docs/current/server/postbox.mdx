@@ -178,7 +178,7 @@ sequenceDiagram
 
 | Redis Key | Type | Default TTL | Fields & Encoding |
 | --- | --- | --- | --- |
-| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s` (`modules/postbox.yml`) | `state:{userId}` holds `DeliveryState`;<br/>`attempt:{userId}` holds `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
+| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s` (`300s` in cluster) | `state:{userId}` holds `DeliveryState`;<br/>`attempt:{userId}` holds `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
 | `cheese_im:push_daily_quota:{yyyy-MM-dd}:{userId}` | STRING | Until next UTC midnight | Daily reserved push count; atomically incremented/decremented via Lua only when `maxDailyCount > 0` |
 
 ### 3.2 Lease State Machine & Fencing Semantics
@@ -305,7 +305,7 @@ flowchart TD
 | `cheeseim.queue.consumer.max-attempts` | `6` | `6` | No | Total attempts (5 retries spanning `20s > 15s` `AMBIGUOUS` lease) |
 | `cheeseim.queue.consumer.retry-interval-millis` | `4000` | `4000` | No | Retry delay (explicitly preserved in cluster profile) |
 | `cheeseim.push-state.lease-ms` | `15000` | `15000` | No | `CLAIMED` and `AMBIGUOUS` cooldown lease duration (ms) |
-| `cheeseim.push-state.ttl-seconds` | `3600` | `3600` | No | TTL for `cheese_im:push_state:{serverMsgId}` (s) |
+| `cheeseim.push-state.ttl-seconds` | `3600` | `300` | No | TTL for `cheese_im:push_state:{serverMsgId}` (s; tightened in cluster mode to bound high-throughput Redis memory) |
 | `cheeseim.push-state.max-attempts` | `3` | `3` | No | State-machine retry cap per `(serverMsgId, userId)` |
 | `cheeseim.push.executor.batch-core/max-pool-size` | `64 / 128` | `64 / 128` | No | Batch orchestration pool (queue `1024`) |
 | `cheeseim.push.executor.core/max-pool-size` | `64 / 128` | `64 / 128` | No | Vendor dispatch pool (queue `512`) |

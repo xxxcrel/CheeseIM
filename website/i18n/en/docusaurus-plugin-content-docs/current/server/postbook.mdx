@@ -164,8 +164,9 @@ flowchart TD
     CAP2 -->|"No"| DONE["Return messages with real coveredEndSeq / completed"]
 ```
 
+- **Shared pull budget (`MessagePullBudget`)**: `ConversationSyncServiceImpl.pullMessagesBySeqRanges` shares `common-core` `MessagePullBudget` with `postmaster` for unified byte estimation (`256 + content + attr`) and continuation trimming across modules.
 - **Single visibility source of truth (`ConversationVisibilityResolver`)**:
-  - Read paths never read `ConversationSequenceRepository.getMaxSeq` (uncommitted upper bound); all reads clamp to `publishedMaxSeq`.
+  - Read paths never read `ConversationSequenceRepository.getMaxSeq` (uncommitted upper bound); all reads clamp to `publishedMaxSeq`. On the `CHAT_DELIVERY` / `CHAT_READ` ACK hot path, `resolveAckWatermark` reads hot Redis watermarks directly to skip redundant `sync_point` DB queries.
   - **Row-less `SUPER_GROUP` support**: Ignores stale per-user `uc:max` / `sync_point.max_seq` and legacy `uc:unread`, validating `conv:pubState` against `group_member_epoch` visible version ranges (falling back to `MessageHistoryQueryService.findMaxPersistedSeq/Batch`). Active supergroup members can query watermarks, pull history, and ACK read/delivery even without a persisted `UserConversation` row.
 - **Batched cold unread recount (`getConversationReadSnapshots`)**:
   - Regular conversations read hot unread counts first (including exact `0`). When hot unread is missing and `maxSeq > readSeq`, up to **20 cold conversations** per request are coalesced into a single `MessageHistoryQueryService.countUnreadMessagesBatch` (`retries = 0`) call and backfilled via CAS `warmUnreadState`.
@@ -224,7 +225,7 @@ sequenceDiagram
 
 | Permission Service | Callers & Scope | Caching Strategy & Invariants |
 | --- | --- | --- |
-| **`ConversationPermissionServiceImpl`** | Conversation reads/sync, read/delivery ACK, history pull, `postdepot` download auth | **Zero positive caching, real-time fail-closed**: O(1) canonical ownership check for `s:/n:`; live `group_member` query (`findInGroups` using `(user_id, group_id)` covering index) plus open `group_member_epoch` check (`leftVersionExclusive == Long.MAX_VALUE`) for `g:/ng:`. Kicks/leaves take effect immediately; storage errors deny |
+| **`ConversationPermissionServiceImpl`** | Conversation reads/sync, read/delivery ACK, history pull, `postdepot` download auth | **Zero positive caching, real-time fail-closed**: O(1) canonical ownership check for `s:/n:`; live `group_member` query (`findInGroups` using `(user_id, group_id)` covering index) plus open `group_member_epoch` check (`leftVersionExclusive == Long.MAX_VALUE`) for `g:/ng:`; `canAccess` serves pure authorization paths (such as ACK) without redundant `minSeq`/`deletedSeq` DB queries. Kicks/leaves take effect immediately; storage errors deny |
 | **`MessageSendPermissionServiceImpl`** | `postoffice` / `postmaster` direct-chat send gate | **In-process single aggregation**: Checks blacklist first (short-circuiting `BLOCK` before fetching receive options), then loads target global and conversation receive options in one Dubbo RPC |
 | **`GroupMessageSendPermissionServiceImpl`** | `postoffice` single-sender / `postmaster` batched per-group send gate | **L1 + Single-Flight + L2 versioned cache**:<br/>1) `GroupPermissionMetadataCache` caches group existence, status, `groupType`, and `membershipVersion` (L1 `3s ± 20%` jitter + single-flight + L2 `30s` Redis) and verifies group status first;<br/>2) Per-sender snapshots cache under `group:send-permission:v2:{group-send:<sha256>}:{membershipVersion}:{senderSha256}` (TTL `30s`), sharing a per-group Redis Cluster hash tag for single-slot batch `MGET`; membership mutations bump `membershipVersion` to isolate stale keys naturally |
 
@@ -249,7 +250,7 @@ flowchart LR
 3. **Delete vs. message-driven creation serialization**: `ConversationSettingsMutationService.deleteConversation` records `deleted_seq` solely from the user's own provable progress (never reading global `conv:maxSeq` or mutating `max_seq`), pre-writes `DEL:*` before commit to block concurrent `conv:view_ready` writes (cleaning up in `finally` on rollback), and writes `D:*` after commit. Message-driven creation locks `sync_point` rows (`lockByKeys`) inside the write transaction and enforces `triggerSeq > max(deleted_seq, min_seq)`.
 4. **Post-commit cache invalidation & stampede protection**:
    - All business caches go through `common-core` `CacheStore` (`CacheRegion`: user profile/receiveOpt `5m`, friendships `10m`, conversation views `12h`); `RedisCacheRegion` embeds in-process single-flight coalescing and `±10%` TTL jitter for TTLs `≥ 10s`.
-   - `PostCommitCacheInvalidator` isolates invalidations per region after commit, coalescing failed `(region, key)` entries into a bounded exponential-backoff retry queue without rolling back committed transactions.
+   - `PostCommitCacheInvalidator` depends only on the minimal `CacheInvalidationRegion` contract (`CacheRegion extends CacheInvalidationRegion`), isolating invalidations per region after commit and coalescing failed `(region, key)` entries into a bounded exponential-backoff retry queue without rolling back committed transactions.
 
 ---
 

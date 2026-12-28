@@ -10,7 +10,7 @@ CheeseIM follows a "Unified Storage SPI + Primary PostgreSQL Implementation + Ph
 </Intro>
 
 <YouWillLearn>
-- How the domain layer stays fully decoupled from `jOOQ` / JDBC / MongoDB
+- How the domain layer stays fully decoupled from `jOOQ` / JDBC / MongoDB and enforces the mandatory `MessageHistoryRepository` port contract
 - Physical separation of business storage (25 tables) and history storage (5 tables)
 - Key engineering optimizations in the primary PostgreSQL implementation and how to switch to MySQL / MongoDB
 </YouWillLearn>
@@ -25,6 +25,11 @@ flowchart TB
     JDBC --> MySQL["storage-mysql (Extension)\nMySQL 8.0+ · 32-way KEY Partitioning"]
     Ports --> Mongo["storage-mongo (Extension)\nMongoDB Replica Set / Sharded Cluster"]
 ```
+
+### Mandatory History Port Contract and Normalized Snapshots
+
+- **11 mandatory `MessageHistoryRepository` operations**: `common-core` declares `commitBatch`, `findCommittedMaxSeq/Batch`, `findMinSeq`/`setMinSeq`, `findMappingByClientMessageId`, `findMappingsByServerMessageIds`, `findExistingSeqs`, and `findMaxPersistedSeq` as mandatory abstract methods without silent `0`/`null`/empty defaults, ensuring every storage adapter and test double explicitly honors the contract.
+- **Unified snapshot mapping and driver isolation**: Domain `MessageSlot` uses a single `receiverId` and byte-payload accessor, with query and replay mapping centralized in `MessageSlotSnapshotSupport` using defensive copies. Storage-specific types such as BSON `Binary` stay strictly inside their adapter modules.
 
 ### Per-Service Storage Domain Scoping (`enabled-domains`)
 

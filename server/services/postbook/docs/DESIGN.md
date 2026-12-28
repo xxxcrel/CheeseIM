@@ -14,7 +14,7 @@
   - 普通群建群及新增成员时，由 `GroupMembershipCommandServiceImpl` 在同一本地事务内直接调用 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 经 `createIfAbsentBatch` 批量建会话并统一调用 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 批量推进成员游标与写入日志，消除跨 RPC 故障窗口及 500 人建群单事务 O(N) 串行往返。
 - **增量同步与防放大边界**：
   - `ConversationVersionSyncCoordinator` 校验客户端 `(versionId, version, idHash)`：命中连续窗口则仅下发增量 `insert/update/delete` 与 `readStateChangedConversationIds`，否则回退全量快照；
-  - `ConversationSyncServiceImpl.resolveVisibleConversationIds` 直接调用单次 `getAllConversations` 消除重复 `findInGroups` 双查；冷未读回算合并为单次 `countUnreadMessagesBatch`（单次 ≤ 20 会话，禁 Dubbo 重试）；`pullMessagesBySeqRanges` 强制 50 会话 / 1,000 条上限与 `retries=0`。
+  - `ConversationSyncServiceImpl.resolveVisibleConversationIds` 直接调用单次 `getAllConversations` 消除重复 `findInGroups` 双查；冷未读回算合并为单次 `countUnreadMessagesBatch`（单次 ≤ 20 会话，禁 Dubbo 重试）；`pullMessagesBySeqRanges` 强制 50 会话 / 1,000 条上限与 `retries=0`，并与 `postmaster` 共享 `MessagePullBudget` 统一执行字节预算与续拉裁剪。
 
 ### 同步自愈的有界续扫
 
@@ -42,6 +42,7 @@ flowchart LR
     Push -->|离线/失败| Comp["保留 PENDING 交由 postman 补偿"]
 ```
 
+- **ACK 热路径零冗余查库**：`DeliveryStateServiceImpl` / `ReadStateServiceImpl` 校验访问权走 `ConversationPermissionServiceImpl.canAccess`（免去冗余 `minSeq`/`deletedSeq` 查询），并通过 `ConversationVisibilityResolver.resolveAckWatermark` 直读 Redis 热水位，跳过常规 `sync_point` 查库。
 - **群聊已读零历史扫描**：`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读同步调用 `postmaster` 精确回算未读；**群聊部分已读直接跳过历史块扫描**，交由 `maxSeq - readSeq` 估算与按需快照回算，阻断活跃大群成员已读风暴击穿历史库；群已读通知只同步阅读者本人多端，不广播全群。
 - **单聊送达热点打散与可靠性**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点；写 outbox 异常直接上抛触发 `ShardedAsyncBatchWriter` 退避重试，绝不吞错丢弃离线发件人回执。
 - **写后缓冲停机契约**：全部 `ShardedAsyncBatchWriter`（`ReadSeq` / `DeliverySeq` / `ReadStateAsyncEvent` / `DeliveryNotification` / `ControlEventDelivered`）单 writer 停机等待上限统一收敛为 `5s`，确保多 writer 顺序排空总耗时严格落在 K8s 30s 优雅停机窗口内；`ReadStateAsyncEventWriter` 批内单条 DB 写入失败时对失败子集有限重投（最多 3 次），不静默丢失。
@@ -61,5 +62,5 @@ flowchart LR
 
 ## 四、缓存一致性与防击穿设计
 
-- **写后提交失效**：所有领域写操作遵循“先 DB 事务，后缓存失效”，经 `PostCommitCacheInvalidator` 注册在事务 `afterCommit` 阶段执行区域化失效与退避补偿，杜绝脏读。
+- **写后提交失效**：所有领域写操作遵循“先 DB 事务，后缓存失效”，经 `PostCommitCacheInvalidator` 按最小失效契约 `CacheInvalidationRegion` 注册在事务 `afterCommit` 阶段执行区域化失效与退避补偿，杜绝脏读。
 - **防穿透/击穿/雪崩**：`RedisCacheRegion` 内置进程内 `ConcurrentHashMap<String, CompletableFuture<T>>` single-flight 合并热 key 失效并发回源，并对 ≥ 10s 的 TTL 自动施加 ±10% 随机抖动防止缓存同时到期雪崩。

@@ -40,7 +40,8 @@ flowchart LR
 
 - **快路径隔离**：`HeartbeatMessageHandler.tryHandleFastPath` 校验本地已认证态且距上次服务端撤销检查未超过 60s 时，**直接在 EventLoop 原地回写 `pong`** 并把路由续期投递到 `RouteHeartbeatBuffer`，零线程池切换。
 - **认证与发送隔离**：`AUTH` 进入 `authExecutor`（配合 `AuthAdmissionLimiter` 令牌桶，集群默认 5,000/s），即使发生重连风暴也不会阻塞已在线用户的 `CHAT_SEND`。
-- **状态信令与强序消息隔离**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor` 并发池，避免同步业务 RPC 阻塞同一条连接上的 `CHAT_SEND`；队列满时立即 fail-fast 返回 `1902 SERVICE_UNAVAILABLE`。
+- **状态信令与强序消息隔离**：`CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` 走 `statusExecutor` 并发池（默认 `clamp(CPU * 4, 16, 128)` 线程），避免同步业务 RPC 阻塞同一条连接上的 `CHAT_SEND`；队列满时立即 fail-fast 返回 `1902 SERVICE_UNAVAILABLE`。
+- **命令注册表 fail-fast**：所有网关命令处理器经 `MessageHandlerRegistry` 统一登记，启动期若发现同一 `CommandType` 重复注册立即抛出异常。
 - **公/内网 I/O 隔离**：`GatewayPushServer`（`:5149`）使用独立的 `gateway-push-io` EventLoopGroup 与 `1MB / 4MB` 写水位，集群模式强制校验 `authToken`。
 
 ---
@@ -70,7 +71,7 @@ stateDiagram-v2
 
 ## 4. 四阶段认证与“防僵尸连接复活”
 
-`AUTH` 流程把耗时的远端 I/O 全部移出本地锁，同时用第 3 步“锁内身份复核”防止**认证比断连慢**导致已关闭连接被错误注册进路由表：
+`AUTH` 流程把耗时的远端 I/O 全部移出本地锁，`ConnectionManager.addConnection` 将其拆为四个显式阶段（预检 `PrecheckOutcome` → 租约/路由抢占 `ClaimOutcome` → 锁内提升 `CommitOutcome` → 锁外收尾 `finalizePromotion`），并在回滚时校验活跃连接实例守卫，防止**认证比断连慢**导致已关闭连接复活或误删新连接路由：
 
 ```mermaid
 sequenceDiagram

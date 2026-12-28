@@ -33,7 +33,7 @@ All routes below are verified directly against the source code under `server/ser
 | `GET` | `/api/im/conversations/ids` | Fetch all conversation IDs for the current user |
 | `GET` | `/api/im/conversations/ids/hash` | Fetch the digest hash of the conversation ID list |
 | `GET` | `/api/im/conversations/sync/incremental` | Incrementally sync conversation changes via a version cursor |
-| `GET` | `/api/im/conversations/control-events` | Paginate reliable control events (read/delivery/revoke) by user cursor |
+| `GET` | `/api/im/conversations/control-events` | Paginate reliable control events (read/delivery/revoke/post-ACK send rejection) by user cursor |
 | `GET` | `/api/im/conversations/max-seqs` | Fetch the latest server `maxSeq` for each conversation |
 | `GET` | `/api/im/conversations/read-snapshots` | Fetch read seq, max seq, and unread count snapshots per conversation |
 | `GET` | `/api/im/conversations/not-notify` | List muted (do-not-disturb) conversation IDs |

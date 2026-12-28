@@ -40,7 +40,8 @@ flowchart LR
 
 - **Fast-path isolation**: When `HeartbeatMessageHandler.tryHandleFastPath` confirms that the connection is authenticated locally and the last server-side revocation check was within 60s, it **writes `pong` directly on the EventLoop** and queues route renewal in `RouteHeartbeatBuffer`, with no executor handoff.
 - **Authentication and send isolation**: `AUTH` enters `authExecutor` (with the `AuthAdmissionLimiter` token bucket, defaulting to 5,000/s in cluster mode), so reconnect storms do not block `CHAT_SEND` for users who are already online.
-- **Status-signal and ordered-message isolation**: `CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` use the concurrent `statusExecutor` pool so synchronous business RPCs do not block `CHAT_SEND` on the same connection. A full queue fails fast with `1902 SERVICE_UNAVAILABLE`.
+- **Status-signal and ordered-message isolation**: `CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` use the concurrent `statusExecutor` pool (default `clamp(CPU * 4, 16, 128)` threads) so synchronous business RPCs do not block `CHAT_SEND` on the same connection. A full queue fails fast with `1902 SERVICE_UNAVAILABLE`.
+- **Fail-fast command handler registry**: All gateway command handlers are registered in `MessageHandlerRegistry`, which fails fast at startup if duplicate handlers register for the same `CommandType`.
 - **Public and internal I/O isolation**: `GatewayPushServer` (`:5149`) uses a separate `gateway-push-io` EventLoopGroup and `1MB / 4MB` write watermarks. Cluster mode requires validation of `authToken`.
 
 ---
@@ -70,7 +71,7 @@ stateDiagram-v2
 
 ## 4. Four-Stage Authentication and Zombie-Connection Prevention
 
-The `AUTH` flow moves all slow remote I/O outside local locks. The identity recheck under lock described in section 3 prevents a connection that disconnects during slow authentication from being incorrectly registered in the route table:
+The `AUTH` flow moves all slow remote I/O outside local locks. `ConnectionManager.addConnection` structures it into four explicit stages (precheck `PrecheckOutcome` → lease/route claim `ClaimOutcome` → locked promotion `CommitOutcome` → unlocked `finalizePromotion`) with an active-instance guard on rollback, preventing a connection that disconnects during slow authentication from reviving or deleting a newer connection's route:
 
 ```mermaid
 sequenceDiagram

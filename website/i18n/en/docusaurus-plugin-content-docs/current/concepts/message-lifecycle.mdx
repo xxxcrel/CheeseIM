@@ -60,7 +60,7 @@ sequenceDiagram
 ## 2. Five Key Stages
 
 1. **Ingress and acceptance (`postoffice`)**: The gateway overwrites `senderId` with the authenticated session's `userId`, clears client-spoofed `ProtoMessageOptions` policy flags, and uses [Message Send Pipeline](/docs/concepts/message-send-pipeline) for idempotent `send-inbox` claiming, permission checks, and non-blocking `INGRESS` publication. The Broker ACK is followed by `CHAT_SEND_ACK`.
-2. **Ingress processing (`postmaster`)**: Batch-claim inbox leases and recheck group send permissions. Persistent messages are partitioned by canonical conversation ID.
+2. **Ingress processing (`postmaster`)**: Batch-claim inbox leases and recheck group send permissions. Persistent messages are partitioned by canonical conversation ID. If a broker-accepted group message fails the authoritative permission recheck without an existing committed history mapping, `postmaster` persists `ControlEventType=7 (MESSAGE_SEND_REJECTED)` and best-effort pushes `CHAT_RECV(content_type=7004)` so the sender converges to `failed`.
 3. **History commit and delivery publication (`postmaster`)**: `commitBatch` writes sequencing, history, identity mappings, and attachment metadata in the same transaction. After commit, it prepares the one-to-one conversation or triggers group fanout, then publishes `DELIVERY`.
 4. **Batched online direct push (`postman` → `postoffice`)**: `postman` batch-queries online route snapshots for targets, groups frames by `gatewayNode` (up to 64 messages per frame), and pushes directly to the target `postoffice`.
 5. **Offline fallback (`postman` → `postbox`)**: For offline targets or targets with terminal direct-push failure, eligible work is forwarded through `OfflinePushEventProducer` to `postbox` for delivery through one of five vendor push providers.
@@ -89,8 +89,8 @@ sequenceDiagram
 When a client reconnects or opens a conversation, it converges state in this order:
 
 1. **Incremental conversation sync**: Call `GET /api/im/conversations/sync/incremental` to fetch changed conversations by cursor.
-2. **Control-event recovery**: Call `GET /api/im/conversations/control-events` to catch up on read, delivery, and revoke events from the offline period.
-3. **Pull missing sequence intervals**: Compare local intervals with server `max-seqs`, then call `POST /api/im/conversations/sync/pull` for missing messages in `[beginSeq, endSeq]`. Each response is capped by `MAX_TOTAL_PULLED_MESSAGES = 500`; use `coveredEndSeq` and `completed` to track pagination progress.
+2. **Control-event recovery**: Call `GET /api/im/conversations/control-events` to catch up on read, delivery, revoke, and post-ACK send-rejection events from the offline period.
+3. **Pull missing sequence intervals**: Compare local intervals with server `max-seqs`, then call `POST /api/im/conversations/sync/pull` for missing messages in `[beginSeq, endSeq]`. `postbook` and `postmaster` share `MessagePullBudget` to enforce the unified 500-message / 2 MiB budget per call; use `coveredEndSeq` and `completed` to track pagination progress.
 
 ## 4. ACK and Message-State Mechanisms
 
@@ -105,6 +105,7 @@ When a client reconnects or opens a conversation, it converges state in this ord
 stateDiagram-v2
     [*] --> sending: Client calls SendText
     sending --> broker_accepted: Receive CHAT_SEND_ACK (with serverMsgId)
+    broker_accepted --> failed: Receive async rejection (CHAT_RECV 7004 / ControlEvent 7)
     broker_accepted --> delivered: Receive peer CHAT_DELIVERY (deliveredSeq >= msg.seq)
     delivered --> read: Receive peer CHAT_READ (readSeq >= msg.seq)
     broker_accepted --> read: Receive peer CHAT_READ directly (readSeq >= msg.seq)

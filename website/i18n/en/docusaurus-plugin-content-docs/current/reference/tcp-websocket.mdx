@@ -21,12 +21,13 @@ CheeseIM strictly prohibits downgrading to JSON command bodies: both TCP and Web
 | --- | --- | --- | --- |
 | Connection Auth | `ProtoAuthRequest` | `ProtoAuthResponse` | First frame upon connecting, carrying a short-lived HS256 IM token |
 | Heartbeat | `HEARTBEAT` | `HEARTBEAT` | Keeps the connection alive and renews the 600s online route TTL |
-| Send Message | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` upstream, `CHAT_SEND_ACK` acknowledges queue acceptance, `CHAT_RECV` downstream |
+| Send Message | `ProtoMessage` | `ProtoChatSendAck` / `ProtoMessage` | `CHAT_SEND` upstream, `CHAT_SEND_ACK` acknowledges queue acceptance, `CHAT_RECV` downstream (including `content_type=7004` for async group send-rejection convergence) |
 | Device Delivery | `ProtoChatDeliveryAckCommand` | `ProtoChatDeliveryNotify` | Reports `maxDeliveredSeq` with a stable `opId` after local persistence |
 | Read Receipt | `ProtoChatReadCommand` | `ProtoChatReadNotify` | Advances conversation `readSeq` and syncs across devices |
 | Revoke Message | `ProtoChatRevokeCommand` | `ProtoChatRevokeNotify` | Requests revocation within the revoke window and generates a tombstone |
 | Typing Indicator | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` | Pure in-memory ephemeral state (default TTL 4s) |
 | Force Logout | — | `ProtoForceLogoutNotify` | Sent before closing the connection on ban, kickoff, or same-platform eviction |
+| Graceful Drain | — | `ProtoServerGoAwayNotify` | Sent in paced batches (`SERVER_GOAWAY(38)`) during node drain to guide jittered client reconnects |
 
 ## `ProtoMessageOptions` Enforcement Matrix
 

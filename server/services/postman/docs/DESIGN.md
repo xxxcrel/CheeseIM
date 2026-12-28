@@ -21,7 +21,7 @@ flowchart LR
 
 - **批量路由聚合**：整批去重收集收件人与单聊发件同步方 `userId`，经 `OnlineRouteService.findByUsers`（Redis Cluster 异步扇出）单轮拉齐在线路由，读到过期路由时由后台守护池异步清理，不阻塞投递热线程。
 - **非阻塞发件人同步**：单聊多端发件人同步（`senderSync`）使用异步 `whenComplete` 收口告警，不在 Kafka 消费线程 `.join()` 阻塞。
-- **有界保序退避重投**：局部瞬态失败经独立守护调度器按 `50ms → 100ms → 200ms → 400ms` 异步退避重发回 `DELIVERY`，并**严格保留原投递分区键**（群聊 `g:{groupId}:{memberId}`、单聊规范会话键）防止跨分区乱序；超过重投上限（节点不可达最多 1 次，普通瞬态最多 3 次）自动转 `OFFLINE_PUSH` 兜底，杜绝无限重投风暴。
+- **有界保序退避重投**：`DeliveryEventListener.deliverBatch` 将批量投递拆为六阶段，并经 `RequeueDecision` 与 `ProtoMessageMapper` 深拷贝重试元数据（禁止原地修改批内共享消息）；局部瞬态失败按 `50ms → 100ms → 200ms → 400ms` 有界退避同步重发回 `DELIVERY`，**严格保留原投递分区键**（群聊 `g:{groupId}:{memberId}`、单聊规范会话键）防止跨分区乱序；超过重投上限（节点不可达最多 1 次，普通瞬态最多 3 次）自动转 `OFFLINE_PUSH` 兜底，杜绝无限重投风暴。
 
 ---
 
@@ -40,7 +40,7 @@ flowchart LR
 
 ## 三、控制事件多桶分片批补偿
 
-已读（`READ_ADVANCED`）、撤回（`MESSAGE_REVOKED`）与单聊送达回执（`DELIVERY_ADVANCED`）写入持久化 outbox 后，在线直推未覆盖或失败的事件由 `ControlEventDeliveryScheduler` 可靠补偿：
+已读（`READ_ADVANCED`）、撤回（`MESSAGE_REVOKED`）、单聊送达回执（`DELIVERY_ADVANCED`）与 ACK 后群发送拒绝（`MESSAGE_SEND_REJECTED`）写入持久化 outbox 后，在线直推未覆盖或失败的事件由 `ControlEventDeliveryScheduler` 可靠补偿：
 
 1. **分片并发与原子锁**：将 64 个 `cursorShard` 均匀切分为 16 个轮询桶（cluster 默认 `poll-buckets=16`，`poll-interval-ms=500`），每桶独立争抢 Redis 分布式锁（5s TTL + 原子 Lua 释放）；连续空扫执行 `1 → 2 → 4 → 7` 周期指数退避降低闲时 DB 压力。
 2. **全链路批处理**：
