@@ -73,8 +73,8 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         UserConversation conversation = visibilityResolver.resolveAuthorizedConversation(
                 conversationService, userId, conversationId);
         if (conversation == null) return null;
-        ConversationVisibilityResolver.VisibleConversationRange visible =
-                visibilityResolver.resolveSingle(userId, conversationId, messageHistoryQueryService);
+        ConversationVisibilityResolver.AckWatermark visible =
+                visibilityResolver.resolveAckWatermark(userId, conversationId, messageHistoryQueryService, false);
         if (!visible.authorized()) return null;
         long visibleMaxSeq = visible.publishedMaxSeq();
         long bounded = Math.min(maxDeliveredSeq, visibleMaxSeq);

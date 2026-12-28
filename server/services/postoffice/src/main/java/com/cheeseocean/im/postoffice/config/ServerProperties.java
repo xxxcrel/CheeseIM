@@ -82,7 +82,7 @@ public class ServerProperties {
     public static class BusinessConfig {
         private int threads = 0;
         private int queueCapacity = 40000;
-        /** 送达/已读/输入态等非强序控制命令独立并发池线程数，避免阻塞同分片 CHAT_SEND。 */
+        /** 送达/已读/输入态等非强序控制命令独立并发池线程数；纯 I/O 等待型 RPC，默认 cores*4 并限定在 [16,128]，避免阻塞同分片 CHAT_SEND。 */
         private int statusThreads = 0;
         /** 非强序控制命令独立并发池队列容量。 */
         private int statusQueueCapacity = 20000;
@@ -107,7 +107,7 @@ public class ServerProperties {
 
         public int getActualStatusThreads() {
             return statusThreads <= 0
-                    ? Math.max(4, Runtime.getRuntime().availableProcessors() * 2)
+                    ? Math.max(16, Math.min(128, Runtime.getRuntime().availableProcessors() * 4))
                     : statusThreads;
         }
 

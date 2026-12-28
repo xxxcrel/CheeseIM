@@ -381,9 +381,9 @@ public class GroupFanoutEventListener {
             advances.add(new ConversationStateStore.UserMaxSeqAdvance(
                     memberId, event.getConversationId(), maxSeq, minSeq, unreadSeqs));
         }
-        messageProducer.publishForTargets(messages, targets);
-        // 整批推进成员热 maxSeq 与按 seq 去重的未读增量，减少逐成员 Redis 往返。
+        // 先整批推进成员热 maxSeq 与未读增量，再发布 DELIVERY，避免极快投递下客户端回执跑赢 uc:max 更新。
         conversationStateStore.advanceUserMaxSeqBatch(advances);
+        messageProducer.publishForTargets(messages, targets);
         for (String memberId : batch) {
             persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);
         }

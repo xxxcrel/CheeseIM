@@ -162,16 +162,20 @@ class IngressCanonicalBatchTest {
         page.setUserIds(List.of("A", "B"));
         when(f.membership.loadGroupMembersPage(eq("crew"), eq(7L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
+        MessageProducer spyProducer = org.mockito.Mockito.spy(new MessageProducer(f.queue, f.mapper, 786432));
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
-                f.mapper, f.membership, f.planner, new MessageProducer(f.queue, f.mapper, 786432), f.state, f.writer,
+                f.mapper, f.membership, f.planner, spyProducer, f.state, f.writer,
                 mock(GroupFanoutJobStore.class), 200, 60);
         ReflectionTestUtils.setField(worker, "conversationService", f.conversations);
         f.fanouts.forEach(worker::handle);
-        for (String convId : List.of("g:crew", "ng:crew")) {
+        org.mockito.InOrder fanoutOrder = org.mockito.Mockito.inOrder(f.state, spyProducer);
+        List<String> expectedConvOrder = reverse ? List.of("ng:crew", "g:crew") : List.of("g:crew", "ng:crew");
+        for (String convId : expectedConvOrder) {
             verify(f.conversations).ensureGroupChatConversations("crew", convId, List.of("A", "B"), 1L);
-            verify(f.state).advanceUserMaxSeqBatch(List.of(
+            fanoutOrder.verify(f.state).advanceUserMaxSeqBatch(List.of(
                     new ConversationStateStore.UserMaxSeqAdvance("A", convId, 1L, 1L, List.of()),
                     new ConversationStateStore.UserMaxSeqAdvance("B", convId, 1L, 1L, List.of(1L))));
+            fanoutOrder.verify(spyProducer).publishForTargets(anyList(), anyList());
             verify(f.writer).enqueue("B", convId, 1L);
         }
         assertEquals(4, f.deliveries.size());

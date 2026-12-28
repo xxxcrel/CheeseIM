@@ -78,13 +78,13 @@ public class ReadStateServiceImpl implements ReadStateService {
             return null;
         }
 
-        ConversationVisibilityResolver.VisibleConversationRange visible =
-                visibilityResolver.resolveSingle(userId, conversationId, messageHistoryQueryService);
+        ConversationVisibilityResolver.AckWatermark visible =
+                visibilityResolver.resolveAckWatermark(userId, conversationId, messageHistoryQueryService, true);
         if (!visible.authorized()) {
             ImMetrics.readAdvance("not_found");
             return null;
         }
-        long knownReadSeq = visibilityResolver.resolveReadSeq(userId, conversationId);
+        long knownReadSeq = visible.knownReadSeq();
         long knownMaxSeq = visible.publishedMaxSeq();
         ConversationStateStore.ReadState state;
         if (visible.superGroup()) {

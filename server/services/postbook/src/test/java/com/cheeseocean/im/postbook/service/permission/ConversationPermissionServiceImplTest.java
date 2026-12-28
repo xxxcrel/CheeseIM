@@ -155,4 +155,47 @@ class ConversationPermissionServiceImplTest {
         request.setConversationId(conversationId);
         return request;
     }
+
+    @ParameterizedTest
+    @CsvSource({"A,s:A:B,true", "C,s:A:B,false", "A,n:A,true", "B,n:A,false", "A,g:,false", ",s:A:B,false"})
+    void canAccessShouldSkipSyncPointForOwnedConversations(String userId, String conversationId, boolean allowed) {
+        GroupMemberRepository members = mock(GroupMemberRepository.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        ConversationPermissionServiceImpl service =
+                ConversationPermissionServiceTestFactory.create(members, null, syncPoints);
+
+        assertThat(service.canAccess(userId, conversationId)).isEqualTo(allowed);
+        verifyNoInteractions(members, syncPoints);
+    }
+
+    @Test
+    void canAccessShouldFailClosedForGroupsWithoutSyncPointQueries() {
+        GroupMemberRepository members = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochs = mock(GroupMemberEpochRepository.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        GroupMemberEpoch open = new GroupMemberEpoch();
+        open.setGroupId("crew");
+        open.setUserId("A");
+        open.setJoinedVersion(1L);
+        open.setLeftVersionExclusive(Long.MAX_VALUE);
+        GroupMemberEpoch closed = new GroupMemberEpoch();
+        closed.setGroupId("gone");
+        closed.setUserId("A");
+        closed.setJoinedVersion(1L);
+        closed.setLeftVersionExclusive(3L);
+        when(members.existsByGroupAndUser("crew", "A")).thenReturn(true);
+        when(members.existsByGroupAndUser("gone", "A")).thenReturn(true);
+        when(members.existsByGroupAndUser("broken", "A")).thenThrow(new IllegalStateException("down"));
+        when(epochs.findForUser("A", List.of("crew"))).thenReturn(List.of(open));
+        when(epochs.findForUser("A", List.of("gone"))).thenReturn(List.of(closed));
+        ConversationPermissionServiceImpl service =
+                ConversationPermissionServiceTestFactory.create(members, epochs, syncPoints);
+
+        assertThat(service.canAccess("A", "g:crew")).isTrue();
+        assertThat(service.canAccess("A", "ng:crew")).isTrue();
+        assertThat(service.canAccess("A", "g:gone")).isFalse();
+        assertThat(service.canAccess("A", "g:stranger")).isFalse();
+        assertThat(service.canAccess("A", "g:broken")).isFalse();
+        verifyNoInteractions(syncPoints);
+    }
 }

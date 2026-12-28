@@ -138,10 +138,29 @@ public class ConversationPermissionServiceImpl implements ConversationPermission
 
     /** 本节点业务读取与 RPC 复用同一权限规则，不能把可写会话视图当作成员关系。 */
     public boolean canAccess(String userId, String conversationId) {
-        ConversationPermissionRequest request = new ConversationPermissionRequest();
-        request.setUserId(userId);
-        request.setConversationId(conversationId);
-        return check(request).isAllowed();
+        if (blank(userId) || blank(conversationId)) {
+            return false;
+        }
+        if (conversationId.startsWith("s:")) {
+            return isOwnedSingle(userId, conversationId);
+        }
+        if (conversationId.startsWith("n:")) {
+            return isOwnedNotification(userId, conversationId);
+        }
+        String groupId = extractGroupId(conversationId);
+        if (blank(groupId)) {
+            return false;
+        }
+        try {
+            if (!groupMemberRepository.existsByGroupAndUser(groupId, userId)) {
+                return false;
+            }
+            return groupMemberEpochRepository == null || !loadMemberVersionRanges(userId, groupId).isEmpty();
+        } catch (RuntimeException exception) {
+            log.warn("event=conversation_permission_query_failed conversationId={}",
+                    conversationId, SafeLogSanitizer.sanitizeThrowable(exception));
+            return false;
+        }
     }
 
     /**

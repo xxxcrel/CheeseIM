@@ -71,6 +71,11 @@ final class ConversationVisibilityResolver {
         }
     }
 
+    /** 送达/已读确认所需的最小水位：授权结果、是否超级群、已发布上界与已知已读水位。 */
+    record AckWatermark(boolean authorized, boolean superGroup, long publishedMaxSeq, long knownReadSeq) {
+        static final AckWatermark UNAUTHORIZED = new AckWatermark(false, false, 0L, 0L);
+    }
+
     /** 全量分页同步使用的排序会话条目（按活跃时间降序、会话 ID 升序稳定排列）。 */
     record OrderedConversationEntry(String conversationId, long sortTime) {
         String toCursor() {
@@ -367,6 +372,62 @@ final class ConversationVisibilityResolver {
         return resolved == null
                 ? new VisibleConversationRange(conversationId, false, false, 0L, 0L, List.of())
                 : resolved;
+    }
+
+    /**
+     * 送达/已读确认专用水位解析：仅需要已发布上界（及可选已读水位），不读取 minSeq。
+     *
+     * <p>Redis 热水位存在时不查询 {@code sync_point}；群成员版本区间无法确认时仍 fail-closed。
+     * 热水位缺失时回退 {@link #resolveSingle}，语义与统一解析一致。</p>
+     */
+    AckWatermark resolveAckWatermark(
+            String userId,
+            String conversationId,
+            MessageHistoryQueryService historyQueryService,
+            boolean includeReadSeq) {
+        if (isBlank(userId) || isBlank(conversationId)) {
+            return AckWatermark.UNAUTHORIZED;
+        }
+        String groupId = extractGroupId(conversationId);
+        boolean superGroup = false;
+        List<MemberVersionRange> ranges = null;
+        if (groupId != null) {
+            Set<String> groupIds = Set.of(groupId);
+            Group group = loadGroupsById(groupIds).get(groupId);
+            superGroup = group != null && group.getGroupType() == GroupTypeEnum.SUPER_GROUP;
+            if (groupMemberEpochRepository != null) {
+                ranges = loadEpochsByGroup(userId, groupIds).getOrDefault(groupId, List.of());
+                if (ranges.isEmpty()) {
+                    return AckWatermark.UNAUTHORIZED;
+                }
+            }
+        }
+        if (superGroup) {
+            ConversationStateStore.PublishedProgress published = conversationStateStore == null
+                    ? null : conversationStateStore.getConversationPublished(conversationId);
+            if (published != null && published.seq() > 0L && isPublishedVisibleForRanges(published, ranges)) {
+                long knownReadSeq = includeReadSeq ? resolveReadSeq(userId, conversationId) : 0L;
+                return new AckWatermark(true, true, published.seq(), knownReadSeq);
+            }
+            long persistedMax = 0L;
+            if (historyQueryService != null) {
+                persistedMax = Math.max(0L, historyQueryService.findMaxPersistedSeq(conversationId, ranges));
+            }
+            long knownReadSeq = includeReadSeq ? resolveReadSeq(userId, conversationId) : 0L;
+            return new AckWatermark(true, true, persistedMax, knownReadSeq);
+        }
+        Long hotUserMax = conversationStateStore == null
+                ? null : conversationStateStore.getUserMaxSeq(userId, conversationId);
+        if (hotUserMax != null && hotUserMax > 0L) {
+            long knownReadSeq = includeReadSeq ? resolveReadSeq(userId, conversationId) : 0L;
+            return new AckWatermark(true, false, hotUserMax, knownReadSeq);
+        }
+        VisibleConversationRange visible = resolveSingle(userId, conversationId, historyQueryService);
+        if (!visible.authorized()) {
+            return AckWatermark.UNAUTHORIZED;
+        }
+        long knownReadSeq = includeReadSeq ? resolveReadSeq(userId, conversationId) : 0L;
+        return new AckWatermark(true, visible.superGroup(), visible.publishedMaxSeq(), knownReadSeq);
     }
 
     /**
