@@ -21,12 +21,17 @@
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
 | `docs/assets/demo/` | README 与官网演示截图（CheeseDesk / CheeseWeb / CheeseBox / CheeseOps） |
 | `website/README.md` | CheeseIM GitHub Pages 开发者文档站工程（Docusaurus 3 + React + TypeScript + MDX）与资产映射 |
+| `website/i18n/en/docusaurus-plugin-content-docs/current/` | 开发者文档英文版，含网关线程与心跳、发送管道、送达、撤回与错误码契约 |
+| `website/scripts/check-translations.mjs` | 文档构建前的英文页面、侧栏分类与界面翻译键检查 |
+| `website/src/theme/DocItem/TOC/Desktop/index.tsx` | 桌面文档目录折叠与布局切换 |
+| `website/design/reading-layouts.html` | 消息生命周期双语排版预览，含长文阅读、图文对照与协议速查三种布局 |
 
 ## 二、架构评估、存储、压测与协议
 
 | 路径 | 说明 |
 | --- | --- |
 | `server/docs/architecture/ASSESSMENT.md` | [七服务边界、消息确认与恢复、容量目标及待验项](../server/docs/architecture/ASSESSMENT.md) |
+| `server/docs/architecture/SERVER_DESIGN_PLAN.md` | [服务端源码设计与演进执行单](../server/docs/architecture/SERVER_DESIGN_PLAN.md)（待实施，含 20 张任务卡、100 项复核和验证命令） |
 | `server/docs/architecture/ERROR_HANDLING_PLAN.md` | [错误码、客户端国际化与日志实施单](../server/docs/architecture/ERROR_HANDLING_PLAN.md)（已落地，保留契约表与验收证据） |
 | `contracts/errors/error-codes.json` | 跨语言公共错误码契约真源（由 `:common-api:exportErrorCatalog` 导出，同步至 Go/TS SDK 与四端应用） |
 | `website/docs/reference/error-codes.mdx` | 公共错误码、HTTP 状态映射与 `ErrorAction` 恢复契约参考手册 |

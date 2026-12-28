@@ -56,7 +56,7 @@
 - `GroupMembershipCommandServiceImpl` 强制普通群（`NORMAL_GROUP`）写扩散成员上限（默认 `500`，`cheeseim.business.group.normal-max-members`），建群或加人超限时在同事务内自动升级为读扩散 `SUPER_GROUP`。
 - `ConversationSettingsMutationService` 统一承载显式建群/入群事务内建视图（`createGroupConversationsInCurrentTransaction`）、消息驱动的 `ensureSingleChatConversations`/`ensureGroupChatConversations`（强制校验 `triggerSeq > 0`，先按 `findExistingKeys`/`findExistingOwnerUserIds` 跳过已存在视图，缺失侧按 `triggerSeq > max(deletedSeq, minSeq)` 阻断旧重放，并在写事务内先调用 `syncPointRepository.lockByKeys` 锁定当前读串行化并发删除与创建，经 `createIfAbsent`/`createIfAbsentBatch` 仅对原子新插记录写入一次 `INSERT` 版本日志）、用户删除（`deleteConversation` 仅采信用户自身热/持久进度单调写 `deleted_seq`，绝不读取全局 `conv:maxSeq` 且绝不修改 `max_seq`；事务前预写 `DEL:*` 阻断并发回写、回滚时 `finally` 清理，提交后经 `PostCommitCacheInvalidator` 写入 `D:*` 并有界退避重试）及同步入口自愈（`reconcileMissingViewsForUser`，在 `syncConversations` 依据持久 `max_seq > max(deleted_seq, min_seq)` 或刷库前热 `uc:max` 经实时权限与普通群校验后补建因陈旧 Redis 就绪标记漏建的视图）。
 - 同步自愈按原始同步点 `conversationId` 存储顺序续扫，每请求最多 2 页、400 个原始项、200 个补建候选；已有视图、无权限、超级群、无热增量及不支持类型均消耗扫描预算并推进。每用户检查点使用业务存储 revision CAS，每请求至多一次写入；从起点已扫至尾部时不写检查点。实时权限和普通群类型在补建事务前检查，事务内锁同步点后仅复核删除/清空水位；各页视图与版本日志先提交，扫描批处理成功后再独立 CAS 推进检查点，两者不共享提交。失败保留原位置、崩溃允许幂等重放；尾部回绕使游标前新插入项最终可达。
-- `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
+- `ConversationSyncServiceImpl.pullMessagesBySeqRanges` 强制单次上限 50 会话 / 1000 条消息，与 `postmaster` 共享 `MessagePullBudget` 执行字节预算与续拉规则，且关闭 `MessageHistoryQueryService` 自动重试（`retries=0`），防止重连风暴与 8MB Dubbo 帧超限；`ReadStateServiceImpl` 的在线已读控制事件保留期收敛为 7 天。
 - 会话当前态按 owner 存在 `conversation`；conversation 维度的非默认投递偏好单独写入 `conversation_delivery_preference`，离线推送禁止回退扫描 owner 当前态集合。
 - `ConversationPermissionServiceImpl` 在 `postbook` 导出：`s:` 必须是规范参与者，`n:` 只归收件人，`g:`/`ng:` 要求当前群成员且附带清空下界 `minSeq` 与 `group_member_epoch` 可见版本区间（缺有效开放 epoch 时 fail-closed）；不缓存正授权，群仓储失败拒绝。
 - `setConversations` 只更新已有且当前授权的视图，任何副作用前整体预检 owner/type/target/receiveOpt，不创建视图。详情、列表/IDs/置顶/免打扰、hash 和全量/增量 sync 均实时过滤；返回副本按 canonical ID 还原 type/target 字段。消息 sync 仅在已授权后回退全局水位，不在授权前以此推导可见性。
@@ -66,7 +66,7 @@
 - 业务模块禁止使用 `@Transactional` 或依赖 `org.springframework.transaction.*`（由 `verifyBusinessStorageArchitectureBoundary` 门禁强制）；所有多表/多实体原子写统一经 `PersistenceTransactionExecutor.execute(...)` 执行。
 - 业务服务只通过 common-core `CacheStore` 创建带固定 key 前缀、值类型和 TTL 的 `CacheRegion`；不得直接注入 Redis 客户端。
 - 缓存一律使用 Redis JSON，读取类型显式声明，不使用 Java 序列化或 DefaultTyping；群权限与好友热点短 TTL 本地缓存统一复用 `common-core` `BoundedLocalCache`。
-- 提交后缓存失效统一经 `PostCommitCacheInvalidator` 按区域隔离执行：单个区域失效异常不阻断其余区域，失败 key 按 `(region, key)` 合并入有界指数退避重试队列并上报 Micrometer 指标，不向上抛出异常也不回滚已提交业务。
+- 提交后缓存失效统一经 `PostCommitCacheInvalidator` 按 `CacheInvalidationRegion` 最小契约隔离执行：单个区域失效异常不阻断其余区域，失败 key 按 `(region, key)` 合并入有界指数退避重试队列并上报 Micrometer 指标，不向上抛出异常也不回滚已提交业务。
 - 用户资料/接收选项 TTL 为 5 分钟，好友关系为 10 分钟，会话视图为 12 小时；缓存未命中可接受，不做旧 key 双写。
 
 ## 5. 索引与边界

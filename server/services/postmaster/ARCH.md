@@ -8,12 +8,12 @@
 
 | 组件 | 文件 | 职责 |
 | --- | --- | --- |
-| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，协同 `IngressInboxCoordinator`、`ConversationViewReadyCoordinator`、`IngressHotStateUpdater` 与 `IngressPostCommitFanoutCoordinator` 完成批量 claim、群权限聚合、事务定序落盘与后置投递 |
+| `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，协同 `IngressInboxCoordinator`、`ConversationViewReadyCoordinator`、`IngressHotStateUpdater` 与 `IngressPostCommitFanoutCoordinator` 完成批量 claim、群权限聚合、迭代式冲突恢复与事务定序落盘（`runPostCommitPipeline` 后置投递） |
 | `IngressInboxCoordinator` | `listener/IngressInboxCoordinator.java` | 收口 ingress inbox 批量 claim、冲突前缀保留/尾项释放、活跃租约等待重入与异常安全释放 |
 | `ConversationViewReadyCoordinator` | `listener/ConversationViewReadyCoordinator.java` | 统一单聊批量与普通群 `conv:view_ready` 探针占位（`P:*`）、`DEL:*` 并发删除防护与 CAS 写回 |
 | `IngressHotStateUpdater` | `listener/IngressHotStateUpdater.java` | 收口历史提交后的热未读增量、`UserMaxSeqPersistenceWriter` 异步落库触发与群发布进度推进 |
 | `MessageHistoryQueryServiceImpl` / `MessagePreviewResolver` | `history/` | 基于同一历史读视图 `findCommittedMaxSeq` 钳制分页上界，提供历史消息查询、附件鉴权、有界 seq-range 补拉与单会话/批量（上限 50 会话）精确未读计数（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
-| `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `common-core` `MessageSendPipeline` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知 |
+| `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `MessageSendPipeline.forDurableRecovery` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知（支持远期持久映射恢复） |
 | `DefaultMessagePolicyEngine` | `service/DefaultMessagePolicyEngine.java` | 仅输出实际消费的 `persistHistory`/`notification`/`sendDelivery` |
 | `GroupFanoutPlanner` | `service/GroupFanoutPlanner.java` | 群扩散规划器：成员切片 + delivery key 生成（`g:{groupId}:{memberId}`） |
 | `SuperGroupSeqNudgeService` | `service/SuperGroupSeqNudgeService.java` | 超级群按群合并待提示最高序号与成员版本、按窗口受控续跑余页的轻量在线 seq 提示服务（单条消息静默后自动受控续跑至尾部成员，提示丢失或节点重启由会话主动水位同步兜底） |
@@ -47,7 +47,7 @@ Redis 实现按单消息单 key Lua 原子迁移，并使用 pipeline 合并批�
 
 ## 4. 消息历史持久化与查询
 
-- **原子提交与一致读视图**：`IngressEventListener` 调用 `MessageHistoryRepository.commitBatch` 在同一历史库事务内完成锁行、分号、消息槽位、附件元数据与带 `payloadFingerprint` 的映射提交，并按提交结果推进 `conv:pubState` 与 `conv:maxSeq`。`HistoryQueryService.pullMessagesPageBySeqRange` 直接读取同一历史库 `findCommittedMaxSeq` 作为可靠读视图上界钳制 `endSeq`（超前时 `completed=false`），不再依赖异步 `HISTORY` 队列、`durableSeq`、`pendingHistory` 或 `HISTORY_GAP_REPAIRED`；查询接口统一应用 `max(minSeq, deletedSeq)` 与 `visibleVersionRanges` 过滤（空集合 fail-closed）及撤回覆盖。
+- **原子提交与一致读视图**：`IngressEventListener` 调用 `MessageHistoryRepository.commitBatch` 在同一历史库事务内完成锁行、分号、消息槽位、附件元数据与带 `payloadFingerprint` 的映射提交，并经 `runPostCommitPipeline` 按提交结果推进 `conv:pubState` 与 `conv:maxSeq`。`HistoryQueryService.pullMessagesPageBySeqRange` 直接读取同一历史库 `findCommittedMaxSeq` 作为可靠读视图上界钳制 `endSeq`（超前时 `completed=false`），与 `postbook` 共享 `MessagePullBudget` 执行拉取字节预算与续拉裁剪，不再依赖异步 `HISTORY` 队列、`durableSeq`、`pendingHistory` 或 `HISTORY_GAP_REPAIRED`；查询接口统一应用 `max(minSeq, deletedSeq)` 与 `visibleVersionRanges` 过滤（空集合 fail-closed）及撤回覆盖。
 - **附件元数据**：`ContentType.hasAttachment()`（IMAGE/VOICE/VIDEO/FILE）的消息，在 `commitBatch` 事务内提取 `attachmentId` 后批量幂等写入附件元数据；`HistoryQueryService` 按 `attachmentId` 点查并校验会话权限。
 - **存储扩展边界**：`postmaster` 只依赖 `MessageHistoryRepository` 的纯 `MessageSlot` 分页契约与 model，不绑定物理布局。PostgreSQL 主实现（`storage-jdbc` + `storage-postgres`）采用按行存储与 32 路 HASH 分区 / Citus 共置分布，MySQL / MongoDB 扩展适配器通过 `cheeseim.storage.type` 条件切换（见 [STORAGE.md](../../docs/architecture/STORAGE.md)）。
 

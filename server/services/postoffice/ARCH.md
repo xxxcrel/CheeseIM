@@ -27,7 +27,8 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与多线程跨节点踢线控制池，集群模式强制校验非空 `authToken`，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
 | `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
-| `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline` 执行异步发送编排，提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备/ACK 回调池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`），零数据库依赖 |
+| `MessageHandlerRegistry` | `handler/MessageHandlerRegistry.java` | 命令处理器注册表，启动期发现重复命令时 fail-fast 抛出异常 |
+| `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline.forGateway` 执行异步发送编排（无历史库依赖），提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备/ACK 回调池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`），零数据库依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
@@ -103,7 +104,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 `ConnectionSessionGuard.ensureSessionActive`。不发心跳但持续业务流量也会触发到期复核；invalid 或异常
 不续租、不调用后续业务服务。租约内不增加逐条复核，心跳计数及 route/login lease buffer 行为保持。
 
-`AuthMessageHandler` 在 `ImTokenAuthenticator` 验签通过后，直接交由 `ConnectionManager.addConnection` 在 connection → user 分片锁内完成身份字段写入与认证状态提升。提升要求本地索引仍持有**同一实例**、channel
+`AuthMessageHandler` 在 `ImTokenAuthenticator` 验签通过后，直接交由 `ConnectionManager.addConnection` 按 4 阶段在 connection → user 分片锁内完成身份字段写入与认证状态提升。提升要求本地索引仍持有**同一实例**、channel
 活跃且状态为 pending；缺失/被替换/closing/closed/disconnected 直接拒绝，在路由注册、lease claim 和多端
 踢下线决策之前返回。移除在同一生命周期锁内标记 CLOSED 并只释放一次连接槽；移除先完成时，认证晚返回
 不能复活对象或索引。提升先获得锁时，随后移除清理 route、lease 和全部索引。

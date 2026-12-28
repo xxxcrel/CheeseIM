@@ -14,14 +14,14 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `auth/` | 无状态 HS256 IM Token 签发、验签与双密钥轮换 | `ImTokenService`、`ImTokenAuthenticator` |
 | `business/repository/` | 业务 Repository port 与跨存储引擎共享游标/上限常量（主实现在 `storage-jdbc` + `storage-postgres`，扩展适配器见 `storage-mysql` / `storage-mongo`） | `UserRepository`、`ControlEventCursorCodec`、`RepositoryLimits` 等 |
 | `business/transaction/` | 持久化事务 port（实现位于各自存储适配器） | `PersistenceTransactionExecutor` |
-| `cache/` | typed `CacheStore` / `CacheRegion` port（Redis 实现在 `infra-state`）与有界短 TTL 本地缓存原语 | `CacheStore`、`BoundedLocalCache` |
-| `history/` | 历史 port（面向 `MessageSlot` 分页，含 `commitBatch` 事务定序提交与 `findCommittedMaxSeq`）+ 领域模型与异常；提交输入携带 `replayOnly`，仅重放只可恢复既有映射 | `MessageHistoryRepository`、`HistoryCommitInput`/`Result`/`Status`、`HistoryIntegrityException`、`history/model` |
+| `cache/` | typed `CacheStore` / `CacheRegion` port（Redis 实现在 `infra-state`）、最小提交后失效契约 `CacheInvalidationRegion` 与有界短 TTL 本地缓存原语 | `CacheStore`、`CacheInvalidationRegion`、`BoundedLocalCache` |
+| `history/` | 历史 port（面向 `MessageSlot` 分页，11 个必需抽象方法且无静默空/零 default，含 `commitBatch` 事务定序提交与 `findCommittedMaxSeq`）+ 共享快照辅助 `MessageSlotSnapshotSupport` / 字节预算 `MessagePullBudget` + 领域模型与异常；提交输入携带 `replayOnly`，仅重放只可恢复既有映射 | `MessageHistoryRepository`、`MessageSlotSnapshotSupport`、`MessagePullBudget`、`HistoryCommitInput`/`Result`/`Status`、`HistoryIntegrityException`、`history/model` |
 | `storage/` | 存储域与引擎扩展 SPI、零 Mongo 自动装配过滤器与统一 `storage` 就绪探针聚合 | `StorageDomain`、`StorageEngineType`、`ConditionalOnStorageEngine`、`StorageMongoAutoConfigurationFilter`、`StorageHealthProbe`、`StorageHealthAutoConfiguration` |
 | `metrics/` | 低基数 Micrometer 指标注册与打点 | `ImMetrics` |
 | `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
 | `queue/` | `QueueAdapter` port（含 `sendAsync`/`sendBatch`/`subscribeBatch`）、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
 | `queue/dlt/` | DLT 查询/redrive port 与审计存储契约；Kafka 实现在 infra-queue | `DltOperations`、`DltRedriveAuditStore` |
-| `send/` | 无状态消息发送核心编排管线（幂等 inbox、权限聚合、异步/同步发布 `INGRESS`） | `MessageSendPipeline`、`IngressMessagePublisher`、`MessageOptionPolicy`、`MessageSendFingerprint` |
+| `send/` | 无状态消息发送核心编排管线（`forGateway` 无历史库依赖 / `forDurableRecovery` S2S 远期持久映射恢复；幂等 inbox、权限聚合、异步/同步发布 `INGRESS`） | `MessageSendPipeline`、`IngressMessagePublisher`、`MessageOptionPolicy`、`MessageSendFingerprint` |
 | `store/auth/` | Token 撤销态存储 port；Redis 实现在 infra-state | `TokenRevocationStore` |
 | `store/route/` | 在线路由存储 port（含 `findByUsers` 批查）与心跳批刷模型；Redis 实现在 infra-state | `OnlineRouteService`、`OnlineRouteHeartbeatWriter` |
 | `store/login/` | 跨节点登录 lease 存储 port；Redis 实现在 infra-state | `LoginLeaseStore` |
@@ -44,7 +44,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - `ConversationSequenceRepository` 归口历史域序列表，仅提供只读诊断查询与 `min_seq` 下界更新；序号写入统一由 `MessageHistoryRepository.commitBatch` 在同一历史事务内按会话升序锁行并推进。
 - 用户 `maxSeq` / `readSeq` / `deletedSeq` / `deliveredSeq` 批量与单条更新必须保证单调递增（`GREATEST` / `$max`），防止多副本与异步 fallback 乱序回退水位；其中 `deletedSeq` 独立记录用户主动删除边界，严禁与 `maxSeq` 混用。
 - write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报低基数 queued/inflight depth 与最老等待 age。
-- `MessageHistoryRepository` 只返回 `history.model` 纯模型；历史查询与批量幂等落盘契约由 `storage-jdbc` TCK 统一约束。
+- `MessageHistoryRepository` 只返回 `history.model` 纯模型（11 个必需抽象方法，无静默空/零 default）；`MessageSlot` 统一使用 `receiverId`，快照编解码与防御性拷贝由 `MessageSlotSnapshotSupport` 共享；历史查询与批量幂等落盘契约由 `storage-jdbc` TCK 统一约束。
 - `group_member` 存当前成员资料；`group_member_epoch` 存不可物理删除的成员生命周期区间 `[joinedVersion, leftVersionExclusive)`，服务版本化 fanout 快照。
 - `user_conversation` 与 `conversation_delivery_preference` 在同一持久化事务内双写，禁止在 owner 维度视图上执行全会话扫描；`UserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 必须以底层唯一约束精确返回本次新插记录，支撑 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 幂等追加；`UserConversationSyncPointRepository` 提供 `lockByKeys` 事务锁复核与 `findViewRepairPage` 原始同步点 keyset 页与持久检查点 CAS。
 

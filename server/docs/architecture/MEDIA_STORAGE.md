@@ -490,15 +490,15 @@ cheeseim:
 | --- | --- | --- |
 | **Phase 1：SPI 与本地闭环** | `common-core` `ObjectStorageProvider` SPI / `Registry` / `AttachmentTokenSigner`；`infra/object-storage-local`；共享 Provider TCK | 业务模块零存储 SDK 依赖；`verifyModuleDependencyGraphBoundary` 通过；Local Provider 通过 PUT/Multipart/Head/Range/Delete 契约测试 |
 | **Phase 2：S3 统一适配器** | `infra/object-storage-s3`（AWS SDK v2，支持内/外网双 endpoint、`path-style-access`、Presigned PUT/GET、Multipart、Range GET、健康探针） | 集成测试通过 MinIO（Testcontainers）及目标版本 Ceph RGW 实测；覆盖中断上传、重复完成与异常恢复 |
-| **Phase 3：`postdepot` 与表结构** | `im_media_object` / `im_media_upload_session` DDL（PG/MySQL/Mongo）；`MediaRepository`；`postdepot` 上传状态机、Magic Bytes 探测、孤儿清理；`postdesk` `/api/im/media/**`（含批量下载） | 上传/完成幂等；伪造扩展名被 Magic Bytes 拦截；未绑定与已过期会话拒绝越权访问；`bootstrap-all` 单 JVM 联调打通 |
-| **Phase 4：IM 消息全链路集成** | `postoffice` `attachmentToken` 本地零 RPC 验签；`postmaster` `MessageHistoryQueryService` 附件与撤回态查询；`postbook` 批量权限校验接入；修复 `MessagePreviewResolver` 与 `OfflinePushEventFactory` | 单聊/普通群/超级群图片与文件端到端收发、断线重连拉取、撤回后禁下、非群成员 403 拦截全部验证通过；会话列表与离线推送无 JSON 泄露 |
+| **Phase 3：`postdepot` 与表结构（已落地）** | `im_media_object` / `im_media_upload_session` DDL（PG/MySQL/Mongo）；`MediaRepository`；`postdepot` 上传状态机、Magic Bytes 探测、孤儿清理；`postdesk` `/api/im/media/**`（含批量下载） | 上传/完成幂等；伪造扩展名被 Magic Bytes 拦截；未绑定与已过期会话拒绝越权访问；`bootstrap-all` 单 JVM 联调打通 |
+| **Phase 4：IM 消息全链路集成（已落地）** | `postoffice` `attachmentToken` 本地零 RPC 验签；`postmaster` `MessageHistoryQueryService` 附件与撤回态查询；`postbook` 批量权限校验接入；`MessagePreviewResolver` 与 `OfflinePushEventFactory` 摘要规范化 | 单聊/普通群/超级群图片与文件端到端收发、断线重连拉取、撤回后禁下、非群成员 403 拦截；会话列表与离线推送无 JSON 泄露 |
 | **Phase 5：异步媒体处理与生产化** | `im_media_variant` / `im_media_task`；图片缩略图、视频封面生成；按负载拆独立 `media-worker`；CDN 回源鉴权与跨区异步复制演练 | 媒体处理积压或失败不影响实时消息链路；补齐 `docs/DISASTER_RECOVERY.md` 富媒体 RPO/RTO 验收记录 |
 
 ---
 
 ## 十、落地前需确认的业务策略
 
-以下策略由配置承载，不固化在 SPI 中，实施 Phase 3 前需定稿默认值：
+以下策略由配置承载，不固化在 SPI 中：
 
 1. 图片、语音、视频、普通文件的单文件大小上限与允许 MIME 白名单。
 2. 消息撤回后附件是否立即禁止新签发下载链接（默认建议：禁止）。

@@ -30,8 +30,9 @@ import org.springframework.context.annotation.Configuration;
 /**
  * {@code postdepot} 领域组件与默认扩展点装配。
  *
- * <p>仅当容器已激活 {@link ObjectStorageProviderRegistry} 时装配 {@link MediaServiceImpl} 与清理器，
- * 避免未开启对象存储的 {@code bootstrap-all} 联调环境受影响。</p>
+ * <p>默认装配 {@link ImConversationMediaAccessAuthorizer} 作为 {@link MediaAccessAuthorizer} 实现；
+ * 仅当配置 {@code cheeseim.object-storage.enabled=true} 时装配 Dubbo 下游引用、存储初始化器、
+ * 异步任务 Worker、对账器与清理器，避免未开启对象存储的环境受影响。</p>
  *
  * @author xxxcrel
  */

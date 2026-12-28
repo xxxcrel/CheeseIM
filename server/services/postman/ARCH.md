@@ -18,7 +18,7 @@
 
 ## 2. 批量在线投递链路
 
-`DeliveryEventListener.handleBatch(List<Message>)`：
+`DeliveryEventListener.deliverBatch(List<Message>)`（6 阶段拆分 + `RequeueDecision`）：
 1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `OnlineRouteService.findByUsers` 一次性批量查询在线路由（无直连路由存储时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
 2. 按 `gatewayNode` 分组，经 `AsyncGatewayPushTransport.pushDeliveryAsync` 并发发出整批所有目标节点的直连推流请求至目标 `GatewayPushServer`（默认端口 `5149`）；`gatewayNode` 为空或禁用直推时降级调用 `OnlineDispatcher.dispatchMessage`；
 3. 收敛每条消息的节点结果：
