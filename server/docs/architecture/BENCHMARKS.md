@@ -280,3 +280,99 @@ T2、T3 均通过。T3 停发时差 595 条，排空期收齐，送达回执处�
 1. **实测捕获并修复微服务专属 Dubbo 序列化缺陷**：首轮 T6 压测中 `SuperGroupSeqNudgeService` 经 `ControlNotificationDispatcher` 下发携带多态 `DispatchPayload` 的 `ServerEnvelope` 时被 Dubbo 3 `STRICT` 序列化安全检查拦截，导致集群模式所有 `SEQ_NUDGE` 静默失败；在 `common-api` 新增 `security/serialize.allowlist` 后，二轮 T6-1000 与 T6-5000 均实现 100% 成员触达。
 2. **热点会话批锁与群扇出开销可控**：全程 28,275 批 `history_persist` 均耗 **`5.44 ms/批`**（max `484 ms`），4,099 批 `group_fanout` 均耗 **`12.78 ms/批`**（max `75.8 ms`），54,010 批 `route_and_direct_push` 均耗 **`6.13 ms/批`**（max `82.9 ms`）；6 个微服务稳态合计 RSS 为 **`6.41 GB`**。
 3. **单 IP 共享外置 Consul 限流观测**：6 个 JVM 同机共用单 IP 访问外置 Consul 时触发 Consul `429 Too Many Requests` 并发连接限流，导致压测尾段 `postbook -> postmaster` 服务发现短暂清空；生产多机独立 Pod 部署或本地 Agent 转发可消除该瓶颈。
+
+---
+
+<a id="t10-fault-injection-20261228"></a>
+
+## 十、T10 消息链路故障注入演练（PostgreSQL + Kafka 6 微服务，2026-12-28）
+
+- **测试环境**：Linux x86_64（Intel Core i5-14600KF 10C/20T，21 GiB 内存），JDK 25，Linux Epoll；6 独立微服务 + 本地 KRaft Kafka 4.2.2（12 分区 / RF=1）+ 本地 Consul 1.20.2（`http_max_conns_per_client=2000`）+ 外置 PostgreSQL + Redis。
+- **验证目标**：活跃 TCP 流量下注入核心进程强杀（`kill -9`）、Redis 全量清空（`FLUSHDB`）、客户端重放相同 `clientMsgId` 及群成员踢出后旧版本重放，核对恢复时间、PostgreSQL 历史守恒、零重复序号/身份与越权 fail-closed。
+
+| 场景 | 故障注入 | 恢复耗时 | 受理 / 实收 / PG 历史 | 守恒与不变量结论 |
+| --- | --- | --- | --- | --- |
+| **T10-A（`postmaster` 强杀）** | 200 连 200/s × 35s，T=13s `kill -9 postmaster`，停 5s 后重启 | Readiness UP **12s**（max E2E `13.29s`） | 6,994 / 6,994 / 6,994 (**100%**) | 0 丢 0 重 0 断连，`dup_seq=0`、`dup_identity=0`；Kafka `INGRESS` 缓冲全量自动追平 |
+| **T10-B（`postman` 强杀）** | 200 连 200/s × 35s，T=13s `kill -9 postman`，停 5s 后重启 | Readiness UP **10s**（max E2E `13.57s`） | 7,000 / 7,000 / 7,000 (**100%**) | 0 丢 0 重 0 断连，`dup_seq=0`、`dup_identity=0`；历史写入零中断，`DELIVERY` 全量追平 |
+| **T10-C（Redis 全量清空）** | 200 连 200/s × 25s，T=13s 执行 `FLUSHDB` 清空路由、幂等键与热水位 | 路由清空后在线直推降级（1,996/5,000），HTTP 同步即时 **100%** | 5,000 / 1,996（在线）/ 5,000 PG (**100%**) | `dup_seq=0`、`dup_identity=0`；抽样 8 对会话（400/400 条）经 `/sync/incremental` + `/max-seqs` + `/sync/pull` 100% 补齐 |
+| **T10-D（`postoffice` 强杀 + 重放 + 踢群隔离）** | `kill -9 postoffice` 重启后重放单聊 5 条 + 群聊 3 条相同 `clientMsgId`；踢出成员 `t10d_b`（`v1→v2`）后发 `g4(v2)` 并重放 `g3(v1)` | Readiness UP **7.26s** | 单聊 5/5、群聊 4/4（重放 0 新增） | 相同 `clientMsgId` 返回原 `serverMsgId`，`g3` 维持 `membership_version=1`、`g4` 为 `v=2`；已踢出成员 `max-seqs` 与 `pull` 均返回 0 条（fail-closed），在群成员完整拉取 `[1,2,3,4]` |
+
+---
+
+<a id="t9-reconnect-storm-20261228"></a>
+
+## 十一、T9 断线重连风暴与离线同步隔离实测（PostgreSQL + Kafka 6 微服务，2026-12-28）
+
+- **测试环境**：Linux x86_64（Intel Core i5-14600KF 10C/20T，21 GiB 内存），JDK 25，Linux Epoll；6 独立微服务 + 本地 KRaft Kafka 4.2.2（12 分区 / RF=1）+ 本地 Consul 1.20.2 + 外置 PostgreSQL + Redis。
+- **并发叠加设计**：总计 **11,000** 并发 TCP 连接同落单节点 `postoffice`——**活跃组**（1,000 连接 / 500 对以 500 msg/s 持续发送 60s）与**风暴组**（10,000 连接执行 2 轮集中全量断开并在 3s 内重连鉴权，每轮重连后以 64 并发执行 500 路 HTTP `/sync/incremental` + `/max-seqs`，合计 2,000 次 HTTP 同步请求）同时运行。
+
+| 组别 | 规模与负载 | 成功率 / 守恒 | 关键吞吐 | 关键延迟（P50 / P95 / P99 / Max） | 结论 |
+| --- | --- | --- | --- | --- | --- |
+| **活跃基线（无风暴）** | 1,000 连，500/s × 30s | 14,995 / 14,995 / PG 14,995 (**100%**) | 500 msg/s | ACK `8.1 / 34 / 69 / 141 ms`<br>E2E `36 / 196 / 310 / 390 ms` | 0 丢 0 重 0 断连（首次建 1,000 条新会话视图） |
+| **风暴组（TCP 重连）** | 10,000 连 × 2 轮集中断连重连（3s 爬坡） | 20,000 / 20,000 (**100%**) | **`3,329 conn/s`** AUTH | Reconnect AUTH **`2.5 / 8.4 / 21 / 41 ms`** | 0 建连失败、0 鉴权失败、0 异常断连 |
+| **风暴组（HTTP 同步）** | 每轮 500 用户 × 2 轮（64 并发，`/sync/incremental` + `/max-seqs`） | 1,000 / 1,000 (**100%**, 0 条 `429`) | 2,000 HTTP 次 | HTTP 同步 **`101 / 660 / 700 / 715 ms`** | `postdesk` → `postbook` 同步零失败、零限流误伤 |
+| **活跃组（风暴期间）** | 1,000 连，500/s × 60s（与 10k 重连风暴并发） | 29,995 / 29,995 / PG 29,995 (**100%**) | 500 msg/s | ACK **`7.1 / 13 / 26 / 66 ms`**<br>E2E **`31 / 61 / 94 / 174 ms`** | 0 丢 0 重 0 断连；三池隔离下 1w 重连风暴未拖垮正常活跃消息（6 JVM RSS `6.55 GB`） |
+
+---
+
+<a id="p02-rejection-convergence-20261228"></a>
+
+## 十二、P0-2 ACK 后群权限拒绝收敛实网验证（6 微服务，2026-12-28）
+
+- **链路契约（零 `.proto` 变更）**：`IngressEventListener` 对已通过网关 L1 缓存受理（`CHAT_SEND_BROKER_ACCEPTED`）但权威群权限拒绝且无持久历史映射的消息，在进入 `INGRESS.DLT` 前先幂等落盘 `ConversationControlEvent(type=7 / MESSAGE_SEND_REJECTED)`，再尽力在线直推 `CHAT_RECV(contentType=7004)`；离线或直推失败由 `postman` `ControlEventDeliveryScheduler` 与客户端 `/api/im/conversations/control-events` 兜底收敛，Go/TS SDK 仅将当前发送者未提交的本地消息收敛为 `FAILED`。
+
+| 演练场景 | 操作步骤 | 实测结果 |
+| --- | --- | --- |
+| **Drill A（15s L1 缓存窗内踢群 + 在线直推）** | `p02_u1` 发 `m1` 预热网关 L1 缓存 → S2S 踢出群 → 立即发 `m2` | `m2` 77ms 内获 `BROKER_ACCEPTED`；**83 ms** 收到在线 `CHAT_RECV(contentType=7004)`（`code=1103 / NOT_MEMBER`，`clientMsgId/serverMsgId` 精确匹配）；`/control-events` 查到持久化 `type=7`；PG 历史保持 1 条（`m2` 0 落库） |
+| **Drill B（ACK 后立即离线）** | 踢群后发 `m2` 获 `BROKER_ACCEPTED` 立即断开 TCP，2s 后调用 `/control-events` | 2s 内返回持久化 `type=7`（`code=1103 / NOT_MEMBER`），离线发送方可靠收敛 |
+| **Drill C（已提交重放回归）** | `m3` 提交落盘后踢出发送者，重放相同 `clientMsgId` + 同内容 | 返回原 `serverMsgId`、0 条误拒事件（在线/离线均为 0）、PG 保持 1 条 |
+
+---
+
+<a id="t8-mixed-business-20261228"></a>
+
+## 十三、T8 混合业务压测与状态 ACK 热路径优化（全本地 6 微服务，2026-12-28）
+
+- **测试环境**：Linux x86_64（Intel Core i5-14600KF 10C/20T，21 GiB 内存），JDK 25，Linux Epoll；6 独立微服务 + 本地 PostgreSQL 17.4（`max_connections=200`）+ 本地 Redis 7.4.2 + 本地 KRaft Kafka 4.2.2（12 分区 / RF=1）+ 本地 Consul 1.20.2。
+- **混合负载配置（3,000 并发连接，90s 稳态 + 25s 排空）**：单设备单聊（`CHAT_DELIVERY` + `CHAT_READ`）+ 双平台多设备单聊（450 用户 × 2 端 `IOS(1)` + `WEB(5)`，校验双端收件与跨端回显）+ 200 人普通群（10 msg/s，250ms 批量水位 ACK + 已读）+ 1,000 人超级群（5 msg/s，`SEQ_NUDGE` + 抽样 HTTP 补拉）。
+- **定位并修复的两项真实瓶颈**：
+  1. **状态 ACK 同步冗余查库**：优化前远端中间件下 `postoffice-status-*` 40 线程打满触发 `41,231` 次 `1902 (business_queue_full)`；根因是 `ConversationPermissionServiceImpl.canAccess` 每次无谓查询 `getMinSeq/getDeletedSeq`、`DeliveryStateServiceImpl/ReadStateServiceImpl` 热态下重复查询 `sync_point`，且 `statusThreads` 默认仅 `cores×2`。改为 `canAccess` 零冗余查询 + `ConversationVisibilityResolver.resolveAckWatermark` 热态直读 Redis + `statusThreads = clamp(cores×4, 16, 128)` 后，`1902` 降至 **0**。
+  2. **群扩散水位更新竞态**：`GroupFanoutEventListener.fanoutBatch` 原先先 `publishForTargets` 再 `advanceUserMaxSeqBatch`，低延迟下导致 `49 / 122,831` 条群 `CHAT_DELIVERY` 被旧 `uc:max` 截断；调整为先更新热态 `uc:max` 再发布 `DELIVERY` 后，协议误差降至 **0**。
+
+| 维度 | 优化前（远端中间件） | 优化后（全本地 + 状态 ACK / 群水位修复） |
+| --- | ---: | ---: |
+| 综合判定 / 错误数 | `passed=false`（`1902`=41,231） | **`passed=true`**（`serverErrors=0`，`protocolErrors=0`，`forceLogouts=0`，`disconnects=0`） |
+| 发送 / Broker ACK | 45,000 / 45,000 | **44,909 / 44,909（100%）** |
+| 在线投递（单设备 + 双端多设备 + 200 人普通群） | 100% | **244,090 / 244,090（100%，0 丢 0 重，跨端回显 66,286）** |
+| 送达 / 已读回执 | 96,337 / 124,084 处理 | **`CHAT_DELIVERY` 121,847 / 121,847（100%）**；`CHAT_READ` 53,350 |
+| 1,000 人超级群 | 20/20 拉取 | **1,000/1,000 `SEQ_NUDGE` 触达**（44,000 提示）；抽样 20/20 补拉 P50/P99 `27 / 186 ms` |
+| 延迟（累计 / 稳态窗口 #6） | ACK P99 92ms / E2E P99 285ms | 累计 ACK P50/P99 `21 / 510 ms`、E2E `123 / 1195 ms`；**稳态窗口 ACK `12 / 46 ms`、E2E `81 / 183 ms`** |
+| PG 历史守恒 | 100% | **44,909 / 44,909**（单聊 43,562 + 普通群 898 + 超级群 449，`dup_seq=0, dup_identity=0`） |
+| 资源占用 | 0 Full GC | 6 JVM RSS **`6.02 GB`**，**0 Full GC**，PG 连接 `47/200`，Redis 峰值 **`248.3 MB`**，Kafka Lag `0` |
+
+---
+
+<a id="t4-sustained-load-20261228"></a>
+
+## 十四、T4 单聊持续高负载实测（10,000 连接 × 2,000/s × 30 分钟，2026-12-28）
+
+- **测试环境**：同上全本地 Linux x86_64 单机（10C/20T、21 GiB 内存、JDK 25、6 微服务 + 本地 PostgreSQL 17.4 + 本地 Redis 7.4.2 + 本地 Kafka 4.2.2 + 本地 Consul 1.20.2），压测器与全部服务端、中间件共享同一宿主机。
+- **首轮暴露并修复的 Redis 容量问题**：默认集群配置下每条消息在 Redis 留下 4 类按消息粒度 Key（`send-inbox` 900s + `ingress-inbox` 900s + `push_state` 3,600s + `delivery-dedup` 120s），合计约 `1.9 KB/msg`，2,000/s 持续 8.8 分钟（106 万条）即写满 2 GB Redis 触发 OOM；在 `profiles/cluster.yml` 收敛 TTL 为 `send-inbox=180s`、`ingress-inbox=180s`、`push-state=300s`、`delivery-dedup=120s` 后（远期唯一性由存储层唯一索引兜底），30 分钟稳态 Redis 内存平稳收敛在 **`~1.00 GB`**（峰值 `1.16 GB`，`evicted_keys=0`，过期回收 `15,940,875` Keys，全程零 OOM）。
+
+### 30 分钟核心指标趋势（每分钟采样）
+
+| 分钟 | 发送速率 | ACK P50 / P99 | E2E P50 / P99 | 累计错误 | 6 JVM RSS | Kafka Lag（in / del） | PG（活跃 / 总连接） | Redis（内存 @ ops/s） | 4 核心服务 GC（YGC，全为 0 FGC） |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **1** | 1,995/s | 78 / 6,900 ms | 185 / 4,900 ms | 0 | 6,267 MB | 445 / 312 | 6 / 45 | 295.6M @ 121k | po 43 / pm 47 / mn 34 / pb 39 |
+| **5** | 1,998/s | 1,265 / 7,350 ms | 380 / 1,000 ms | 0 | 6,377 MB | 998 / 367 | 5 / 46 | 977.8M @ 139k | po 186 / pm 197 / mn 122 / pb 150 |
+| **10** | 2,000/s | **15 / 174 ms** | **68 / 335 ms** | **0** | 6,477 MB | 331 / 172 | 11 / 46 | 998.7M @ 122k | po 360 / pm 398 / mn 233 / pb 289 |
+| **15** | 1,999/s | 1,255 / 12,450 ms | 1,230 / 2,350 ms | **0** | 6,491 MB | 639 / 532 | 3 / 46 | 1,013M @ 93k | po 551 / pm 574 / mn 341 / pb 427 |
+| **20** | 1,991/s | 37,650 / 42,100 ms | 2,400 / 13,200 ms | 54,253 | 6,489 MB | 435 / 183 | 2 / 46 | 1,013M @ 70k | po 747 / pm 728 / mn 445 / pb 558 |
+| **25** | 1,995/s | 9,750 / 25,000 ms | 2,200 / 12,550 ms | 178,063 | 6,569 MB | 333 / 241 | 10 / 45 | 1.04G @ 89k | po 928 / pm 872 / mn 545 / pb 685 |
+| **30** | 1,994/s | 60,000 / 60,000 ms | 31,650 / 35,500 ms | 437,556 | 5,200 MB | 685 / 380 | 4 / 46 | 752.1M @ 65k | po 1,069 / pm 967 / mn 614 / pb 770 |
+
+### 关键结论与暴露的下一阶段优化点
+
+- **长稳底盘健康**：10,000 条 TCP 连接全程 30 分钟 **0 断连**、**0 协议错误**、**609,438 / 609,438 心跳正常**；前 18 分钟（2,158,080 条消息）保持 **0 发送错误**，稳态窗口（第 9–11 分钟）ACK P50/P99 `14–15 / 57–174 ms`、E2E P50/P99 `62–73 / 178–335 ms`；**4 个核心 JVM 全程 0 Full GC**，6 JVM RSS 稳定收敛在 `6.1–6.57 GB` 无泄漏，PG 历史落盘 **`3,334,770` 条且 `dup_seq=0, dup_identity=0`**，排空后 Kafka Lag 归 `0/0`。
+- **第 19 分钟起 `1005` 报错根因**：单机同驻压测器（记录 360 万条对账表导致 Go Heap 增至 `1.7–2.8 GB`）+ 6 JVM + PG + Redis + Kafka，宿主机可用内存跌至 `1.39 GB` 引发整机抖动，Broker ACK 回调排队冲高导致 `postoffice` `send-completion` 有界线程池抛出 `RejectedExecutionException`（`440,346` 条 `1005`）。因 Kafka 写入已完成，消息仍由 `postmaster` 落盘并投递（`3,334,770` 落盘 / `3,312,800` 实收），但发件端收到 `1005`。后续多机隔离压测（压测器独立部署、避免全量内存对账）并评估将 `send-completion` 回调改为非阻塞或 `CallerRuns`/背压准入控制。
+- **次要并发观测**：`postman` 定时补偿任务在高并发送达回执期间于 `im_control_event` 批更新记录了 80 次 PostgreSQL `DeadlockLoserDataAccessException`（自动重试恢复），后续可按 `(id)` 排序批更新消除锁序死锁。

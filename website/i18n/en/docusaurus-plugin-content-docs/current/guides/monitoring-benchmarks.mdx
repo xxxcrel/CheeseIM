@@ -71,8 +71,23 @@ Same Linux x86_64 host (Intel Core i5-14600KF 10C/20T, 21 GiB RAM, Epoll, JDK 25
 | **T5-500 (Normal Group)** | 500 members, 20 msg/s × 30s (499×) | 298,901 / 298,901 (**100%**) | 15 / 44 ms | E2E P50/P99 **`77 / 245 ms`** | **`9,963 delivery/s`**, 0 missing, 0 duplicates, 100% ACK convergence |
 | **T6-1000 (Supergroup)** | 1,000 online, 50 msg/s × 20s | `SEQ_NUDGE` 1,000/1,000 (**100%**) | 9.7 / 76 ms | 0 write-fanout frames; sampled pull P99 `204 ms` (20/20) | 1,000 PG history rows conserved |
 | **T6-5000 (Supergroup)** | 5,000 online, 50 msg/s × 20s | `SEQ_NUDGE` 5,000/5,000 (**100%**) | **9.5 / 27 ms** | 0 write-fanout frames; cursor rotation reached tail `#4999` | Avg `history_persist` **`5.44 ms/batch`**; 6-JVM RSS `6.41 GB` |
+| **T9 (10k Reconnect Storm + Sync)** | 10,000 conns × 2 rounds (3s ramp) + 1,000 HTTP syncs alongside 1,000 active conns @ 500/s | Reconnect **20,000/20,000**; HTTP **1,000/1,000**; Active **29,995/29,995 (100%)** | Active ACK **`7.1 / 26 ms`** | Reconnect AUTH P99 **`21 ms`** (**`3,329 conn/s`**); HTTP sync P99 **`700 ms`**; Active E2E P99 **`94 ms`** | Zero drops or disconnects under 11,000 concurrent TCP conns; 6-JVM RSS `6.55 GB` |
+| **T8 (Mixed Business)** | 3,000 conns: 1:1 + dual-platform multi-device + 200-member normal group + 1,000-member supergroup + `CHAT_READ` (90s) | **244,090 / 244,090 (100%)**; supergroup 1,000/1,000 nudged (20/20 pull) | Steady ACK **`12 / 46 ms`** | Steady E2E **`81 / 183 ms`**; `CHAT_DELIVERY` **121,847/121,847 (100%)** | Zero `1902`/protocol errors after status-ACK & group-watermark fixes; 44,909 PG rows conserved, 0 FGC, Redis peak `248 MB` |
+| **T4 (30-Min Sustained Load)** | 10,000 conns @ 2,000 msg/s × 30 min (single-host local stack) | First 18 min (2.16M msgs) **0 errors**; 3,334,770 PG rows conserved (`dup_seq=0`) | Steady ACK **`15 / 174 ms`** | Steady E2E **`68 / 335 ms`**; **0 disconnects / 0 Full GC** across 30 min | Tightened per-message Redis TTLs stabilized Redis at **`~1.00 GB`** (0 OOM); min 19+ `send-completion` overflow under single-host RAM contention |
 
-## Distributed Chaos Fault-Injection Baselines
+## Distributed Chaos & T10 Pipeline Fault-Injection Baselines
+
+### 1. PostgreSQL + Kafka 6-Microservice T10 Fault Injection & P0-2 Convergence (2026-12-28)
+
+| Scenario | Fault Injected | Recovery Time | Conservation & Invariants |
+| --- | --- | --- | --- |
+| **P0-2 (Post-ACK Group Rejection)** | Member kicked within 15s gateway L1 cache window then sends `m2` (online & immediate-offline drills + committed replay) | Online push **`83 ms`**; offline sync **< 2s** | `m2` received `BROKER_ACCEPTED`, then `CHAT_RECV(7004)` (`code=1103 / NOT_MEMBER`) & durable `/control-events(type=7)`, 0 PG rows; committed replay 0 false rejections |
+| **T10-A (`postmaster` `kill -9`)** | 200 conns @ 200/s × 35s; `kill -9 postmaster` for 5s then restart | Readiness UP **12s** (max E2E `13.29s`) | 6,994 / 6,994 / 6,994 (**100%** accepted / delivered / PG history), 0 missing, 0 duplicates, `dup_seq=0`, `dup_identity=0` |
+| **T10-B (`postman` `kill -9`)** | 200 conns @ 200/s × 35s; `kill -9 postman` for 5s then restart | Readiness UP **10s** (max E2E `13.57s`) | 7,000 / 7,000 / 7,000 (**100%** accepted / delivered / PG history), 0 missing, 0 duplicates, zero history interruption |
+| **T10-C (Redis `FLUSHDB`)** | 200 conns @ 200/s × 25s; full Redis flush mid-traffic wiping routes, idempotency keys & hot watermarks | Immediate **100%** HTTP sync catchup | 5,000 / 5,000 PG history conserved (`dup_seq=0`); 8 sampled pairs (400/400 msgs) recovered 100% via normal HTTP sync |
+| **T10-D (`postoffice` `kill -9` + Replay + Revocation)** | `kill -9 postoffice`, restart, replay `clientMsgId`s; remove group member, send v2 msg, replay v1 msg | Readiness UP **7.26s** | Replays returned original `serverMsgId` with 0 duplicate rows; v1 msg kept `membership_version=1`; removed member fail-closed (0 visible msgs) |
+
+### 2. Sharded MongoDB Chaos Baseline
 
 Four fault-injection scenarios verified via `server/perf/chaos/run-chaos.sh`:
 
