@@ -85,6 +85,22 @@ type Message struct {
 	Attributes  map[string]string
 }
 
+// 消息内容控制类型常量，与服务端 ContentType 枚举编码一致。
+const (
+	ContentTypeSeqNudge            int32 = 7003
+	ContentTypeMessageSendRejected int32 = 7004
+)
+
+// 消息状态常量，与服务端 MessageStatus 枚举编码一致。
+const (
+	MessageStatusCreated   int32 = 0
+	MessageStatusAccepted  int32 = 1
+	MessageStatusDelivered int32 = 2
+	MessageStatusFiltered  int32 = 3
+	MessageStatusFailed    int32 = 4
+	MessageStatusRevoked   int32 = 5
+)
+
 // MessageDeliveryState describes client-observable delivery progress for an outgoing message.
 type MessageDeliveryState string
 
@@ -94,6 +110,7 @@ const (
 	MessageDeliveryCommitted      MessageDeliveryState = "committed"
 	MessageDeliveryDelivered      MessageDeliveryState = "delivered"
 	MessageDeliveryRead           MessageDeliveryState = "read"
+	MessageDeliveryFailed         MessageDeliveryState = "failed"
 )
 
 type SendAck struct {
@@ -150,14 +167,28 @@ type ForceLogout struct {
 	OccurredAt int64
 }
 
+// MessageSendRejectedUpdate 表示消息在 broker 受理后被服务端异步拒收的收敛载荷。
+type MessageSendRejectedUpdate struct {
+	ConversationID string `json:"conversationId"`
+	ServerMsgID    string `json:"serverMsgId"`
+	ClientMsgID    string `json:"clientMsgId"`
+	SenderID       string `json:"senderId"`
+	Code           int    `json:"code"`
+	Permission     string `json:"permission,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	RejectedAt     int64  `json:"rejectedAt"`
+}
+
 type ControlEventType int
 
 const (
-	ControlEventReadAdvanced     ControlEventType = 1
-	ControlEventMessageRevoked   ControlEventType = 2
-	ControlEventTypingStarted    ControlEventType = 3
-	ControlEventTypingStopped    ControlEventType = 4
-	ControlEventDeliveryAdvanced ControlEventType = 5
+	ControlEventReadAdvanced        ControlEventType = 1
+	ControlEventMessageRevoked      ControlEventType = 2
+	ControlEventTypingStarted       ControlEventType = 3
+	ControlEventTypingStopped       ControlEventType = 4
+	ControlEventDeliveryAdvanced    ControlEventType = 5
+	// 编码 6（原 HISTORY_GAP_REPAIRED）已退役保留，严禁复用。
+	ControlEventMessageSendRejected ControlEventType = 7
 )
 
 // ControlEvent is a reliable, cursor-addressed server control event.
@@ -172,6 +203,7 @@ type ControlEvent struct {
 	Read           *ReadUpdate
 	Revoke         *RevokeUpdate
 	Delivery       *DeliveryUpdate
+	SendRejected   *MessageSendRejectedUpdate
 }
 
 type ControlEventSyncResult struct {

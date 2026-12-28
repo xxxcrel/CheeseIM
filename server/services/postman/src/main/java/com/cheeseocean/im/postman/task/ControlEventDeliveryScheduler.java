@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
+import com.cheeseocean.im.common.api.protocol.MessageSendRejectedProtocol;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
@@ -409,14 +410,18 @@ public class ControlEventDeliveryScheduler {
     }
 
     private ServerEnvelope toEnvelope(ConversationControlEvent event) throws Exception {
-        CommandType command = switch (event.getType()) {
-            case READ_ADVANCED -> CommandType.CHAT_READ;
-            case MESSAGE_REVOKED -> CommandType.CHAT_REVOKE;
+        return switch (event.getType()) {
+            case MESSAGE_SEND_REJECTED -> MessageSendRejectedProtocol.toEnvelope(event, objectMapper);
+            case READ_ADVANCED -> toMapEnvelope(CommandType.CHAT_READ, event);
+            case MESSAGE_REVOKED -> toMapEnvelope(CommandType.CHAT_REVOKE, event);
             // payload 固定为 conversationId/senderId/action/expiresAt，ProtoEnvelopeMapper 会编码为
             // ProtoChatTypingNotify；START 与 STOP 均由 action 与 expiresAt 表达。
-            case TYPING_STARTED, TYPING_STOPPED -> CommandType.CHAT_TYPING;
-            case DELIVERY_ADVANCED -> CommandType.CHAT_DELIVERY;
+            case TYPING_STARTED, TYPING_STOPPED -> toMapEnvelope(CommandType.CHAT_TYPING, event);
+            case DELIVERY_ADVANCED -> toMapEnvelope(CommandType.CHAT_DELIVERY, event);
         };
+    }
+
+    private ServerEnvelope toMapEnvelope(CommandType command, ConversationControlEvent event) throws Exception {
         Map<String, Object> payload = event.getPayload() == null || event.getPayload().isBlank()
                 ? Map.of()
                 : objectMapper.readValue(event.getPayload(), new TypeReference<>() { });

@@ -47,7 +47,10 @@ type MessageRecord struct {
 	Self            bool   `json:"self"`
 	SendTime        int64  `json:"sendTime"`
 	CreateTime      int64  `json:"createTime"`
+	Status          int32  `json:"status,omitempty"`
 	DeliveryState   string `json:"deliveryState,omitempty"`
+	ErrorCode       int    `json:"errorCode,omitempty"`
+	ErrorReason     string `json:"errorReason,omitempty"`
 	Revoked         bool   `json:"revoked,omitempty"`
 	RevokedBy       string `json:"revokedBy,omitempty"`
 	RevokedAt       int64  `json:"revokedAt,omitempty"`
@@ -123,6 +126,7 @@ const (
 	EventDeliveryUpdated     EventKind = "delivery_updated"
 	EventReadUpdated         EventKind = "read_updated"
 	EventRevokeUpdated       EventKind = "revoke_updated"
+	EventMessageSendRejected EventKind = "message_send_rejected"
 	EventTypingUpdated       EventKind = "typing_updated"
 	EventRosterUpdated       EventKind = "roster_updated"
 	EventForcedLogout        EventKind = "forced_logout"
@@ -142,6 +146,7 @@ type Event struct {
 	Delivery       *sdktypes.DeliveryUpdate
 	Read           *sdktypes.ReadUpdate
 	Revoke         *sdktypes.RevokeUpdate
+	SendRejected   *sdktypes.MessageSendRejectedUpdate
 	Typing         *TypingIndicator
 	TypingCleared  bool
 	Roster         *RosterSnapshot

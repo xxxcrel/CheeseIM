@@ -52,6 +52,8 @@ export const ContentType = {
   REVOKE_NOTIFY: 2005,
   SYSTEM_NOTIFY: 7001,
   FORCE_LOGOUT: 7002,
+  SEQ_NUDGE: 7003,
+  MESSAGE_SEND_REJECTED: 7004,
 } as const;
 
 export const ReceiveOption = {
@@ -82,6 +84,8 @@ export const ControlEventType = {
   TYPING_STARTED: 3,
   TYPING_STOPPED: 4,
   DELIVERY_ADVANCED: 5,
+  // 编码 6（原 HISTORY_GAP_REPAIRED）已退役保留，严禁复用。
+  MESSAGE_SEND_REJECTED: 7,
 } as const;
 export type ControlEventTypeCode = (typeof ControlEventType)[keyof typeof ControlEventType];
 
@@ -229,6 +233,8 @@ export interface MessageRecord {
   createTime: number;
   status: number;
   deliveryState: MessageDeliveryState;
+  errorCode?: number;
+  errorReason?: string;
   revoked: boolean;
   revokeOperatorUserId?: string;
   revokeOperatorName?: string;
@@ -331,6 +337,17 @@ export interface ReadSnapshot {
   unreadCount: number;
 }
 
+export interface MessageSendRejectedPayload {
+  conversationId: string;
+  serverMsgId: string;
+  clientMsgId: string;
+  senderId: string;
+  code: number;
+  permission?: string;
+  reason?: string;
+  rejectedAt: number;
+}
+
 export interface ControlEventRecord {
   eventId: string;
   cursor: number;
@@ -361,6 +378,7 @@ export interface ControlEventRecord {
     deliveredSeq: number;
     updatedAt: number;
   };
+  sendRejected?: MessageSendRejectedPayload;
 }
 
 export interface DiagnosticsSnapshot {

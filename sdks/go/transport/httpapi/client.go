@@ -309,6 +309,14 @@ func decodeControlEventPayload(event *types.ControlEvent) error {
 		return json.Unmarshal(event.Payload, &event.Revoke)
 	case types.ControlEventDeliveryAdvanced:
 		return json.Unmarshal(event.Payload, &event.Delivery)
+	case types.ControlEventMessageSendRejected:
+		if err := json.Unmarshal(event.Payload, &event.SendRejected); err != nil {
+			return err
+		}
+		if event.SendRejected != nil && event.SendRejected.ConversationID == "" {
+			event.SendRejected.ConversationID = event.ConversationID
+		}
+		return nil
 	default:
 		return nil
 	}

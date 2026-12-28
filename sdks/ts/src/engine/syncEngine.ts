@@ -32,6 +32,7 @@ import {
   type MediaUploadInput,
   type MediaVariantName,
   type MessageRecord,
+  type MessageSendRejectedPayload,
   type RosterSnapshot,
   type SessionState,
   type TypingState,
@@ -61,6 +62,7 @@ export interface SyncEngineListener {
   onConnectionChanged?: (state: ConnectionStatus, attempts: number) => void;
   onTypingChanged?: (conversationId: string, typing: TypingState | null) => void;
   onIncomingMessage?: (conversationId: string, message: MessageRecord) => void;
+  onMessageSendRejected?: (payload: MessageSendRejectedPayload) => void;
   onGroupDismissed?: (groupId: string, groupName?: string) => void;
   onForceLogout?: (reason: string) => void;
   /** 凭证恢复并更新会话 token 后回调，供上层同步持久化新会话。 */
@@ -161,7 +163,9 @@ export function mergeConversationMessages(
           clientMsgId: msg.clientMsgId || prev.clientMsgId,
           deliveryState:
             msg.deliveryState === "failed"
-              ? "failed"
+              ? prev.seq > 0 || deliveryStateRank(prev.deliveryState) >= deliveryStateRank("committed")
+                ? prev.deliveryState
+                : "failed"
               : deliveryStateRank(msg.deliveryState) >= deliveryStateRank(prev.deliveryState)
                 ? msg.deliveryState
                 : prev.deliveryState,
@@ -687,6 +691,11 @@ export class CheeseSyncEngine {
         deviceId: ev.delivery.deviceId,
         deliveredSeq: ev.delivery.deliveredSeq,
         updatedAt: ev.delivery.updatedAt,
+      });
+    } else if (ev.type === ControlEventType.MESSAGE_SEND_REJECTED && ev.sendRejected) {
+      this.handleMessageSendRejected({
+        ...ev.sendRejected,
+        conversationId: ev.sendRejected.conversationId || ev.conversationId,
       });
     }
   }
@@ -1601,6 +1610,15 @@ export class CheeseSyncEngine {
     if (!this.session) return;
     const text = raw.content ? decodeUtf8(raw.content) : "";
 
+    // ContentType=7004 为 post-ACK 异步拒收控制通知：绝不落盘为聊天消息，绝不推进 maxSeq 或未读数。
+    if (raw.contentType === ContentType.MESSAGE_SEND_REJECTED) {
+      const payload = parseMessageSendRejectedPayload(text, raw);
+      if (payload) {
+        this.handleMessageSendRejected(payload);
+      }
+      return;
+    }
+
     // 好友/群组/系统事件通知不进入普通聊天消息流，转为后台静默刷新联系人与群列表
     if (
       isNotificationMessage({
@@ -1729,19 +1747,99 @@ export class CheeseSyncEngine {
       );
       if (idx >= 0) {
         const updated = [...list];
+        const prev = updated[idx];
+        const alreadyFailed = prev.deliveryState === "failed" || prev.status === MessageStatus.FAILED;
         updated[idx] = {
-          ...updated[idx],
-          serverMsgId: ack.serverMsgId || updated[idx].serverMsgId,
-          sendTime: ack.sendTime || updated[idx].sendTime,
-          status: MessageStatus.ACCEPTED,
-          deliveryState:
-            updated[idx].deliveryState === "sending" ? "broker_accepted" : updated[idx].deliveryState,
+          ...prev,
+          serverMsgId: ack.serverMsgId || prev.serverMsgId,
+          sendTime: ack.sendTime || prev.sendTime,
+          status: alreadyFailed ? MessageStatus.FAILED : MessageStatus.ACCEPTED,
+          deliveryState: prev.deliveryState === "sending" ? "broker_accepted" : prev.deliveryState,
         };
         this.messagesByConv.set(convId, updated);
         this.listener.onMessagesChanged?.(convId, updated);
         this.schedulePersist();
         return;
       }
+    }
+  }
+
+  /** 将已受理但被服务端异步拒收的己方消息幂等收敛为 failed，永不降级已定序/已提交消息。 */
+  handleMessageSendRejected(payload: MessageSendRejectedPayload): void {
+    if (!this.session) return;
+    const selfUserId = this.session.userId;
+    if (payload.senderId && payload.senderId !== selfUserId) {
+      return;
+    }
+    if (!payload.serverMsgId && !payload.clientMsgId) {
+      return;
+    }
+    const candidateConvIds = payload.conversationId
+      ? this.messagesByConv.has(payload.conversationId)
+        ? [payload.conversationId]
+        : []
+      : Array.from(this.messagesByConv.keys());
+
+    for (const convId of candidateConvIds) {
+      const list = this.messagesByConv.get(convId);
+      if (!list || list.length === 0) continue;
+
+      let idx = -1;
+      if (payload.serverMsgId) {
+        idx = list.findIndex(
+          (m) => m.senderId === selfUserId && m.serverMsgId === payload.serverMsgId,
+        );
+      }
+      if (idx < 0 && payload.clientMsgId) {
+        idx = list.findIndex(
+          (m) =>
+            m.senderId === selfUserId &&
+            m.clientMsgId === payload.clientMsgId &&
+            (!payload.serverMsgId || !m.serverMsgId || m.serverMsgId === payload.serverMsgId),
+        );
+      }
+      if (idx < 0) continue;
+
+      const target = list[idx];
+      if (
+        target.seq > 0 ||
+        deliveryStateRank(target.deliveryState) >= deliveryStateRank("committed")
+      ) {
+        return;
+      }
+      if (target.clientMsgId) {
+        this.pendingRetrySendParams.delete(target.clientMsgId);
+      }
+      const nextServerMsgId = target.serverMsgId || payload.serverMsgId;
+      const nextErrorCode = payload.code || target.errorCode;
+      const nextErrorReason = payload.reason || payload.permission || target.errorReason;
+      if (
+        target.status === MessageStatus.FAILED &&
+        target.deliveryState === "failed" &&
+        target.serverMsgId === nextServerMsgId &&
+        target.errorCode === nextErrorCode &&
+        target.errorReason === nextErrorReason
+      ) {
+        return;
+      }
+      const next = [...list];
+      next[idx] = {
+        ...target,
+        serverMsgId: nextServerMsgId,
+        status: MessageStatus.FAILED,
+        deliveryState: "failed",
+        errorCode: nextErrorCode,
+        errorReason: nextErrorReason,
+      };
+      this.messagesByConv.set(convId, next);
+      this.listener.onMessagesChanged?.(convId, next);
+      this.restoreConversationPreview(convId, next);
+      this.listener.onMessageSendRejected?.({
+        ...payload,
+        conversationId: convId,
+      });
+      this.schedulePersist();
+      return;
     }
   }
 
@@ -2189,6 +2287,40 @@ function mergeConvFields(
     lastMessageTime: Math.max(prev.lastMessageTime, next.lastMessageTime),
     dismissed: Boolean(prev.dismissed || next.dismissed),
   };
+}
+
+function parseMessageSendRejectedPayload(
+  text: string,
+  raw: ProtoMessagePayload,
+): MessageSendRejectedPayload | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return null;
+    }
+    const conversationId =
+      typeof parsed.conversationId === "string" && parsed.conversationId.trim()
+        ? parsed.conversationId.trim()
+        : raw.groupId?.trim()
+          ? buildGroupConversationId(raw.groupId)
+          : "";
+    return {
+      conversationId,
+      serverMsgId: typeof parsed.serverMsgId === "string" ? parsed.serverMsgId : "",
+      clientMsgId: typeof parsed.clientMsgId === "string" ? parsed.clientMsgId : "",
+      senderId: typeof parsed.senderId === "string" ? parsed.senderId : "",
+      code: Number(parsed.code ?? 0),
+      permission: typeof parsed.permission === "string" ? parsed.permission : undefined,
+      reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+      rejectedAt: Number(parsed.rejectedAt ?? raw.sendTime ?? raw.createTime ?? 0),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseGroupDismissedNotification(

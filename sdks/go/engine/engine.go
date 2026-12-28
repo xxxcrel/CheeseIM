@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -909,6 +910,7 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 		var deliveries []sdktypes.DeliveryUpdate
 		var selfDeliveries []sdktypes.DeliveryUpdate
 		var revokes []sdktypes.RevokeUpdate
+		var sendRejections []sdktypes.MessageSendRejectedUpdate
 		for _, ev := range page.Events {
 			switch ev.Type {
 			case sdktypes.ControlEventReadAdvanced:
@@ -928,6 +930,19 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 				if ev.Revoke != nil {
 					revokes = append(revokes, *ev.Revoke)
 				}
+			case sdktypes.ControlEventMessageSendRejected:
+				if ev.SendRejected != nil {
+					rej := *ev.SendRejected
+					if rej.ConversationID == "" {
+						rej.ConversationID = ev.ConversationID
+					}
+					sendRejections = append(sendRejections, rej)
+				}
+			}
+		}
+		for _, rej := range sendRejections {
+			if err := e.applyMessageSendRejected(st, rej); err != nil {
+				return err
 			}
 		}
 		nextCursor := page.NextCursor
@@ -1230,7 +1245,15 @@ func (e *Engine) handleRealtimeMessage(conversationID string, msg sdktypes.Messa
 
 func (e *Engine) handleRealtimeMessageWithStop(conversationID string, msg sdktypes.Message, stop <-chan struct{}) {
 	st := e.Store()
-	if st == nil || conversationID == "" {
+	if st == nil {
+		return
+	}
+	// ContentType=7004 为 post-ACK 异步拒收控制通知：绝不落盘为聊天消息，绝不推进 syncedMaxSeq 或未读数。
+	if msg.ContentType == sdktypes.ContentTypeMessageSendRejected {
+		e.handleRealtimeMessageSendRejected(st, conversationID, msg)
+		return
+	}
+	if conversationID == "" {
 		return
 	}
 	userID := e.Session().UserID
@@ -1500,9 +1523,99 @@ func (e *Engine) reconcileWatermarkSeq(st Store, conversationID string, watermar
 	}()
 }
 
+func (e *Engine) handleRealtimeMessageSendRejected(st Store, conversationID string, msg sdktypes.Message) {
+	if len(msg.Content) == 0 {
+		return
+	}
+	var update sdktypes.MessageSendRejectedUpdate
+	if err := json.Unmarshal(msg.Content, &update); err != nil {
+		e.emit(Event{Kind: EventError, ConversationID: conversationID, Err: fmt.Errorf("decode message_send_rejected: %w", err)})
+		return
+	}
+	if update.ConversationID == "" {
+		update.ConversationID = conversationID
+	}
+	if err := e.applyMessageSendRejected(st, update); err != nil {
+		e.emit(Event{Kind: EventError, ConversationID: update.ConversationID, Err: err})
+	}
+}
+
+func (e *Engine) applyMessageSendRejected(st Store, update sdktypes.MessageSendRejectedUpdate) error {
+	if st == nil {
+		return nil
+	}
+	currentUserID := e.Session().UserID
+	if update.SenderID != "" && currentUserID != "" && update.SenderID != currentUserID {
+		return nil
+	}
+	if update.ServerMsgID == "" && update.ClientMsgID == "" {
+		return nil
+	}
+
+	var (
+		updated MessageRecord
+		changed bool
+		err     error
+	)
+	if rs, ok := st.(SendRejectionStore); ok {
+		updated, changed, err = rs.ApplySendRejected(update, currentUserID)
+		if err != nil {
+			return err
+		}
+	} else {
+		updated, changed, err = applySendRejectedFallback(st, update, currentUserID)
+		if err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
+	}
+	convID := firstNonEmpty(updated.ConversationID, update.ConversationID)
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: convID, Messages: []MessageRecord{updated}})
+	copyUpdate := update
+	copyUpdate.ConversationID = convID
+	e.emit(Event{Kind: EventMessageSendRejected, ConversationID: convID, SendRejected: &copyUpdate})
+	return nil
+}
+
+func applySendRejectedFallback(st Store, update sdktypes.MessageSendRejectedUpdate, currentUserID string) (MessageRecord, bool, error) {
+	convIDs := []string{}
+	if update.ConversationID != "" {
+		convIDs = append(convIDs, update.ConversationID)
+	} else if convs, err := st.ListConversations(); err == nil {
+		for _, conv := range convs {
+			convIDs = append(convIDs, conv.ConversationID)
+		}
+	}
+	for _, convID := range convIDs {
+		msgs, err := st.ListMessages(convID, 0, 200)
+		if err != nil {
+			return MessageRecord{}, false, err
+		}
+		idx := findRejectedSelfMessage(msgs, update, currentUserID)
+		if idx < 0 {
+			continue
+		}
+		next, changed := transitionMessageToRejected(msgs[idx], update)
+		if !changed {
+			return msgs[idx], false, nil
+		}
+		saved, err := st.UpsertMessages(convID, []MessageRecord{next})
+		if err != nil {
+			return MessageRecord{}, false, err
+		}
+		if len(saved) > 0 {
+			return saved[0], true, nil
+		}
+		return next, true, nil
+	}
+	return MessageRecord{}, false, nil
+}
+
 func hasUnsequencedAcceptedSelf(msgs []MessageRecord) bool {
 	for _, m := range msgs {
-		if m.Self && m.Sequence == 0 && m.ServerMsgID != "" {
+		if m.Self && m.Sequence == 0 && m.ServerMsgID != "" && m.DeliveryState != string(sdktypes.MessageDeliveryFailed) {
 			return true
 		}
 	}
@@ -1815,6 +1928,7 @@ func (e *Engine) toMessageRecord(conversationID string, msg sdktypes.Message, cu
 		Self:           self,
 		SendTime:       msg.SendTime,
 		CreateTime:     msg.CreateTime,
+		Status:         msg.Status,
 		DeliveryState:  deliveryState,
 	}
 }

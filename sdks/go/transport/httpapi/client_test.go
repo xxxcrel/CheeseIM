@@ -132,6 +132,49 @@ func TestClientSyncControlEventsDecodesTypedPayloads(t *testing.T) {
 	}
 }
 
+func TestClientSyncControlEventsDecodesMessageSendRejected(t *testing.T) {
+	client := New("https://example.invalid", time.Second)
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/api/im/conversations/control-events" {
+			t.Fatalf("url = %q", r.URL.String())
+		}
+		return jsonResponse(map[string]any{
+			"events": []map[string]any{{
+				"eventId":        "rej-1",
+				"cursor":         int64(88),
+				"conversationId": "g:group1",
+				"type":           7,
+				"payload":        `{"conversationId":"g:group1","serverMsgId":"smsg_1","clientMsgId":"cmsg_1","senderId":"u1","code":1103,"permission":"NOT_MEMBER","reason":"not a group member","rejectedAt":1735368000000}`,
+			}},
+			"nextCursor": int64(88),
+			"hasMore":    false,
+		}), nil
+	})
+
+	result, err := client.SyncControlEvents(context.Background(), "token-1", 80, 100)
+	if err != nil {
+		t.Fatalf("SyncControlEvents() error = %v", err)
+	}
+	if result.NextCursor != 88 || len(result.Events) != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+	ev := result.Events[0]
+	if ev.Type != types.ControlEventMessageSendRejected || ev.SendRejected == nil {
+		t.Fatalf("event = %#v, want SendRejected decoded", ev)
+	}
+	rej := ev.SendRejected
+	if rej.ConversationID != "g:group1" ||
+		rej.ServerMsgID != "smsg_1" ||
+		rej.ClientMsgID != "cmsg_1" ||
+		rej.SenderID != "u1" ||
+		rej.Code != 1103 ||
+		rej.Permission != "NOT_MEMBER" ||
+		rej.Reason != "not a group member" ||
+		rej.RejectedAt != 1735368000000 {
+		t.Fatalf("SendRejected = %#v", rej)
+	}
+}
+
 func TestClientGetConversationMaxSeqs(t *testing.T) {
 	client := New("https://example.invalid", time.Second)
 	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {

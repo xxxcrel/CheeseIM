@@ -1,7 +1,13 @@
 package com.cheeseocean.im.postman.task;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
+import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
+import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
+import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
+import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.CommandType;
+import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
@@ -9,10 +15,17 @@ import com.cheeseocean.im.common.core.business.repository.ConversationControlEve
 import com.cheeseocean.im.common.core.util.ObjectMapperFactory;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
@@ -154,6 +167,64 @@ class ControlEventDeliverySchedulerTest {
                 && "u3".equals(list.get(1).getUserId())));
         verify(repository, times(1)).claimBatch(List.of(first, second), 30_000L);
         verify(repository, times(1)).markDeliveredBatch(List.of(first, second));
+    }
+
+    @Test
+    void messageSendRejectedControlEventShouldConvertToChatRecvEnvelopeWithRejectedContentType() {
+        ConversationControlEventRepository repository = mock(ConversationControlEventRepository.class);
+        ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
+        long rejectedAt = 1735368000000L;
+        String payloadJson = "{\"conversationId\":\"g:crew\",\"serverMsgId\":\"srv-99\","
+                + "\"clientMsgId\":\"cli-99\",\"senderId\":\"u7\",\"code\":1103,"
+                + "\"permission\":\"NOT_MEMBER\",\"reason\":\"发送者不是群成员\",\"rejectedAt\":" + rejectedAt + "}";
+        ConversationControlEvent event = new ConversationControlEvent();
+        event.setEventId("send-rejected:srv-99");
+        event.setCursor(700L);
+        event.setConversationId("g:crew");
+        event.setType(ControlEventTypeEnum.MESSAGE_SEND_REJECTED);
+        event.setTargetUserIds(List.of("u7"));
+        event.setPayload(payloadJson);
+        event.setCreatedAt(rejectedAt);
+        event.setDeliveryState(ControlEventDeliveryStateEnum.CLAIMED);
+        event.setDeliveryAttempt(1);
+        event.setClaimToken("claim-reject-1");
+
+        when(repository.findClaimable(100)).thenReturn(List.of(event));
+        when(repository.claim("send-rejected:srv-99", 30_000L)).thenReturn(Optional.of(event));
+        when(dispatcher.dispatch(any())).thenReturn(true);
+        when(repository.markDelivered("send-rejected:srv-99", "claim-reject-1")).thenReturn(true);
+
+        ControlEventDeliveryScheduler scheduler = new ControlEventDeliveryScheduler(
+                repository, dispatcher, ObjectMapperFactory.createDefaultMapper(), 100, 30_000L, 3);
+
+        scheduler.deliverClaimableEvents();
+
+        ArgumentCaptor<ControlNotificationReq> captor = ArgumentCaptor.forClass(ControlNotificationReq.class);
+        verify(dispatcher).dispatch(captor.capture());
+        ControlNotificationReq req = captor.getValue();
+        assertEquals("u7", req.getUserId());
+        assertEquals("send-rejected:srv-99", req.getDeliveryId());
+        assertEquals(CommandType.CHAT_RECV, req.getEnvelope().getCommand());
+        assertEquals("send-rejected:srv-99", req.getEnvelope().getRequestId());
+
+        DispatchPayload dispatchPayload = assertInstanceOf(DispatchPayload.class, req.getEnvelope().getBody());
+        assertEquals("send-rejected:srv-99", dispatchPayload.getDeliveryId());
+        Message msg = dispatchPayload.getMsg();
+        assertEquals("send-rejected:srv-99", msg.getServerMsgId());
+        assertEquals("cli-99", msg.getClientMsgId());
+        assertEquals("u7", msg.getSenderId());
+        assertEquals(ChatType.GROUP, msg.getChatType());
+        assertEquals("crew", msg.getGroupId());
+        assertEquals(ContentType.MESSAGE_SEND_REJECTED, msg.getContentType());
+        assertEquals(payloadJson, new String(msg.getContent(), StandardCharsets.UTF_8));
+        assertEquals(rejectedAt, msg.getSendTime());
+        assertEquals(rejectedAt, msg.getCreateTime());
+        assertFalse(msg.getOptions().getNeedHistory());
+        assertFalse(msg.getOptions().getNeedUnreadCount());
+        assertTrue(msg.getOptions().getNeedOnlinePush());
+        assertFalse(msg.getOptions().getNeedOfflinePush());
+        assertTrue(msg.getOptions().getNotification());
+        verify(repository).markDelivered("send-rejected:srv-99", "claim-reject-1");
     }
 
     private ConversationControlEvent event() {

@@ -547,6 +547,17 @@ export class CheeseHttpClient {
               deliveredSeq: Number(parsed.deliveredSeq ?? 0),
               updatedAt: Number(parsed.updatedAt ?? item.createdAt),
             };
+          } else if (item.type === ControlEventType.MESSAGE_SEND_REJECTED) {
+            ev.sendRejected = {
+              conversationId: String(parsed.conversationId ?? item.conversationId ?? ""),
+              serverMsgId: String(parsed.serverMsgId ?? ""),
+              clientMsgId: String(parsed.clientMsgId ?? ""),
+              senderId: String(parsed.senderId ?? ""),
+              code: Number(parsed.code ?? 0),
+              permission: typeof parsed.permission === "string" ? parsed.permission : undefined,
+              reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
+              rejectedAt: Number(parsed.rejectedAt ?? item.createdAt),
+            };
           }
         } catch {
           // 忽略无法解析的扩展 payload

@@ -10,9 +10,11 @@ import {
   type ConversationRecord,
   type EndpointConfig,
   type MessageRecord,
+  type MessageSendRejectedPayload,
   type SessionState,
   type WebSocketLike,
 } from "../types/im.js";
+import { encodeUtf8 } from "../utils/encoding.js";
 import { MemoryUserCacheStore } from "./cache.js";
 import { CheeseSyncEngine, mergeConversationMessages, sortConversations } from "./syncEngine.js";
 import {
@@ -1340,5 +1342,285 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     const pulled = await engine.pullLatestMessages("g:mega-100k");
     expect(pulled).toHaveLength(1);
     expect(pulled[0].serverMsgId).toBe("srv-mega-1");
+  });
+
+  it("converges broker_accepted self message to FAILED on online ContentType=7004 without persisting frame or advancing maxSeq", () => {
+    const convId = "g:group1";
+    const sendDeliveryAck = vi.fn();
+    let latestMsgs: MessageRecord[] = [];
+    const rejectedEvents: MessageSendRejectedPayload[] = [];
+    const incomingEvents: MessageRecord[] = [];
+
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      onMessagesChanged: (cid, list) => {
+        if (cid === convId) latestMsgs = list;
+      },
+      onMessageSendRejected: (payload) => {
+        rejectedEvents.push(payload);
+      },
+      onIncomingMessage: (_cid, msg) => {
+        incomingEvents.push(msg);
+      },
+    });
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok-u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    };
+    (engine as unknown as { ws: { sendDeliveryAck: typeof sendDeliveryAck } }).ws = {
+      sendDeliveryAck,
+    };
+
+    const conv = makeConv(convId, 1000);
+    conv.kind = "group";
+    conv.conversationType = ChatType.GROUP;
+    conv.maxSeq = 5;
+    conv.unreadCount = 0;
+    (engine as unknown as { conversations: Map<string, ConversationRecord> }).conversations.set(convId, conv);
+
+    const peerMsg = makeMsg({
+      localId: "srv-peer-5",
+      conversationId: convId,
+      seq: 5,
+      clientMsgId: "cmsg_shared",
+      serverMsgId: "srv-peer-5",
+      senderId: "u2",
+      groupId: "group1",
+      chatType: ChatType.GROUP,
+      text: "from peer",
+      status: MessageStatus.DELIVERED,
+      deliveryState: "delivered",
+    });
+    const selfAccepted = makeMsg({
+      localId: "cmsg_shared",
+      conversationId: convId,
+      seq: 0,
+      clientMsgId: "cmsg_shared",
+      serverMsgId: "smsg_1",
+      senderId: "u1",
+      groupId: "group1",
+      chatType: ChatType.GROUP,
+      text: "from self",
+      status: MessageStatus.ACCEPTED,
+      deliveryState: "broker_accepted",
+    });
+    (engine as unknown as { messagesByConv: Map<string, MessageRecord[]> }).messagesByConv.set(convId, [
+      peerMsg,
+      selfAccepted,
+    ]);
+
+    const payloadJson = JSON.stringify({
+      conversationId: convId,
+      serverMsgId: "smsg_1",
+      clientMsgId: "cmsg_shared",
+      senderId: "u1",
+      code: 1103,
+      permission: "NOT_MEMBER",
+      reason: "not in group",
+      rejectedAt: 1735368000000,
+    });
+    engine.handleIncomingWsMessage({
+      seq: 99,
+      serverMsgId: "ctrl-7004",
+      senderId: "system",
+      chatType: ChatType.NOTIFICATION,
+      contentType: ContentType.MESSAGE_SEND_REJECTED,
+      content: encodeUtf8(payloadJson),
+      sendTime: 1735368000000,
+    });
+
+    expect(latestMsgs).toHaveLength(2);
+    expect(latestMsgs.some((m) => m.contentType === ContentType.MESSAGE_SEND_REJECTED)).toBe(false);
+    const updatedPeer = latestMsgs.find((m) => m.senderId === "u2");
+    const updatedSelf = latestMsgs.find((m) => m.senderId === "u1");
+    expect(updatedPeer?.deliveryState).toBe("delivered");
+    expect(updatedPeer?.status).toBe(MessageStatus.DELIVERED);
+    expect(updatedSelf?.status).toBe(MessageStatus.FAILED);
+    expect(updatedSelf?.deliveryState).toBe("failed");
+    expect(updatedSelf?.errorCode).toBe(1103);
+    expect(updatedSelf?.errorReason).toBe("not in group");
+
+    expect(conv.maxSeq).toBe(5);
+    expect(conv.unreadCount).toBe(0);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+    expect(incomingEvents).toHaveLength(0);
+    expect(rejectedEvents).toHaveLength(1);
+    expect(rejectedEvents[0].code).toBe(1103);
+
+    // 另一发送方的拒收事件绝不得影响当前用户的消息
+    engine.handleMessageSendRejected({
+      conversationId: convId,
+      serverMsgId: "",
+      clientMsgId: "cmsg_shared",
+      senderId: "u2",
+      code: 1103,
+      reason: "other sender",
+      rejectedAt: 1735368000001,
+    });
+    expect(rejectedEvents).toHaveLength(1);
+  });
+
+  it("decodes and idempotently applies offline ControlEventType.MESSAGE_SEND_REJECTED (type=7)", async () => {
+    const convId = "g:group1";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          events: [
+            {
+              eventId: "ev-rej-1",
+              cursor: 31,
+              conversationId: convId,
+              type: ControlEventType.MESSAGE_SEND_REJECTED,
+              payload: JSON.stringify({
+                conversationId: convId,
+                serverMsgId: "smsg_off_1",
+                clientMsgId: "cmsg_off_1",
+                senderId: "u1",
+                code: 1103,
+                permission: "NOT_MEMBER",
+                reason: "removed while offline",
+                rejectedAt: 1735368000000,
+              }),
+              createdAt: 1735368000000,
+              expiresAt: 1735454400000,
+            },
+            {
+              eventId: "ev-rej-dup",
+              cursor: 32,
+              conversationId: convId,
+              type: ControlEventType.MESSAGE_SEND_REJECTED,
+              payload: JSON.stringify({
+                conversationId: convId,
+                serverMsgId: "smsg_off_1",
+                clientMsgId: "cmsg_off_1",
+                senderId: "u1",
+                code: 1103,
+                permission: "NOT_MEMBER",
+                reason: "removed while offline",
+                rejectedAt: 1735368000000,
+              }),
+              createdAt: 1735368000001,
+              expiresAt: 1735454400001,
+            },
+          ],
+          nextCursor: 32,
+          hasMore: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const rejectedCallbacks = vi.fn();
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://example.invalid" },
+      { onMessageSendRejected: rejectedCallbacks },
+      { fetch: fetchMock as unknown as typeof fetch },
+    );
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok-u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    };
+    const conv = makeConv(convId, 1000);
+    conv.kind = "group";
+    conv.conversationType = ChatType.GROUP;
+    (engine as unknown as { conversations: Map<string, ConversationRecord> }).conversations.set(convId, conv);
+    (engine as unknown as { messagesByConv: Map<string, MessageRecord[]> }).messagesByConv.set(convId, [
+      makeMsg({
+        localId: "cmsg_off_1",
+        conversationId: convId,
+        seq: 0,
+        clientMsgId: "cmsg_off_1",
+        serverMsgId: "smsg_off_1",
+        senderId: "u1",
+        groupId: "group1",
+        chatType: ChatType.GROUP,
+        status: MessageStatus.ACCEPTED,
+        deliveryState: "broker_accepted",
+      }),
+    ]);
+
+    await engine.catchUpControlEvents();
+
+    const msgs = engine.getMessages(convId);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].status).toBe(MessageStatus.FAILED);
+    expect(msgs[0].deliveryState).toBe("failed");
+    expect(msgs[0].errorCode).toBe(1103);
+    expect(msgs[0].errorReason).toBe("removed while offline");
+    expect(rejectedCallbacks).toHaveBeenCalledTimes(1);
+  });
+
+  it("never downgrades an already committed/delivered/read message on stale rejection", () => {
+    const convId = "g:group1";
+    const engine = new CheeseSyncEngine(defaultEndpoints, {});
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok-u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    };
+    (engine as unknown as { messagesByConv: Map<string, MessageRecord[]> }).messagesByConv.set(convId, [
+      makeMsg({
+        localId: "smsg_committed",
+        conversationId: convId,
+        seq: 42,
+        clientMsgId: "cmsg_committed",
+        serverMsgId: "smsg_committed",
+        senderId: "u1",
+        groupId: "group1",
+        chatType: ChatType.GROUP,
+        status: MessageStatus.DELIVERED,
+        deliveryState: "committed",
+      }),
+    ]);
+
+    engine.handleIncomingWsMessage({
+      contentType: ContentType.MESSAGE_SEND_REJECTED,
+      content: encodeUtf8(
+        JSON.stringify({
+          conversationId: convId,
+          serverMsgId: "smsg_committed",
+          clientMsgId: "cmsg_committed",
+          senderId: "u1",
+          code: 1103,
+          permission: "NOT_MEMBER",
+          reason: "stale online",
+          rejectedAt: 1735368000000,
+        }),
+      ),
+    });
+    engine.applyControlEvent({
+      eventId: "ev-stale",
+      cursor: 50,
+      conversationId: convId,
+      type: ControlEventType.MESSAGE_SEND_REJECTED,
+      createdAt: 1735368000000,
+      expiresAt: 1735454400000,
+      sendRejected: {
+        conversationId: convId,
+        serverMsgId: "smsg_committed",
+        clientMsgId: "cmsg_committed",
+        senderId: "u1",
+        code: 1103,
+        permission: "NOT_MEMBER",
+        reason: "stale offline",
+        rejectedAt: 1735368000000,
+      },
+    });
+
+    const msgs = engine.getMessages(convId);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0].seq).toBe(42);
+    expect(msgs[0].status).toBe(MessageStatus.DELIVERED);
+    expect(msgs[0].deliveryState).toBe("committed");
   });
 });

@@ -36,6 +36,7 @@ import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
 import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -68,6 +69,7 @@ public class IngressEventListener {
     private final IngressHotStateUpdater hotStateUpdater;
     private final IngressInboxCoordinator inboxCoordinator;
     private final MessageHistoryRepository messageHistoryRepository;
+    private final IngressSendRejectionNotifier sendRejectionNotifier;
     private final boolean crossConversationBatchEnabled;
     @DubboReference(check = false, retries = 0)
     private ConversationService conversationService;
@@ -84,7 +86,57 @@ public class IngressEventListener {
             IngressHotStateUpdater hotStateUpdater,
             IngressInboxCoordinator inboxCoordinator,
             MessageHistoryRepository messageHistoryRepository,
+            ObjectProvider<IngressSendRejectionNotifier> sendRejectionNotifierProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
+            boolean crossConversationBatchEnabled) {
+        this(
+                fanoutCoordinator,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                viewReadyCoordinator,
+                hotStateUpdater,
+                inboxCoordinator,
+                messageHistoryRepository,
+                sendRejectionNotifierProvider == null ? null : sendRejectionNotifierProvider.getIfAvailable(),
+                crossConversationBatchEnabled);
+    }
+
+    /**
+     * 兼容直接传入协调器且未装配发送拒绝通知器的构造器。
+     */
+    public IngressEventListener(
+            IngressPostCommitFanoutCoordinator fanoutCoordinator,
+            GroupMembershipFacade groupMembershipFacade,
+            MessagePolicyEngine messagePolicyEngine,
+            ConversationViewReadyCoordinator viewReadyCoordinator,
+            IngressHotStateUpdater hotStateUpdater,
+            IngressInboxCoordinator inboxCoordinator,
+            MessageHistoryRepository messageHistoryRepository,
+            boolean crossConversationBatchEnabled) {
+        this(
+                fanoutCoordinator,
+                groupMembershipFacade,
+                messagePolicyEngine,
+                viewReadyCoordinator,
+                hotStateUpdater,
+                inboxCoordinator,
+                messageHistoryRepository,
+                (IngressSendRejectionNotifier) null,
+                crossConversationBatchEnabled);
+    }
+
+    /**
+     * 完整协作者构造器，供 Spring 主构造器与测试复用。
+     */
+    public IngressEventListener(
+            IngressPostCommitFanoutCoordinator fanoutCoordinator,
+            GroupMembershipFacade groupMembershipFacade,
+            MessagePolicyEngine messagePolicyEngine,
+            ConversationViewReadyCoordinator viewReadyCoordinator,
+            IngressHotStateUpdater hotStateUpdater,
+            IngressInboxCoordinator inboxCoordinator,
+            MessageHistoryRepository messageHistoryRepository,
+            IngressSendRejectionNotifier sendRejectionNotifier,
             boolean crossConversationBatchEnabled) {
         this.fanoutCoordinator = fanoutCoordinator;
         this.groupMembershipFacade = groupMembershipFacade;
@@ -93,6 +145,7 @@ public class IngressEventListener {
         this.hotStateUpdater = hotStateUpdater;
         this.inboxCoordinator = inboxCoordinator;
         this.messageHistoryRepository = messageHistoryRepository;
+        this.sendRejectionNotifier = sendRejectionNotifier;
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
     }
 
@@ -112,10 +165,36 @@ public class IngressEventListener {
                 fanoutCoordinator,
                 groupMembershipFacade,
                 messagePolicyEngine,
+                conversationStateStore,
+                userMaxSeqPersistenceWriter,
+                ingressMessageInboxStore,
+                messageHistoryRepository,
+                null,
+                crossConversationBatchEnabled);
+    }
+
+    /**
+     * 支持注入发送拒绝通知器的测试构造器。
+     */
+    public IngressEventListener(
+            IngressPostCommitFanoutCoordinator fanoutCoordinator,
+            GroupMembershipFacade groupMembershipFacade,
+            MessagePolicyEngine messagePolicyEngine,
+            ConversationStateStore conversationStateStore,
+            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
+            IngressMessageInboxStore ingressMessageInboxStore,
+            MessageHistoryRepository messageHistoryRepository,
+            IngressSendRejectionNotifier sendRejectionNotifier,
+            boolean crossConversationBatchEnabled) {
+        this(
+                fanoutCoordinator,
+                groupMembershipFacade,
+                messagePolicyEngine,
                 new ConversationViewReadyCoordinator(conversationStateStore),
                 new IngressHotStateUpdater(conversationStateStore, userMaxSeqPersistenceWriter),
                 new IngressInboxCoordinator(ingressMessageInboxStore),
                 messageHistoryRepository,
+                sendRejectionNotifier,
                 crossConversationBatchEnabled);
     }
 
@@ -218,6 +297,9 @@ public class IngressEventListener {
             throw exception;
         }
         if (earliestFailure != null) {
+            if (earliestFailure.rejectedSend() != null && sendRejectionNotifier != null) {
+                sendRejectionNotifier.notifyRejected(earliestFailure.rejectedSend());
+            }
             throw earliestFailure.toException();
         }
     }
@@ -944,7 +1026,15 @@ public class IngressEventListener {
                                 candidate.firstOriginalIndex(),
                                 "Group ingress sender is not allowed: groupId="
                                         + groupId + ", senderId=" + senderId + ", permission="
-                                        + (decision == null ? "MISSING" : decision.permission().name())));
+                                        + (decision == null ? "MISSING" : decision.permission().name()),
+                                new IngressSendRejectionNotifier.RejectedGroupSend(
+                                        candidate.conversationId(),
+                                        groupId,
+                                        candidate.message().getServerMsgId(),
+                                        candidate.message().getClientMsgId(),
+                                        senderId,
+                                        candidate.message().getChatType(),
+                                        decision == null ? null : decision.permission())));
                 continue;
             }
             String storedFingerprint = mapping.getPayloadFingerprint();
@@ -1060,7 +1150,12 @@ public class IngressEventListener {
 
     private record DeterministicFailure(
             int originalIndex,
-            String reason) {
+            String reason,
+            IngressSendRejectionNotifier.RejectedGroupSend rejectedSend) {
+        private DeterministicFailure(int originalIndex, String reason) {
+            this(originalIndex, reason, null);
+        }
+
         BatchMessageProcessingException toException() {
             return BatchMessageProcessingException.nonRetryable(originalIndex, reason);
         }

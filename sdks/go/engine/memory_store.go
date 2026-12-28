@@ -269,6 +269,7 @@ func (s *MemoryStore) ApplySendAck(clientMsgID, serverMsgID string) (MessageReco
 			items[i].ServerMsgID = serverMsgID
 			if items[i].DeliveryState == "" || items[i].DeliveryState == string(sdktypes.MessageDeliverySending) {
 				items[i].DeliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+				items[i].Status = sdktypes.MessageStatusAccepted
 			}
 			// 合并可能已经先到的同 serverMsgID 实时回显消息。
 			for j := range items {
@@ -315,6 +316,44 @@ func (s *MemoryStore) ApplyRevoke(tombstone RevokeTombstone) (MessageRecord, boo
 	defer s.mu.Unlock()
 	msg, updated := s.applyRevokeLocked(tombstone)
 	return msg, updated, nil
+}
+
+// ApplySendRejected 将尚未提交落盘的己方发送消息幂等收敛为失败态，永不降级已定序/已提交消息。
+func (s *MemoryStore) ApplySendRejected(update sdktypes.MessageSendRejectedUpdate, currentUserID string) (MessageRecord, bool, error) {
+	if update.SenderID != "" && currentUserID != "" && update.SenderID != currentUserID {
+		return MessageRecord{}, false, nil
+	}
+	if update.ServerMsgID == "" && update.ClientMsgID == "" {
+		return MessageRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	applyInConv := func(convID string) (MessageRecord, bool) {
+		items := s.messages[convID]
+		idx := findRejectedSelfMessage(items, update, currentUserID)
+		if idx < 0 {
+			return MessageRecord{}, false
+		}
+		updated, changed := transitionMessageToRejected(items[idx], update)
+		if !changed {
+			return items[idx], false
+		}
+		items[idx] = updated
+		s.messages[convID] = items
+		return items[idx], true
+	}
+
+	if update.ConversationID != "" {
+		msg, changed := applyInConv(update.ConversationID)
+		return msg, changed, nil
+	}
+	for convID := range s.messages {
+		if msg, changed := applyInConv(convID); changed {
+			return msg, true, nil
+		}
+	}
+	return MessageRecord{}, false, nil
 }
 
 func (s *MemoryStore) GetConversationCursor() (sdktypes.ConversationSyncCursor, error) {
@@ -580,8 +619,24 @@ func mergeMessageRecord(existing, incoming MessageRecord) MessageRecord {
 	if incoming.CreateTime > 0 {
 		merged.CreateTime = incoming.CreateTime
 	}
-	if incoming.DeliveryState != "" && deliveryRank(incoming.DeliveryState) > deliveryRank(merged.DeliveryState) {
-		merged.DeliveryState = incoming.DeliveryState
+	if incoming.DeliveryState == string(sdktypes.MessageDeliveryFailed) {
+		if merged.Sequence == 0 && deliveryRank(merged.DeliveryState) < deliveryRank(string(sdktypes.MessageDeliveryCommitted)) {
+			merged.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+			merged.Status = sdktypes.MessageStatusFailed
+			if incoming.ErrorCode != 0 {
+				merged.ErrorCode = incoming.ErrorCode
+			}
+			if incoming.ErrorReason != "" {
+				merged.ErrorReason = incoming.ErrorReason
+			}
+		}
+	} else {
+		if incoming.DeliveryState != "" && deliveryRank(incoming.DeliveryState) > deliveryRank(merged.DeliveryState) {
+			merged.DeliveryState = incoming.DeliveryState
+		}
+		if incoming.Status != 0 && !(merged.Sequence > 0 && incoming.Status == sdktypes.MessageStatusFailed) {
+			merged.Status = incoming.Status
+		}
 	}
 	if incoming.Revoked && incoming.MutationVersion >= merged.MutationVersion {
 		merged.Revoked = true
@@ -641,4 +696,67 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func isSelfMessageRecord(item MessageRecord, currentUserID string) bool {
+	if currentUserID != "" {
+		if item.SenderID != "" {
+			return item.SenderID == currentUserID
+		}
+		return item.Self
+	}
+	return item.Self
+}
+
+func findRejectedSelfMessage(items []MessageRecord, update sdktypes.MessageSendRejectedUpdate, currentUserID string) int {
+	if update.ServerMsgID != "" {
+		for i, item := range items {
+			if isSelfMessageRecord(item, currentUserID) && item.ServerMsgID == update.ServerMsgID {
+				return i
+			}
+		}
+	}
+	if update.ClientMsgID != "" {
+		for i, item := range items {
+			if !isSelfMessageRecord(item, currentUserID) || item.ClientMsgID != update.ClientMsgID {
+				continue
+			}
+			if update.ServerMsgID != "" && item.ServerMsgID != "" && item.ServerMsgID != update.ServerMsgID {
+				continue
+			}
+			return i
+		}
+	}
+	return -1
+}
+
+func isMessageCommittedOrBeyond(item MessageRecord) bool {
+	return item.Sequence > 0 || deliveryRank(item.DeliveryState) >= deliveryRank(string(sdktypes.MessageDeliveryCommitted))
+}
+
+func transitionMessageToRejected(item MessageRecord, update sdktypes.MessageSendRejectedUpdate) (MessageRecord, bool) {
+	if isMessageCommittedOrBeyond(item) {
+		return item, false
+	}
+	reason := firstNonEmpty(update.Reason, update.Permission)
+	next := item
+	if next.ServerMsgID == "" && update.ServerMsgID != "" {
+		next.ServerMsgID = update.ServerMsgID
+	}
+	next.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+	next.Status = sdktypes.MessageStatusFailed
+	if update.Code != 0 {
+		next.ErrorCode = update.Code
+	}
+	if reason != "" {
+		next.ErrorReason = reason
+	}
+	if next.ServerMsgID == item.ServerMsgID &&
+		next.DeliveryState == item.DeliveryState &&
+		next.Status == item.Status &&
+		next.ErrorCode == item.ErrorCode &&
+		next.ErrorReason == item.ErrorReason {
+		return item, false
+	}
+	return next, true
 }

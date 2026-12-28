@@ -50,5 +50,10 @@ type CoverageStore interface {
 	SaveCoveredRanges(conversationID string, ranges []imsync.SeqInterval) error
 }
 
+// SendRejectionStore 是 Store 的可选扩展，用于将已受理但被服务端异步拒收的自发消息收敛为失败态。
+type SendRejectionStore interface {
+	ApplySendRejected(update sdktypes.MessageSendRejectedUpdate, currentUserID string) (MessageRecord, bool, error)
+}
+
 // StoreFactory 按 userID 打开独立的本地持久化命名空间。
 type StoreFactory func(userID string) (Store, error)

@@ -17,8 +17,10 @@ public enum ControlEventTypeEnum {
     /** 用户停止输入。 */
     TYPING_STOPPED(4, "停止输入"),
     /** 接收设备送达水位已推进。 */
-    DELIVERY_ADVANCED(5, "设备送达水位推进");
+    DELIVERY_ADVANCED(5, "设备送达水位推进"),
     // 编码 6（原 HISTORY_GAP_REPAIRED）已退役保留，严禁重排或复用。
+    /** 群消息入站后被权威权限拒绝。 */
+    MESSAGE_SEND_REJECTED(7, "消息发送被拒绝");
 
     private final int code;
     private final String desc;
