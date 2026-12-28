@@ -1193,4 +1193,64 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     const afterRead = mergeConversationMessages(afterDelivered, [], "u1", 42, 42);
     expect(afterRead[0].deliveryState).toBe("read");
   });
+
+  it("preserves messages from distinct senders that share the same clientMsgId", () => {
+    const peerMsg = {
+      localId: "srv-peer-1",
+      conversationId: "g:group-1",
+      seq: 10,
+      clientMsgId: "shared-cid",
+      serverMsgId: "srv-peer-1",
+      senderId: "u2",
+      senderName: "u2",
+      receiverId: "",
+      groupId: "group-1",
+      contentType: 101,
+      chatType: 2,
+      text: "from peer",
+      sendTime: 1000,
+      createTime: 1000,
+      status: MessageStatus.DELIVERED,
+      deliveryState: "delivered" as const,
+      revoked: false,
+    };
+    const selfOptimistic = {
+      localId: "shared-cid",
+      conversationId: "g:group-1",
+      seq: 0,
+      clientMsgId: "shared-cid",
+      serverMsgId: "",
+      senderId: "u1",
+      senderName: "u1",
+      receiverId: "",
+      groupId: "group-1",
+      contentType: 101,
+      chatType: 2,
+      text: "from self",
+      sendTime: 1001,
+      createTime: 1001,
+      status: MessageStatus.CREATED,
+      deliveryState: "sending" as const,
+      revoked: false,
+    };
+
+    const merged = mergeConversationMessages([peerMsg], [selfOptimistic], "u1", 0, 0);
+    expect(merged).toHaveLength(2);
+
+    const selfEcho = {
+      ...selfOptimistic,
+      localId: "srv-self-1",
+      seq: 11,
+      serverMsgId: "srv-self-1",
+      status: MessageStatus.DELIVERED,
+      deliveryState: "committed" as const,
+    };
+    const finalList = mergeConversationMessages(merged, [selfEcho], "u1", 0, 0);
+    expect(finalList).toHaveLength(2);
+    expect(finalList[0].serverMsgId).toBe("srv-peer-1");
+    expect(finalList[0].senderId).toBe("u2");
+    expect(finalList[1].serverMsgId).toBe("srv-self-1");
+    expect(finalList[1].senderId).toBe("u1");
+    expect(finalList[1].deliveryState).toBe("committed");
+  });
 });

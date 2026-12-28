@@ -332,7 +332,7 @@ func (s *JSONEngineStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.
 
 	for convID, msgs := range s.ps.messages {
 		for idx, m := range msgs {
-			if m.ClientMsgID != clientMsgID {
+			if !m.Self || m.ClientMsgID != clientMsgID {
 				continue
 			}
 			prev := append([]MessageRecord(nil), msgs...)
@@ -581,42 +581,70 @@ func (s *JSONEngineStore) SaveCoveredRanges(conversationID string, ranges []imsy
 func (s *JSONEngineStore) upsertMessagesLocked(conversationID string, incoming []engine.MessageRecord) ([]MessageRecord, []engine.MessageRecord) {
 	existing := s.ps.messages[conversationID]
 	engineList := make([]engine.MessageRecord, 0, len(existing)+len(incoming))
-	indexByKey := make(map[string]int, len(existing)+len(incoming))
+	indexByServer := make(map[string]int, len(existing)+len(incoming))
+	indexByClient := make(map[string]int, len(existing)+len(incoming))
+	indexBySeq := make(map[int64]int, len(existing)+len(incoming))
+
+	recordIndexes := func(m engine.MessageRecord, idx int) {
+		if m.ServerMsgID != "" {
+			indexByServer[m.ServerMsgID] = idx
+		}
+		if m.Sequence > 0 {
+			indexBySeq[m.Sequence] = idx
+		}
+		if ck := clientIdentityKey(m); ck != "" {
+			indexByClient[ck] = idx
+		}
+		if m.ClientMsgID != "" && m.Self {
+			indexByClient[selfFallbackClientKey(m.ClientMsgID)] = idx
+		}
+	}
 
 	for _, raw := range existing {
 		m := s.applyControlToEngineMsgLocked(conversationID, toEngineMessageRecord(raw))
-		indexByKey[engineMessageKey(m)] = len(engineList)
-		if m.ClientMsgID != "" {
-			indexByKey["client:"+m.ClientMsgID] = len(engineList)
-		}
+		idx := len(engineList)
 		engineList = append(engineList, m)
+		recordIndexes(m, idx)
+	}
+
+	findMatch := func(m engine.MessageRecord) (int, bool) {
+		if m.ServerMsgID != "" {
+			if idx, ok := indexByServer[m.ServerMsgID]; ok {
+				return idx, true
+			}
+		}
+		if ck := clientIdentityKey(m); ck != "" {
+			if idx, ok := indexByClient[ck]; ok && canMergeByClientID(engineList[idx], m) {
+				return idx, true
+			}
+		}
+		if m.ClientMsgID != "" && m.Self {
+			if idx, ok := indexByClient[selfFallbackClientKey(m.ClientMsgID)]; ok && canMergeByClientID(engineList[idx], m) {
+				return idx, true
+			}
+		}
+		if m.Sequence > 0 {
+			if idx, ok := indexBySeq[m.Sequence]; ok && !hasConflictingServerID(engineList[idx], m) {
+				return idx, true
+			}
+		}
+		return -1, false
 	}
 
 	saved := make([]engine.MessageRecord, 0, len(incoming))
 	for _, raw := range incoming {
 		raw.ConversationID = conversationID
 		m := s.applyControlToEngineMsgLocked(conversationID, raw)
-		key := engineMessageKey(m)
-		idx, found := indexByKey[key]
-		if !found && m.ClientMsgID != "" {
-			idx, found = indexByKey["client:"+m.ClientMsgID]
-		}
-		if found {
+		if idx, found := findMatch(m); found {
 			merged := mergeEngineMessageRecord(engineList[idx], m)
 			merged = s.applyControlToEngineMsgLocked(conversationID, merged)
 			engineList[idx] = merged
-			indexByKey[engineMessageKey(merged)] = idx
-			if merged.ClientMsgID != "" {
-				indexByKey["client:"+merged.ClientMsgID] = idx
-			}
+			recordIndexes(merged, idx)
 			saved = append(saved, merged)
 		} else {
-			idx = len(engineList)
+			idx := len(engineList)
 			engineList = append(engineList, m)
-			indexByKey[key] = idx
-			if m.ClientMsgID != "" {
-				indexByKey["client:"+m.ClientMsgID] = idx
-			}
+			recordIndexes(m, idx)
 			saved = append(saved, m)
 		}
 	}
@@ -627,6 +655,37 @@ func (s *JSONEngineStore) upsertMessagesLocked(conversationID string, incoming [
 		stored = append(stored, fromEngineMessageRecord(m))
 	}
 	return stored, saved
+}
+
+func clientIdentityKey(m engine.MessageRecord) string {
+	if m.ClientMsgID == "" {
+		return ""
+	}
+	if m.SenderID != "" {
+		return "sender:" + m.SenderID + "\x00" + m.ClientMsgID
+	}
+	if m.Self {
+		return selfFallbackClientKey(m.ClientMsgID)
+	}
+	return "peer:\x00" + m.ClientMsgID
+}
+
+func selfFallbackClientKey(clientMsgID string) string {
+	return "self:\x00" + clientMsgID
+}
+
+func hasConflictingServerID(a, b engine.MessageRecord) bool {
+	return a.ServerMsgID != "" && b.ServerMsgID != "" && a.ServerMsgID != b.ServerMsgID
+}
+
+func canMergeByClientID(existing, incoming engine.MessageRecord) bool {
+	if hasConflictingServerID(existing, incoming) {
+		return false
+	}
+	if existing.SenderID != "" && incoming.SenderID != "" {
+		return existing.SenderID == incoming.SenderID
+	}
+	return existing.Self == incoming.Self
 }
 
 func (s *JSONEngineStore) reapplyWatermarksToMessagesLocked(conversationID string) {
@@ -764,8 +823,8 @@ func engineMessageKey(m engine.MessageRecord) string {
 	if m.Sequence > 0 {
 		return fmt.Sprintf("seq:%d", m.Sequence)
 	}
-	if m.ClientMsgID != "" {
-		return "client:" + m.ClientMsgID
+	if ck := clientIdentityKey(m); ck != "" {
+		return ck
 	}
 	return "id:" + m.ID
 }

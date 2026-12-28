@@ -249,3 +249,70 @@ func TestSQLiteStoreControlSnapshotFailureDoesNotCommitCursor(t *testing.T) {
 	}
 }
 
+func TestSQLiteStoreKeepsDistinctSendersWithSameClientMsgID(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "im.db"))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer st.Close()
+
+	convID := "g:team-sql"
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{
+		{
+			ID:             "srv-peer-1",
+			ConversationID: convID,
+			Sequence:       20,
+			ClientMsgID:    "dup-cid",
+			ServerMsgID:    "srv-peer-1",
+			SenderID:       "u2",
+			Self:           false,
+			Content:        "peer text",
+		},
+		{
+			ID:             "dup-cid",
+			ConversationID: convID,
+			ClientMsgID:    "dup-cid",
+			SenderID:       "u1",
+			Self:           true,
+			Content:        "self text",
+			DeliveryState:  string(sdktypes.MessageDeliverySending),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	acked, ok, err := st.ApplySendAck("dup-cid", "srv-self-1")
+	if err != nil || !ok {
+		t.Fatalf("ApplySendAck() ok=%v err=%v", ok, err)
+	}
+	if !acked.Self || acked.ServerMsgID != "srv-self-1" {
+		t.Fatalf("ApplySendAck() updated wrong row: %+v", acked)
+	}
+
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{{
+		ID:             "srv-self-1",
+		ConversationID: convID,
+		Sequence:       21,
+		ClientMsgID:    "dup-cid",
+		ServerMsgID:    "srv-self-1",
+		SenderID:       "u1",
+		Self:           true,
+		Content:        "self text",
+		DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(echo) error = %v", err)
+	}
+
+	list, err := st.ListMessages(convID, 0, 10)
+	if err != nil {
+		t.Fatalf("ListMessages() error = %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("ListMessages() len = %d, want 2: %+v", len(list), list)
+	}
+	if list[0].ServerMsgID != "srv-peer-1" || list[1].ServerMsgID != "srv-self-1" {
+		t.Fatalf("unexpected rows: %+v", list)
+	}
+}
+

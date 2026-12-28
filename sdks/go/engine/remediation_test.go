@@ -268,6 +268,74 @@ func TestMemoryStoreMergesCommittedStateAcrossSendAckAndChatRecv(t *testing.T) {
 	}
 }
 
+func TestMemoryStoreKeepsDistinctSendersWithSameClientMsgID(t *testing.T) {
+	store := NewMemoryStore()
+	convID := "g:team-1"
+
+	// 成员 u2 与自己 u1 在同一群聊使用了相同的 clientMsgId="same-cid"，严禁互相覆盖。
+	if _, err := store.UpsertMessages(convID, []MessageRecord{
+		{
+			ID:             "srv-peer-1",
+			ConversationID: convID,
+			Sequence:       10,
+			ClientMsgID:    "same-cid",
+			ServerMsgID:    "srv-peer-1",
+			SenderID:       "u2",
+			Self:           false,
+			Content:        "from peer",
+		},
+		{
+			ID:             "same-cid",
+			ConversationID: convID,
+			ClientMsgID:    "same-cid",
+			SenderID:       "u1",
+			Self:           true,
+			Content:        "from self",
+			DeliveryState:  string(sdktypes.MessageDeliverySending),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	// CHAT_SEND_ACK 必须只命中己方消息，不得覆写 u2 的 serverMsgId。
+	acked, ok, err := store.ApplySendAck("same-cid", "srv-self-1")
+	if err != nil || !ok {
+		t.Fatalf("ApplySendAck() ok=%v err=%v", ok, err)
+	}
+	if !acked.Self || acked.ServerMsgID != "srv-self-1" {
+		t.Fatalf("ApplySendAck() matched wrong message: %+v", acked)
+	}
+
+	// 服务端回显己方消息后，两条消息均应保留。
+	if _, err := store.UpsertMessages(convID, []MessageRecord{{
+		ID:             "srv-self-1",
+		ConversationID: convID,
+		Sequence:       11,
+		ClientMsgID:    "same-cid",
+		ServerMsgID:    "srv-self-1",
+		SenderID:       "u1",
+		Self:           true,
+		Content:        "from self",
+		DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(self echo) error = %v", err)
+	}
+
+	msgs, err := store.ListMessages(convID, 0, 10)
+	if err != nil {
+		t.Fatalf("ListMessages() error = %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("ListMessages() len = %d, want 2 (distinct senders must not collide): %+v", len(msgs), msgs)
+	}
+	if msgs[0].ServerMsgID != "srv-peer-1" || msgs[0].SenderID != "u2" {
+		t.Fatalf("msgs[0] = %+v, want peer u2 srv-peer-1", msgs[0])
+	}
+	if msgs[1].ServerMsgID != "srv-self-1" || msgs[1].SenderID != "u1" || msgs[1].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("msgs[1] = %+v, want self u1 srv-self-1 committed", msgs[1])
+	}
+}
+
 func TestEngineLogoutNeverDeadlocksWhenEventsFull(t *testing.T) {
 	sdk := newFakeSDK("u1")
 	eng := New(sdk, Config{EventBufferSize: 2})

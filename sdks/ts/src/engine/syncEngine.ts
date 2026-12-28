@@ -103,8 +103,13 @@ function deliveryStateRank(state?: MessageRecord["deliveryState"]): number {
   }
 }
 
+function clientIdentityKey(senderId: string | undefined, clientMsgId: string | undefined): string {
+  if (!clientMsgId) return "";
+  return `${senderId ?? ""}\u0000${clientMsgId}`;
+}
+
 /**
- * 合并并去重同一会话的消息列表：优先按 serverMsgId / clientMsgId 合并，按 seq 升序排列。
+ * 合并并去重同一会话的消息列表：优先按 serverMsgId，其次按 (senderId, clientMsgId) 合并，按 seq 升序排列。
  */
 export function mergeConversationMessages(
   existing: MessageRecord[],
@@ -117,14 +122,32 @@ export function mergeConversationMessages(
   const clientIndex = new Map<string, string>();
   const serverIndex = new Map<string, string>();
 
+  const canMergeWithExisting = (candidate: MessageRecord | undefined, incomingMsg: MessageRecord): boolean => {
+    if (!candidate) return false;
+    if (incomingMsg.serverMsgId && candidate.serverMsgId && incomingMsg.serverMsgId !== candidate.serverMsgId) {
+      return false;
+    }
+    if (incomingMsg.senderId && candidate.senderId && incomingMsg.senderId !== candidate.senderId) {
+      return false;
+    }
+    return true;
+  };
+
   const upsert = (msg: MessageRecord) => {
     let key: string | undefined;
     if (msg.serverMsgId && serverIndex.has(msg.serverMsgId)) {
       key = serverIndex.get(msg.serverMsgId);
-    } else if (msg.clientMsgId && clientIndex.has(msg.clientMsgId)) {
-      key = clientIndex.get(msg.clientMsgId);
-    } else if (byKey.has(msg.localId)) {
-      key = msg.localId;
+    } else {
+      const ck = clientIdentityKey(msg.senderId, msg.clientMsgId);
+      if (ck && clientIndex.has(ck)) {
+        const candidateKey = clientIndex.get(ck);
+        if (candidateKey && canMergeWithExisting(byKey.get(candidateKey), msg)) {
+          key = candidateKey;
+        }
+      }
+      if (!key && byKey.has(msg.localId) && canMergeWithExisting(byKey.get(msg.localId), msg)) {
+        key = msg.localId;
+      }
     }
 
     const prev = key ? byKey.get(key) : undefined;
@@ -150,7 +173,13 @@ export function mergeConversationMessages(
           replyToMsgId: msg.replyToMsgId || prev.replyToMsgId,
           replyToPreview: msg.replyToPreview || prev.replyToPreview,
         }
-      : { ...msg };
+      : {
+          ...msg,
+          localId:
+            byKey.has(msg.localId) && !canMergeWithExisting(byKey.get(msg.localId), msg)
+              ? `${msg.senderId || "msg"}:${msg.serverMsgId || msg.clientMsgId || msg.localId}`
+              : msg.localId,
+        };
 
     // 根据服务端已定序 seq 与对端高水位派生发送方消息状态
     if (merged.senderId === selfUserId && merged.seq > 0 && merged.deliveryState !== "failed") {
@@ -165,7 +194,8 @@ export function mergeConversationMessages(
 
     const finalKey = merged.localId;
     byKey.set(finalKey, merged);
-    if (merged.clientMsgId) clientIndex.set(merged.clientMsgId, finalKey);
+    const mergedClientKey = clientIdentityKey(merged.senderId, merged.clientMsgId);
+    if (mergedClientKey) clientIndex.set(mergedClientKey, finalKey);
     if (merged.serverMsgId) serverIndex.set(merged.serverMsgId, finalKey);
   };
 
@@ -928,7 +958,8 @@ export class CheeseSyncEngine {
     const originEpoch = this.sessionEpoch;
     const originUserId = this.session.userId;
     const list = this.messagesByConv.get(conversationId) ?? [];
-    const target = list.find((m) => m.clientMsgId === clientMsgId);
+    const selfUserId = this.session.userId;
+    const target = list.find((m) => m.senderId === selfUserId && m.clientMsgId === clientMsgId);
     if (!target) {
       throw new Error("未找到可重试的消息");
     }
@@ -1335,7 +1366,7 @@ export class CheeseSyncEngine {
       derived.targetId,
       derived.kind,
     );
-    const created: ConversationRecord = {
+    return {
       conversationId,
       conversationType: derived.chatType,
       targetId: derived.targetId,
@@ -1354,9 +1385,6 @@ export class CheeseSyncEngine {
       peerDeliveredSeq: 0,
       updatedAt: Date.now(),
     };
-    this.conversations.set(conversationId, created);
-    this.emitConversations();
-    return created;
   }
 
   // ==================== 社交 / 群组 / 用户设置 ====================
@@ -1676,8 +1704,11 @@ export class CheeseSyncEngine {
     if (ack.clientMsgId) {
       this.pendingRetrySendParams.delete(ack.clientMsgId);
     }
+    const selfUserId = this.session?.userId;
     for (const [convId, list] of this.messagesByConv.entries()) {
-      const idx = list.findIndex((m) => m.clientMsgId && m.clientMsgId === ack.clientMsgId);
+      const idx = list.findIndex(
+        (m) => m.clientMsgId && m.clientMsgId === ack.clientMsgId && (!selfUserId || m.senderId === selfUserId),
+      );
       if (idx >= 0) {
         const updated = [...list];
         updated[idx] = {
@@ -2024,7 +2055,10 @@ export class CheeseSyncEngine {
   private removeOptimisticMessage(conversationId: string, clientMsgId: string): void {
     const list = this.messagesByConv.get(conversationId);
     if (!list) return;
-    const next = list.filter((m) => m.clientMsgId !== clientMsgId);
+    const selfUserId = this.session?.userId;
+    const next = list.filter(
+      (m) => !(m.clientMsgId === clientMsgId && (!selfUserId || m.senderId === selfUserId)),
+    );
     this.messagesByConv.set(conversationId, next);
     this.listener.onMessagesChanged?.(conversationId, next);
     this.restoreConversationPreview(conversationId, next);
@@ -2034,8 +2068,9 @@ export class CheeseSyncEngine {
   private markOptimisticFailed(conversationId: string, clientMsgId: string): void {
     const list = this.messagesByConv.get(conversationId);
     if (!list) return;
+    const selfUserId = this.session?.userId;
     const next = list.map((m) =>
-      m.clientMsgId === clientMsgId
+      m.clientMsgId === clientMsgId && (!selfUserId || m.senderId === selfUserId)
         ? { ...m, status: MessageStatus.FAILED, deliveryState: "failed" as const }
         : m,
     );

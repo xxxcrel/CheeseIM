@@ -263,7 +263,7 @@ func (s *MemoryStore) ApplySendAck(clientMsgID, serverMsgID string) (MessageReco
 	defer s.mu.Unlock()
 	for convID, items := range s.messages {
 		for i := range items {
-			if items[i].ClientMsgID != clientMsgID {
+			if !items[i].Self || items[i].ClientMsgID != clientMsgID {
 				continue
 			}
 			items[i].ServerMsgID = serverMsgID
@@ -510,18 +510,45 @@ func (s *MemoryStore) applyTombstoneToMessage(msg *MessageRecord, tombstone Revo
 }
 
 func findMatchingMessage(items []MessageRecord, target MessageRecord) int {
-	for i, item := range items {
-		if target.ServerMsgID != "" && item.ServerMsgID == target.ServerMsgID {
-			return i
+	if target.ServerMsgID != "" {
+		for i, item := range items {
+			if item.ServerMsgID == target.ServerMsgID {
+				return i
+			}
 		}
-		if target.ClientMsgID != "" && item.ClientMsgID == target.ClientMsgID {
-			return i
+	}
+	if target.ClientMsgID != "" {
+		for i, item := range items {
+			if item.ClientMsgID != target.ClientMsgID {
+				continue
+			}
+			if target.ServerMsgID != "" && item.ServerMsgID != "" && target.ServerMsgID != item.ServerMsgID {
+				continue
+			}
+			if sameMessageSender(item, target) {
+				return i
+			}
 		}
-		if target.Sequence > 0 && item.Sequence == target.Sequence {
+	}
+	if target.Sequence > 0 {
+		for i, item := range items {
+			if item.Sequence != target.Sequence {
+				continue
+			}
+			if target.ServerMsgID != "" && item.ServerMsgID != "" && target.ServerMsgID != item.ServerMsgID {
+				continue
+			}
 			return i
 		}
 	}
 	return -1
+}
+
+func sameMessageSender(a, b MessageRecord) bool {
+	if a.SenderID != "" && b.SenderID != "" {
+		return a.SenderID == b.SenderID
+	}
+	return a.Self == b.Self
 }
 
 func mergeMessageRecord(existing, incoming MessageRecord) MessageRecord {

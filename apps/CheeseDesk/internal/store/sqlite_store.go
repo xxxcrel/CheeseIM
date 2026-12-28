@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conv_seq ON messages(conversation_id, seq DESC, send_time DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_server ON messages(conversation_id, server_msg_id);
 CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(conversation_id, client_msg_id);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_client ON messages(conversation_id, sender_id, client_msg_id);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 	content,
@@ -534,7 +535,7 @@ func (s *SQLiteStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.Mess
 		       content_type, content, self, send_time, create_time, delivery_state,
 		       revoked, revoked_by, revoked_at, mutation_version
 		FROM messages
-		WHERE client_msg_id = ?
+		WHERE self = 1 AND client_msg_id = ?
 		LIMIT 1
 	`, clientMsgID).Scan(
 		&rowID, &msg.ID, &msg.ConversationID, &msg.Sequence, &msg.ClientMsgID, &msg.ServerMsgID,
@@ -944,74 +945,84 @@ func (s *SQLiteStore) upsertMessageTx(tx *sql.Tx, msg engine.MessageRecord) (eng
 }
 
 func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord) (int64, engine.MessageRecord, bool, error) {
-	var (
-		query string
-		args  []any
-	)
-	switch {
-	case msg.ServerMsgID != "":
-		query = `SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-		                content_type, content, self, send_time, create_time, delivery_state,
-		                revoked, revoked_by, revoked_at, mutation_version
-		         FROM messages WHERE conversation_id = ? AND server_msg_id = ? LIMIT 1`
-		args = []any{msg.ConversationID, msg.ServerMsgID}
-	case msg.ClientMsgID != "":
-		query = `SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-		                content_type, content, self, send_time, create_time, delivery_state,
-		                revoked, revoked_by, revoked_at, mutation_version
-		         FROM messages WHERE conversation_id = ? AND client_msg_id = ? LIMIT 1`
-		args = []any{msg.ConversationID, msg.ClientMsgID}
-	case msg.Sequence > 0:
-		query = `SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-		                content_type, content, self, send_time, create_time, delivery_state,
-		                revoked, revoked_by, revoked_at, mutation_version
-		         FROM messages WHERE conversation_id = ? AND seq = ? LIMIT 1`
-		args = []any{msg.ConversationID, msg.Sequence}
-	default:
-		return 0, engine.MessageRecord{}, false, nil
+	scanOne := func(query string, args ...any) (int64, engine.MessageRecord, bool, error) {
+		var rowID int64
+		var item engine.MessageRecord
+		var selfInt, revokedInt int
+		err := tx.QueryRow(query, args...).Scan(
+			&rowID, &item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
+			&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
+			&item.SendTime, &item.CreateTime, &item.DeliveryState,
+			&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
+		)
+		if err == sql.ErrNoRows {
+			return 0, engine.MessageRecord{}, false, nil
+		}
+		if err != nil {
+			return 0, engine.MessageRecord{}, false, err
+		}
+		item.Self = selfInt != 0
+		item.Revoked = revokedInt != 0
+		return rowID, item, true, nil
 	}
 
-	var rowID int64
-	var item engine.MessageRecord
-	var selfInt, revokedInt int
-	err := tx.QueryRow(query, args...).Scan(
-		&rowID, &item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
-		&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
-		&item.SendTime, &item.CreateTime, &item.DeliveryState,
-		&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
-	)
-	if err == sql.ErrNoRows {
-		// 二次匹配：当服务端消息同时带有 clientMsgID 时尝试匹配本地乐观发送消息。
-		if msg.ServerMsgID != "" && msg.ClientMsgID != "" {
-			err = tx.QueryRow(`
+	if msg.ServerMsgID != "" {
+		rowID, item, found, err := scanOne(`
+			SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
+			       content_type, content, self, send_time, create_time, delivery_state,
+			       revoked, revoked_by, revoked_at, mutation_version
+			FROM messages WHERE conversation_id = ? AND server_msg_id = ? LIMIT 1
+		`, msg.ConversationID, msg.ServerMsgID)
+		if err != nil || found {
+			return rowID, item, found, err
+		}
+	}
+
+	if msg.ClientMsgID != "" {
+		if msg.SenderID != "" {
+			rowID, item, found, err := scanOne(`
 				SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
 				       content_type, content, self, send_time, create_time, delivery_state,
 				       revoked, revoked_by, revoked_at, mutation_version
-				FROM messages WHERE conversation_id = ? AND client_msg_id = ? LIMIT 1
-			`, msg.ConversationID, msg.ClientMsgID).Scan(
-				&rowID, &item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
-				&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
-				&item.SendTime, &item.CreateTime, &item.DeliveryState,
-				&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
-			)
-			if err == sql.ErrNoRows {
-				return 0, engine.MessageRecord{}, false, nil
+				FROM messages
+				WHERE conversation_id = ? AND client_msg_id = ?
+				  AND (sender_id = ? OR (sender_id = '' AND self = ?))
+				  AND (? = '' OR server_msg_id = '' OR server_msg_id = ?)
+				LIMIT 1
+			`, msg.ConversationID, msg.ClientMsgID, msg.SenderID, boolToInt(msg.Self), msg.ServerMsgID, msg.ServerMsgID)
+			if err != nil || found {
+				return rowID, item, found, err
 			}
-			if err != nil {
-				return 0, engine.MessageRecord{}, false, err
+		} else {
+			rowID, item, found, err := scanOne(`
+				SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
+				       content_type, content, self, send_time, create_time, delivery_state,
+				       revoked, revoked_by, revoked_at, mutation_version
+				FROM messages
+				WHERE conversation_id = ? AND client_msg_id = ?
+				  AND self = ?
+				  AND (? = '' OR server_msg_id = '' OR server_msg_id = ?)
+				LIMIT 1
+			`, msg.ConversationID, msg.ClientMsgID, boolToInt(msg.Self), msg.ServerMsgID, msg.ServerMsgID)
+			if err != nil || found {
+				return rowID, item, found, err
 			}
-			item.Self = selfInt != 0
-			item.Revoked = revokedInt != 0
-			return rowID, item, true, nil
 		}
-		return 0, engine.MessageRecord{}, false, nil
 	}
-	if err != nil {
-		return 0, engine.MessageRecord{}, false, err
+
+	if msg.Sequence > 0 {
+		return scanOne(`
+			SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
+			       content_type, content, self, send_time, create_time, delivery_state,
+			       revoked, revoked_by, revoked_at, mutation_version
+			FROM messages
+			WHERE conversation_id = ? AND seq = ?
+			  AND (? = '' OR server_msg_id = '' OR server_msg_id = ?)
+			LIMIT 1
+		`, msg.ConversationID, msg.Sequence, msg.ServerMsgID, msg.ServerMsgID)
 	}
-	item.Self = selfInt != 0
-	item.Revoked = revokedInt != 0
-	return rowID, item, true, nil
+
+	return 0, engine.MessageRecord{}, false, nil
 }
 
 func (s *SQLiteStore) applyDecorationsTx(tx *sql.Tx, msg *engine.MessageRecord) error {
