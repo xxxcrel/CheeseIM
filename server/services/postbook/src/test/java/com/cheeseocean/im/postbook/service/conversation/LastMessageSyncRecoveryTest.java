@@ -182,6 +182,17 @@ class LastMessageSyncRecoveryTest {
         assertNotNull(h.convRepo.findOne("u2", convId));
     }
 
+    @Test
+    void coldDeletedEmptyHistoryShouldAdvanceCheckpointWithoutResurrection() {
+        Harness h = new Harness();
+        String convId = "s:u1:u2";
+        h.syncPoints.updateDeletedSeq("u2", convId, 10L);
+        // 持久历史为空（0L），与历史服务不可用（抛异常）不同：应不复活会话并正常完成检查点推进。
+        h.conversationService.syncConversations("u2", "", 0L, 0L);
+        assertNull(h.convRepo.findOne("u2", convId));
+        assertTrue(h.syncService.getConversationMaxSeqs("u2", List.of()).isEmpty());
+    }
+
     private static GroupMemberEpoch epoch(String groupId, String userId, long joined, long leftExclusive) {
         GroupMemberEpoch epoch = new GroupMemberEpoch();
         epoch.setGroupId(groupId);

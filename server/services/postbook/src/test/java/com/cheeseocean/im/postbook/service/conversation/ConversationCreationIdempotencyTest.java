@@ -279,6 +279,35 @@ class ConversationCreationIdempotencyTest {
         assertEquals(2, logRepo.countLogs("u2", "g:crew", ConversationVersionOperation.INSERT));
     }
 
+    @Test
+    void ensureNotificationConversationShouldCreateOnlyReceiverViewIdempotently() {
+        InMemoryUserConversationRepository convRepo = new InMemoryUserConversationRepository(null, null);
+        InMemoryVersionLogRepository logRepo = new InMemoryVersionLogRepository();
+        Fixture f = new Fixture(convRepo, logRepo);
+
+        EnsureSingleConversationRequest req = new EnsureSingleConversationRequest();
+        req.setSenderId("sys-bot");
+        req.setReceiverId("u2");
+        req.setConversationId("n:sys-bot:u2");
+        req.setConversationType(ChatType.NOTIFICATION.getCode());
+        req.setTriggerSeq(3L);
+
+        assertEquals(Set.of("n:sys-bot:u2"), f.service.ensureSingleChatConversations(List.of(req)));
+        assertNull(convRepo.findOne("sys-bot", "n:sys-bot:u2"), "通知会话不得为发送方创建视图");
+        UserConversation receiverView = convRepo.findOne("u2", "n:sys-bot:u2");
+        assertNotNull(receiverView);
+        assertEquals(ChatType.NOTIFICATION.getCode(), receiverView.getChatType());
+        assertEquals("sys-bot", receiverView.getTargetId());
+        assertEquals(0, logRepo.countLogs("sys-bot", "n:sys-bot:u2", ConversationVersionOperation.INSERT));
+        assertEquals(1, logRepo.countLogs("u2", "n:sys-bot:u2", ConversationVersionOperation.INSERT));
+
+        // 重复触发保持零写事务与单条 INSERT 日志。
+        req.setTriggerSeq(4L);
+        assertEquals(Set.of("n:sys-bot:u2"), f.service.ensureSingleChatConversations(List.of(req)));
+        assertEquals(1, f.txCount.get());
+        assertEquals(1, logRepo.countLogs("u2", "n:sys-bot:u2", ConversationVersionOperation.INSERT));
+    }
+
     private static EnsureSingleConversationRequest ensureReq(
             String sender,
             String receiver,

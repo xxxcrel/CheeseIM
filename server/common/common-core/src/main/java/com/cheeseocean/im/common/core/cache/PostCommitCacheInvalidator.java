@@ -119,7 +119,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
     /**
      * 提交后失效单个缓存键；失败时隔离异常并登记有界重试补偿。
      */
-    public void evict(CacheRegion<?> region, String key) {
+    public void evict(CacheInvalidationRegion region, String key) {
         if (region == null || key == null || key.isBlank()) {
             return;
         }
@@ -138,7 +138,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
     /**
      * 提交后批量失效同一区域的多个缓存键；失败时隔离异常并逐键登记重试补偿。
      */
-    public void evictAll(CacheRegion<?> region, Collection<String> keys) {
+    public void evictAll(CacheInvalidationRegion region, Collection<String> keys) {
         if (region == null || keys == null || keys.isEmpty()) {
             return;
         }
@@ -208,7 +208,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         long now = clockMillis.getAsLong();
         int succeeded = 0;
         // 按 region 聚合就绪重试 key 批量失效，避免 10k 积压逐条同步删键耗费数小时。
-        Map<CacheRegion<?>, List<Map.Entry<TaskKey, PendingEviction>>> dueByRegion =
+        Map<CacheInvalidationRegion, List<Map.Entry<TaskKey, PendingEviction>>> dueByRegion =
                 new LinkedHashMap<>();
         for (Map.Entry<TaskKey, PendingEviction> entry : pendingTasks.entrySet()) {
             PendingEviction task = entry.getValue();
@@ -217,9 +217,9 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
             }
             dueByRegion.computeIfAbsent(task.region, ignored -> new ArrayList<>()).add(entry);
         }
-        for (Map.Entry<CacheRegion<?>, List<Map.Entry<TaskKey, PendingEviction>>> regionGroup
+        for (Map.Entry<CacheInvalidationRegion, List<Map.Entry<TaskKey, PendingEviction>>> regionGroup
                 : dueByRegion.entrySet()) {
-            CacheRegion<?> region = regionGroup.getKey();
+            CacheInvalidationRegion region = regionGroup.getKey();
             List<Map.Entry<TaskKey, PendingEviction>> entries = regionGroup.getValue();
             if (entries.size() > 1) {
                 List<String> keys = new ArrayList<>(entries.size());
@@ -284,7 +284,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         }
     }
 
-    private void enqueueForRetry(CacheRegion<?> region, String regionName, Collection<String> keys) {
+    private void enqueueForRetry(CacheInvalidationRegion region, String regionName, Collection<String> keys) {
         long now = clockMillis.getAsLong();
         for (String key : keys) {
             TaskKey taskKey = new TaskKey(regionName, key);
@@ -363,7 +363,7 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         }
     }
 
-    private static String regionName(CacheRegion<?> region) {
+    private static String regionName(CacheInvalidationRegion region) {
         String name = region.name();
         return name == null || name.isBlank() ? region.getClass().getSimpleName() : name;
     }
@@ -404,14 +404,14 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
             this.invalidator = invalidator;
         }
 
-        public Batch evict(CacheRegion<?> region, String key) {
+        public Batch evict(CacheInvalidationRegion region, String key) {
             if (region != null && key != null && !key.isBlank()) {
                 entries.add(new RegionEviction(region, List.of(key)));
             }
             return this;
         }
 
-        public Batch evictAll(CacheRegion<?> region, Collection<String> keys) {
+        public Batch evictAll(CacheInvalidationRegion region, Collection<String> keys) {
             if (region != null && keys != null && !keys.isEmpty()) {
                 entries.add(new RegionEviction(region, keys));
             }
@@ -425,14 +425,14 @@ public class PostCommitCacheInvalidator implements AutoCloseable, DrainParticipa
         }
     }
 
-    private record RegionEviction(CacheRegion<?> region, Collection<String> keys) {
+    private record RegionEviction(CacheInvalidationRegion region, Collection<String> keys) {
     }
 
     private record TaskKey(String regionName, String cacheKey) {
     }
 
     private record PendingEviction(
-            CacheRegion<?> region,
+            CacheInvalidationRegion region,
             long queuedAtMillis,
             long nextRetryAtMillis,
             int attempts,

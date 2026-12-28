@@ -170,6 +170,65 @@ class PostCommitCacheInvalidatorTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void narrowInvalidationRegionShouldShareBatchIsolationDedupAndRetryWithCacheRegion() {
+        CacheRegion<Object> detailRegion = mock(CacheRegion.class);
+        when(detailRegion.name()).thenReturn("im:conv:detail:");
+
+        List<String> evicted = new ArrayList<>();
+        AtomicBoolean failViewReady = new AtomicBoolean(true);
+        CacheInvalidationRegion viewReadyRegion = new CacheInvalidationRegion() {
+            @Override
+            public String name() {
+                return "conv:view_ready:";
+            }
+
+            @Override
+            public void evict(String key) {
+                if (failViewReady.get()) {
+                    throw new RuntimeException("redis timeout");
+                }
+                evicted.add(key);
+            }
+
+            @Override
+            public void evictAll(Collection<String> keys) {
+                if (failViewReady.get()) {
+                    throw new RuntimeException("redis timeout");
+                }
+                evicted.addAll(keys);
+            }
+        };
+
+        AtomicLong clock = new AtomicLong(2_000L);
+        try (PostCommitCacheInvalidator invalidator = new PostCommitCacheInvalidator(
+                8, 3, 200L, 1_000L, clock::get, false)) {
+            assertDoesNotThrow(() -> invalidator.batch()
+                    .evictAll(viewReadyRegion, List.of("s:u1:u2", "", "   ", "s:u1:u2"))
+                    .evictAll(viewReadyRegion, List.of())
+                    .evict(viewReadyRegion, " ")
+                    .evict(detailRegion, "u1:s:u1:u2")
+                    .execute());
+
+            verify(detailRegion).evict("u1:s:u1:u2");
+            assertEquals(1, invalidator.pendingCount());
+            assertEquals(1.0, counterValue("conv:view_ready:", "failed"));
+            assertEquals(1.0, counterValue("im:conv:detail:", "succeeded"));
+
+            // 重复键按 (regionName, key) 合并，不新增待重试条目。
+            invalidator.evict(viewReadyRegion, "s:u1:u2");
+            assertEquals(1, invalidator.pendingCount());
+
+            failViewReady.set(false);
+            clock.set(2_200L);
+            assertEquals(1, invalidator.drainDue());
+            assertEquals(0, invalidator.pendingCount());
+            assertEquals(List.of("s:u1:u2"), evicted);
+            assertEquals(1.0, counterValue("conv:view_ready:", "retry_succeeded"));
+        }
+    }
+
     private double counterValue(String region, String result) {
         Collection<Counter> counters = meterRegistry.find("cheeseim.cache.invalidation")
                 .tag("region", region)

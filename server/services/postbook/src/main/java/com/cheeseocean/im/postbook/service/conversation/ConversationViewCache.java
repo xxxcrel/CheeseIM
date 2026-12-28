@@ -6,6 +6,7 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.cache.CacheInvalidationRegion;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
@@ -232,7 +233,7 @@ public final class ConversationViewCache {
     }
 
     /** 复用统一 {@link PostCommitCacheInvalidator} 隔离执行自定义提交后缓存/状态失效并挂入有界退避重试。 */
-    public void evictRegionAfterCommit(CacheRegion<?> region, String key) {
+    public void evictRegionAfterCommit(CacheInvalidationRegion region, String key) {
         cacheInvalidator.evict(region, key);
     }
 
