@@ -1,8 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -266,5 +269,410 @@ func TestSuperGroupNudgeTrackingAndSampleSelection(t *testing.T) {
 	indices := selectSuperGroupSampleIndices(1000, 10)
 	if len(indices) != 10 || indices[0] != 0 || indices[1] != 999 || indices[2] != 500 {
 		t.Fatalf("sample indices must include head/tail/mid: %+v", indices)
+	}
+}
+
+func TestReconnectStormSummaryAccounting(t *testing.T) {
+	r, err := NewRunner(RunConfig{
+		RunID: "reconn", Scenario: ScenarioReconnectStorm, Connections: 10,
+		Addrs: []string{"unused"}, ReconnectRounds: 2, ReconnectStormRamp: 2 * time.Second,
+		Token: TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.metrics.AuthOk.Store(10)
+	r.reconnectStats = &reconnectStormState{totalStormSec: 4.0}
+	r.reconnectStats.connected.Store(20)
+	r.reconnectStats.authOk.Store(20)
+	r.reconnectStats.httpAttempted.Store(10)
+	r.reconnectStats.httpOk.Store(10)
+	now := time.Now()
+	summary := r.buildSummary(now, now, nil)
+	if !summary.Passed || summary.ReconnectStorm == nil {
+		t.Fatalf("expected reconnect-storm summary pass, got %+v reasons=%+v", summary.ReconnectStorm, summary.FailureReasons)
+	}
+	if summary.ReconnectStorm.EffectiveReconnectRatePerSec != 5 || summary.ReconnectStorm.ReconnectAuthSuccessRate != 1 {
+		t.Fatalf("unexpected reconnect storm stats: %+v", summary.ReconnectStorm)
+	}
+}
+
+func TestIntervalSnapshotDeltaWindowAccounting(t *testing.T) {
+	r, err := NewRunner(RunConfig{
+		RunID: "t4", Scenario: ScenarioDirect, Connections: 2, Addrs: []string{"unused"},
+		RatePerSec: 10, SendDeliveryAck: false, ProgressInterval: 30 * time.Second,
+		Token: TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Now()
+	st := &intervalSamplerState{sendStart: t0, lastTick: t0}
+
+	// 窗口 1：100 条快延迟样本（ack=2ms, e2e=4ms）
+	r.metrics.ChatSent.Add(100)
+	r.metrics.BrokerAccepted.Add(100)
+	r.metrics.ReceivedUnique.Add(100)
+	r.metrics.ActiveConnections.Store(2)
+	for i := 0; i < 100; i++ {
+		r.metrics.RecordIntervalAckNs(int64(2 * time.Millisecond))
+		r.metrics.RecordIntervalE2ENs(int64(4 * time.Millisecond))
+	}
+	snap1 := r.captureIntervalSnapshot(st, t0.Add(30*time.Second))
+	if snap1.Index != 1 || snap1.ElapsedSec != 30 || snap1.Sent != 100 || snap1.SentDelta != 100 ||
+		snap1.Acked != 100 || snap1.Delivered != 100 || snap1.SendErrors != 0 || snap1.Disconnects != 0 {
+		t.Fatalf("unexpected interval 1 snapshot: %+v", snap1)
+	}
+	if snap1.AckP99Ms < 1.5 || snap1.AckP99Ms > 3.0 || snap1.E2EP99Ms < 3.5 || snap1.E2EP99Ms > 5.0 {
+		t.Fatalf("interval 1 latency out of expected window: ackP99=%.2f e2eP99=%.2f", snap1.AckP99Ms, snap1.E2EP99Ms)
+	}
+	if snap1.Goroutines <= 0 || snap1.HeapAllocMB <= 0 {
+		t.Fatalf("runtime metrics not populated: goroutines=%d heap=%.2f", snap1.Goroutines, snap1.HeapAllocMB)
+	}
+
+	// 窗口 2：50 条慢延迟样本（ack=45ms, e2e=80ms）+ 1 次错误与断连，确认窗口直方图已重置不受窗口 1 稀释
+	r.metrics.ChatSent.Add(50)
+	r.metrics.BrokerAccepted.Add(49)
+	r.metrics.ReceivedUnique.Add(49)
+	r.metrics.ChatSendFailed.Add(1)
+	r.metrics.UnexpectedDisconnects.Add(1)
+	for i := 0; i < 49; i++ {
+		r.metrics.RecordIntervalAckNs(int64(45 * time.Millisecond))
+		r.metrics.RecordIntervalE2ENs(int64(80 * time.Millisecond))
+	}
+	snap2 := r.captureIntervalSnapshot(st, t0.Add(60*time.Second))
+	if snap2.Index != 2 || snap2.ElapsedSec != 60 || snap2.Sent != 150 || snap2.SentDelta != 50 ||
+		snap2.AckedDelta != 49 || snap2.DeliveredDelta != 49 || snap2.SendErrors != 1 || snap2.Disconnects != 1 {
+		t.Fatalf("unexpected interval 2 snapshot: %+v", snap2)
+	}
+	if snap2.AckP99Ms < 40 || snap2.E2EP99Ms < 75 {
+		t.Fatalf("interval 2 latency should reflect delta-window drift, got ackP99=%.2f e2eP99=%.2f", snap2.AckP99Ms, snap2.E2EP99Ms)
+	}
+
+	r.intervals = append(r.intervals, snap1, snap2)
+	summary := r.buildSummary(t0, t0.Add(60*time.Second), nil)
+	if len(summary.Intervals) != 2 || summary.Intervals[1].AckP99Ms != snap2.AckP99Ms {
+		t.Fatalf("summary intervals missing or mismatched: %+v", summary.Intervals)
+	}
+}
+
+func TestMixedCohortPartitioningAndScaling(t *testing.T) {
+	baseToken := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+
+	// 1) 标准 10000 连接配比
+	pFull, err := planMixedCohorts(RunConfig{
+		Scenario:              ScenarioMixed,
+		Connections:           10000,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  200,
+		MixedSuperGroupSize:   1000,
+		MixedReadRatio:        1.0,
+	})
+	if err != nil {
+		t.Fatalf("full mixed plan failed: %v", err)
+	}
+	if pFull.singleConns != 5800 || pFull.multiConns != 3000 || pFull.normalConns != 200 || pFull.superConns != 1000 {
+		t.Fatalf("unexpected full mixed plan: %+v", pFull)
+	}
+
+	// 2) 小规模 20 连接自动平滑缩放（默认群规模 200/1000 超过连接总数）
+	pSmall, err := planMixedCohorts(RunConfig{
+		Scenario:              ScenarioMixed,
+		Connections:           20,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  200,
+		MixedSuperGroupSize:   1000,
+		MixedReadRatio:        1.0,
+	})
+	if err != nil {
+		t.Fatalf("small mixed plan failed: %v", err)
+	}
+	if pSmall.singleConns+pSmall.multiConns+pSmall.normalConns+pSmall.superConns != 20 ||
+		pSmall.singleConns < 2 || pSmall.singleConns%2 != 0 ||
+		pSmall.multiConns < 4 || pSmall.multiConns%4 != 0 ||
+		pSmall.normalConns < 2 || pSmall.superConns < 2 {
+		t.Fatalf("invalid scaled mixed plan for 20 conns: %+v", pSmall)
+	}
+
+	// 3) 最小 10 连接四队列边界（2 + 4 + 2 + 2）
+	pMin, err := planMixedCohorts(RunConfig{
+		Scenario:              ScenarioMixed,
+		Connections:           10,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  200,
+		MixedSuperGroupSize:   1000,
+		MixedReadRatio:        1.0,
+	})
+	if err != nil {
+		t.Fatalf("min mixed plan failed: %v", err)
+	}
+	if pMin.singleConns != 2 || pMin.multiConns != 4 || pMin.normalConns != 2 || pMin.superConns != 2 {
+		t.Fatalf("unexpected min mixed plan: %+v", pMin)
+	}
+
+	// 4) 连接数不足时清晰报错
+	if _, err := planMixedCohorts(RunConfig{
+		Scenario:              ScenarioMixed,
+		Connections:           8,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  200,
+		MixedSuperGroupSize:   1000,
+	}); err == nil {
+		t.Fatal("expected error for connections=8 with all 4 cohorts requested")
+	}
+
+	// 5) 速率分配：充足速率保持群目标速率；小速率平滑缩放不饿死直聊
+	r, err := NewRunner(RunConfig{
+		RunID: "mixrate", Scenario: ScenarioMixed, Connections: 10000, Addrs: []string{"unused"},
+		RatePerSec: 500, MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize: 200, MixedNormalGroupRate: 10,
+		MixedSuperGroupSize: 1000, MixedSuperGroupRate: 5,
+		MixedReadRatio: 1.0, Token: baseToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr, mr, nr, sgr := r.computeMixedStageRates(500)
+	if nr != 10 || sgr != 5 || sr+mr+nr+sgr != 500 || sr <= 0 || mr <= 0 {
+		t.Fatalf("unexpected 500/s mixed rates: single=%d multi=%d normal=%d super=%d", sr, mr, nr, sgr)
+	}
+	sr2, mr2, nr2, sgr2 := r.computeMixedStageRates(8)
+	if sr2+mr2+nr2+sgr2 != 8 || sr2 < 1 || mr2 < 1 || nr2 < 1 || sgr2 < 1 {
+		t.Fatalf("unexpected 8/s scaled mixed rates: single=%d multi=%d normal=%d super=%d", sr2, mr2, nr2, sgr2)
+	}
+}
+
+func decodeJWTClaimsForTest(t *testing.T, tok string) jwtClaims {
+	t.Helper()
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 {
+		t.Fatalf("invalid jwt token parts: %d", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode jwt payload: %v", err)
+	}
+	var claims jwtClaims
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("unmarshal jwt claims: %v", err)
+	}
+	return claims
+}
+
+func TestMixedMultiDeviceDualPlatformTokens(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+	r, err := NewRunner(RunConfig{
+		RunID: "mdev", Scenario: ScenarioMixed, Connections: 10, Addrs: []string{"unused"},
+		PlatformID: PlatformIOS, MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize: 2, MixedSuperGroupSize: 2, MixedReadRatio: 1.0,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := r.mixedPlan.multiStart
+	a1, a2 := r.clients[base], r.clients[base+1]
+	b1, b2 := r.clients[base+2], r.clients[base+3]
+	if a1.userID != a2.userID || b1.userID != b2.userID || a1.userID == b1.userID {
+		t.Fatalf("multi-device pair userIDs invalid: a1=%s a2=%s b1=%s b2=%s", a1.userID, a2.userID, b1.userID, b2.userID)
+	}
+	if a1.deviceID == a2.deviceID {
+		t.Fatalf("multi-device devices must differ: %s", a1.deviceID)
+	}
+	cA1 := decodeJWTClaimsForTest(t, a1.token)
+	cA2 := decodeJWTClaimsForTest(t, a2.token)
+	if cA1.Sub != cA2.Sub || cA1.Did == cA2.Did || cA1.Pid != PlatformIOS || cA2.Pid != PlatformWeb {
+		t.Fatalf("dual-platform JWT claims mismatch: cA1=%+v cA2=%+v", cA1, cA2)
+	}
+
+	// 当主平台为 WEB(5) 时，副平台自动切至 IOS(1)，避免同大类互踢。
+	rWeb, err := NewRunner(RunConfig{
+		RunID: "mdev-web", Scenario: ScenarioMixed, Connections: 10, Addrs: []string{"unused"},
+		PlatformID: PlatformWeb, MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize: 2, MixedSuperGroupSize: 2, MixedReadRatio: 1.0,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rWeb.mixedPlatforms != [2]int{PlatformWeb, PlatformIOS} {
+		t.Fatalf("expected [WEB, IOS], got %+v", rWeb.mixedPlatforms)
+	}
+}
+
+func TestMixedReportReconciliationAndPassCriteria(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+	r, err := NewRunner(RunConfig{
+		RunID: "mixok", Scenario: ScenarioMixed, Connections: 12, Addrs: []string{"unused"},
+		RatePerSec: 20, SendDeliveryAck: false,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  3, MixedNormalGroupRate: 5,
+		MixedSuperGroupSize:   3, MixedSuperGroupRate: 2,
+		MixedReadRatio: 1.0, Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.mixedPlan
+	if p.singleConns != 2 || p.multiConns != 4 || p.normalConns != 3 || p.superConns != 3 {
+		t.Fatalf("unexpected 12-conn mixed plan: %+v", p)
+	}
+
+	// 给需要发 CHAT_READ 的收件人挂接内存管道并丢弃对端数据，验证真实发出 MsgReadMsgReq 帧。
+	attachPipe := func(c *clientConn) chan TCPFrame {
+		cli, srv := net.Pipe()
+		c.conn = cli
+		t.Cleanup(func() {
+			_ = cli.Close()
+			_ = srv.Close()
+		})
+		ch := make(chan TCPFrame, 8)
+		go func() {
+			for {
+				f, err := ReadTCPFrame(srv)
+				if err != nil {
+					return
+				}
+				ch <- f
+			}
+		}()
+		return ch
+	}
+
+	singleSender, singleRecv := r.clients[p.singleStart], r.clients[p.singleStart+1]
+	singleReadCh := attachPipe(singleRecv)
+
+	mBase := p.multiStart
+	a1, a2, b1, b2 := r.clients[mBase], r.clients[mBase+1], r.clients[mBase+2], r.clients[mBase+3]
+
+	ng0, ng1, ng2 := r.clients[p.normalStart], r.clients[p.normalStart+1], r.clients[p.normalStart+2]
+	ng1ReadCh := attachPipe(ng1)
+	ng2ReadCh := attachPipe(ng2)
+
+	sg0, sg1, sg2 := r.clients[p.superStart], r.clients[p.superStart+1], r.clients[p.superStart+2]
+
+	r.metrics.AuthOk.Store(12)
+	now := time.Now()
+	nowNs := now.UnixNano()
+
+	acceptMsg := func(sender *clientConn, reqID, cliID, srvID string) {
+		r.metrics.ChatSent.Add(1)
+		switch sender.cohort {
+		case cohortDirectSingle:
+			r.metrics.MixedSingleSent.Add(1)
+		case cohortDirectMulti:
+			r.metrics.MixedMultiSent.Add(1)
+		case cohortNormalGroup:
+			r.metrics.MixedNormalGroupSent.Add(1)
+		case cohortSuperGroup:
+			r.metrics.MixedSuperGroupSent.Add(1)
+		}
+		sender.pending[reqID] = pendingSend{cliID, nowNs - int64(2*time.Millisecond)}
+		ack := appendStringField(nil, 1, srvID)
+		ack = appendStringField(ack, 2, cliID)
+		ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+		r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: reqID, Payload: ack})
+	}
+
+	// 1) 单端 1v1 发送并送达 + CHAT_READ
+	acceptMsg(singleSender, "req-s1", "cli-s1", "srv-s1")
+	r.handleRecvMessage(singleRecv, recvPayload("cli-s1", "srv-s1", singleSender.userID, singleRecv.userID, 1, nowNs), nowNs)
+	select {
+	case f := <-singleReadCh:
+		if f.MsgType != MsgReadMsgReq {
+			t.Fatalf("expected MsgReadMsgReq from single direct recv, got %d", f.MsgType)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("single direct recipient did not send CHAT_READ")
+	}
+
+	// 2) 多端 1v1：A@dev1 -> B；先只投递给 B@dev1（漏掉 B@dev2），另模拟 A@dev1 与 A@dev2 均收到自同步回显
+	acceptMsg(a1, "req-m1", "cli-m1", "srv-m1")
+	multiPayload := recvPayload("cli-m1", "srv-m1", a1.userID, b1.userID, 1, nowNs)
+	r.handleRecvMessage(b1, multiPayload, nowNs)
+	r.handleRecvMessage(a1, multiPayload, nowNs) // 源设备回显（不应计入 SelfEchoReceived）
+	r.handleRecvMessage(a2, multiPayload, nowNs) // 对端设备回显（计入 SelfEchoReceived=1）
+
+	// 3) 普通群：ng0 发送，ng1 与 ng2 均收到并触发节流 CHAT_READ
+	acceptMsg(ng0, "req-ng1", "cli-ng1", "srv-ng1")
+	ngPayload := groupRecvPayload("cli-ng1", "srv-ng1", ng0.userID, r.mixedNormalGroupID, 1, nowNs)
+	r.handleRecvMessage(ng1, ngPayload, nowNs)
+	r.handleRecvMessage(ng2, ngPayload, nowNs)
+	// 紧接第二条消息在 500ms 节流窗口内，不应重复刷 CHAT_READ
+	acceptMsg(ng0, "req-ng2", "cli-ng2", "srv-ng2")
+	ngPayload2 := groupRecvPayload("cli-ng2", "srv-ng2", ng0.userID, r.mixedNormalGroupID, 2, nowNs+int64(10*time.Millisecond))
+	r.handleRecvMessage(ng1, ngPayload2, nowNs+int64(10*time.Millisecond))
+	r.handleRecvMessage(ng2, ngPayload2, nowNs+int64(10*time.Millisecond))
+	for _, ch := range []chan TCPFrame{ng1ReadCh, ng2ReadCh} {
+		select {
+		case f := <-ch:
+			if f.MsgType != MsgReadMsgReq {
+				t.Fatalf("expected MsgReadMsgReq from normal group member, got %d", f.MsgType)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("normal group member did not send initial CHAT_READ")
+		}
+		select {
+		case extra := <-ch:
+			t.Fatalf("expected throttled normal-group CHAT_READ, got extra frame %d", extra.MsgType)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	// 4) 超级群：sg0 发送，sg1/sg2 收到 SEQ_NUDGE，排空 HTTP 拉取校验收敛
+	acceptMsg(sg0, "req-sg1", "cli-sg1", "srv-sg1")
+	nudge := appendStringField(nil, 2, "nudge:g:"+r.mixedSuperGroupID+":1")
+	nudge = appendStringField(nudge, 5, r.mixedSuperGroupID)
+	nudge = appendInt64Field(nudge, 7, ContentTypeSeqNudge)
+	nudge = appendInt64Field(nudge, 8, ChatTypeGroup)
+	nudge = appendInt64Field(nudge, 17, 1)
+	r.handleRecvMessage(sg1, nudge, nowNs)
+	r.handleRecvMessage(sg2, nudge, nowNs)
+	r.superPull = &superGroupPullOutcome{sampled: 2, converged: 2}
+
+	// 此时 B@dev2 漏收 -> 必须判失败！
+	partial := r.buildSummary(now, now, nil)
+	if partial.Passed || partial.ReceivedMissing != 1 || partial.Mixed == nil ||
+		partial.Mixed.DirectMultiDevice.RecipientDevicesExpected != 2 ||
+		partial.Mixed.DirectMultiDevice.RecipientDevicesReceived != 1 ||
+		partial.Mixed.DirectMultiDevice.SelfEchoReceived != 1 {
+		t.Fatalf("partial multi-device fanout should fail cleanly: passed=%v missing=%d mixed=%+v",
+			partial.Passed, partial.ReceivedMissing, partial.Mixed)
+	}
+
+	// 补齐 B@dev2 投递 -> 四队列全通过！
+	r.handleRecvMessage(b2, multiPayload, nowNs)
+	full := r.buildSummary(now, now, nil)
+	if !full.Passed || full.Mixed == nil {
+		t.Fatalf("full mixed summary should pass, got reasons=%+v mixed=%+v", full.FailureReasons, full.Mixed)
+	}
+	m := full.Mixed
+	if m.DirectSingleDevice.Connections != 2 || m.DirectSingleDevice.Sent != 1 ||
+		m.DirectSingleDevice.Delivered != 1 || m.DirectSingleDevice.ReadAcksSent != 1 {
+		t.Fatalf("unexpected directSingleDevice report: %+v", m.DirectSingleDevice)
+	}
+	if m.DirectMultiDevice.Users != 2 || m.DirectMultiDevice.Connections != 4 ||
+		m.DirectMultiDevice.RecipientDevicesExpected != 2 ||
+		m.DirectMultiDevice.RecipientDevicesReceived != 2 ||
+		m.DirectMultiDevice.SelfEchoReceived != 1 {
+		t.Fatalf("unexpected directMultiDevice report: %+v", m.DirectMultiDevice)
+	}
+	if m.NormalGroup.Members != 3 || m.NormalGroup.Sent != 2 ||
+		m.NormalGroup.ExpectedDeliveries != 4 || m.NormalGroup.ReceivedDeliveries != 4 ||
+		m.NormalGroup.ReadAcksSent != 2 {
+		t.Fatalf("unexpected normalGroup report: %+v", m.NormalGroup)
+	}
+	if m.SuperGroup.Members != 3 || m.SuperGroup.Sent != 1 ||
+		m.SuperGroup.NudgeReceived != 2 || m.SuperGroup.MembersNudged != 2 ||
+		m.SuperGroup.PullSampleOK != 2 || m.SuperGroup.PullSampleTotal != 2 {
+		t.Fatalf("unexpected superGroup report: %+v", m.SuperGroup)
+	}
+
+	// 若出现多端互踢（ForceLogouts > 0），mixed 场景必须判失败。
+	r.metrics.ForceLogouts.Store(1)
+	kicked := r.buildSummary(now, now, nil)
+	if kicked.Passed {
+		t.Fatal("mixed summary must fail when ForceLogouts > 0")
 	}
 }

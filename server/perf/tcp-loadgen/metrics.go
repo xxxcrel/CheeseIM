@@ -186,6 +186,20 @@ type Metrics struct {
 	ServerErrors         atomic.Int64
 	ForceLogouts         atomic.Int64
 
+	MixedSingleSent          atomic.Int64
+	MixedSingleAcked         atomic.Int64
+	MixedSingleDelivered     atomic.Int64
+	MixedSingleReadAckSent   atomic.Int64
+	MixedMultiSent           atomic.Int64
+	MixedMultiAcked          atomic.Int64
+	MixedMultiDelivered      atomic.Int64
+	MixedNormalGroupSent     atomic.Int64
+	MixedNormalGroupAcked    atomic.Int64
+	MixedNormalGroupDeliv    atomic.Int64
+	MixedNormalGroupReadAck  atomic.Int64
+	MixedSuperGroupSent      atomic.Int64
+	MixedSuperGroupAcked     atomic.Int64
+
 	AuthLatency            *LatencyHistogram
 	BrokerAckLatency       *LatencyHistogram
 	E2EDeliveryLatency     *LatencyHistogram
@@ -194,6 +208,15 @@ type Metrics struct {
 	HotE2EDeliveryLatency  *LatencyHistogram
 	ColdE2EDeliveryLatency *LatencyHistogram
 	SuperGroupPullLatency  *LatencyHistogram
+	ReconnectAuthLatency   *LatencyHistogram
+	HttpSyncLatency        *LatencyHistogram
+	MixedSingleE2ELatency  *LatencyHistogram
+	MixedMultiE2ELatency   *LatencyHistogram
+	MixedNormalGroupE2E    *LatencyHistogram
+
+	// T4 观测窗口增量直方图（仅启用 ProgressInterval 时按周期原子轮换，无锁零争用）。
+	intervalAckLatency atomic.Pointer[LatencyHistogram]
+	intervalE2ELatency atomic.Pointer[LatencyHistogram]
 
 	errMu        sync.Mutex
 	serverErrMap map[int32]int64
@@ -209,8 +232,45 @@ func NewMetrics() *Metrics {
 		HotE2EDeliveryLatency:  NewLatencyHistogram(),
 		ColdE2EDeliveryLatency: NewLatencyHistogram(),
 		SuperGroupPullLatency:  NewLatencyHistogram(),
+		ReconnectAuthLatency:   NewLatencyHistogram(),
+		HttpSyncLatency:        NewLatencyHistogram(),
+		MixedSingleE2ELatency:  NewLatencyHistogram(),
+		MixedMultiE2ELatency:   NewLatencyHistogram(),
+		MixedNormalGroupE2E:    NewLatencyHistogram(),
 		serverErrMap:           make(map[int32]int64),
 	}
+}
+
+// EnableIntervalHistograms 初始化或重置当前观测窗口的增量延迟直方图。
+func (m *Metrics) EnableIntervalHistograms() {
+	m.intervalAckLatency.Store(NewLatencyHistogram())
+	m.intervalE2ELatency.Store(NewLatencyHistogram())
+}
+
+// RecordIntervalAckNs 在启用窗口采样时记录单条 Broker ACK 延迟。
+func (m *Metrics) RecordIntervalAckNs(ns int64) {
+	if h := m.intervalAckLatency.Load(); h != nil {
+		h.RecordNs(ns)
+	}
+}
+
+// RecordIntervalE2ENs 在启用窗口采样时记录单条 E2E 投递延迟。
+func (m *Metrics) RecordIntervalE2ENs(ns int64) {
+	if h := m.intervalE2ELatency.Load(); h != nil {
+		h.RecordNs(ns)
+	}
+}
+
+// SwapIntervalHistograms 原子轮换并返回上一个观测窗口的 ACK 与 E2E 延迟快照。
+func (m *Metrics) SwapIntervalHistograms() (LatencySnapshot, LatencySnapshot) {
+	var ackSnap, e2eSnap LatencySnapshot
+	if prev := m.intervalAckLatency.Swap(NewLatencyHistogram()); prev != nil {
+		ackSnap = prev.Snapshot()
+	}
+	if prev := m.intervalE2ELatency.Swap(NewLatencyHistogram()); prev != nil {
+		e2eSnap = prev.Snapshot()
+	}
+	return ackSnap, e2eSnap
 }
 
 func (m *Metrics) RecordServerError(code int32) {

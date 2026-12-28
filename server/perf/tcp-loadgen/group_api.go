@@ -152,6 +152,18 @@ func (c *groupAPIClient) VerifySuperGroupPull(
 	return discoveredMax, pulled, time.Since(started), nil
 }
 
+// ExecuteReconnectSync 执行重连后的标准 HTTP 同步链路（/sync/incremental + /max-seqs），返回状态码与耗时。
+func (c *groupAPIClient) ExecuteReconnectSync(ctx context.Context, token string) (int, time.Duration, error) {
+	started := time.Now()
+	if code, err := c.doJSONWithStatus(ctx, http.MethodGet, "/api/im/conversations/sync/incremental?version=0&idHash=0", nil, token, false, nil); err != nil {
+		return code, time.Since(started), fmt.Errorf("sync/incremental: %w", err)
+	}
+	if code, err := c.doJSONWithStatus(ctx, http.MethodGet, "/api/im/conversations/max-seqs", nil, token, false, nil); err != nil {
+		return code, time.Since(started), fmt.Errorf("max-seqs: %w", err)
+	}
+	return http.StatusOK, time.Since(started), nil
+}
+
 func (c *groupAPIClient) doJSON(
 	ctx context.Context,
 	method string,
@@ -161,17 +173,30 @@ func (c *groupAPIClient) doJSON(
 	useServerSecret bool,
 	out any,
 ) error {
+	_, err := c.doJSONWithStatus(ctx, method, path, body, bearerToken, useServerSecret, out)
+	return err
+}
+
+func (c *groupAPIClient) doJSONWithStatus(
+	ctx context.Context,
+	method string,
+	path string,
+	body any,
+	bearerToken string,
+	useServerSecret bool,
+	out any,
+) (int, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		bodyReader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if bearerToken != "" {
@@ -182,18 +207,18 @@ func (c *groupAPIClient) doJSON(
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	rawResp, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return resp.StatusCode, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d on %s %s: %s", resp.StatusCode, method, path, strings.TrimSpace(string(rawResp)))
+		return resp.StatusCode, fmt.Errorf("HTTP %d on %s %s: %s", resp.StatusCode, method, path, strings.TrimSpace(string(rawResp)))
 	}
 	if out != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-		return json.Unmarshal(rawResp, out)
+		return resp.StatusCode, json.Unmarshal(rawResp, out)
 	}
-	return nil
+	return resp.StatusCode, nil
 }

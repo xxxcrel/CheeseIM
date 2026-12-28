@@ -18,7 +18,7 @@ func main() {
 	var (
 		runID                = flag.String("run-id", fmt.Sprintf("tcp-%d", time.Now().Unix()), "唯一压测批次 ID（同时作为 clientMsgId 前缀）")
 		modeLabel            = flag.String("mode", "all-in-one", "模式标签（如 all-in-one / microservices）")
-		scenario             = flag.String("scenario", ScenarioDirect, "压测场景：direct（单聊/热点）| normal-group（普通群）| super-group（超级群）")
+		scenario                 = flag.String("scenario", ScenarioDirect, "压测场景：direct（单聊/热点）| normal-group（普通群）| super-group（超级群）| reconnect-storm（断线重连风暴）| mixed（T8 混合负载）")
 		addrsRaw             = flag.String("addrs", "127.0.0.1:5148", "逗号分隔的 TCP 网关地址列表")
 		localIPsRaw          = flag.String("local-ips", "", "逗号分隔的本地源 IP 列表（用于 5w/10w 突破单 IP 端口限制）")
 		connections          = flag.Int("connections", 10000, "目标并发 TCP 连接数（direct 场景必须为偶数）")
@@ -47,8 +47,19 @@ func main() {
 		apiBase              = flag.String("api-base", envOrDefault("CHEESEIM_API_BASE", ""), "postdesk HTTP 基址（群自动建群与超级群拉取校验用，如 http://127.0.0.1:8080）")
 		serverSecret         = flag.String("server-secret", envOrDefault("CHEESEIM_SERVER_API_SECRET", ""), "S2S 管理密钥 X-IM-Server-Secret")
 		provisionGroup       = flag.Bool("provision-group", true, "群聊场景是否经 /api/server/groups 自动建群")
-		superGroupPullSample = flag.Int("super-group-pull-sample", 20, "T6 超级群排空后经 HTTP 抽样校验 /max-seqs + /sync/pull 的成员数（0 关闭）")
-		summaryOut           = flag.String("summary-out", "", "输出 JSON summary 文件路径")
+		superGroupPullSample     = flag.Int("super-group-pull-sample", 20, "T6 超级群排空后经 HTTP 抽样校验 /max-seqs + /sync/pull 的成员数（0 关闭）")
+		reconnectRounds          = flag.Int("reconnect-rounds", 1, "T9 断线重连风暴轮数")
+		reconnectStormRamp       = flag.Duration("reconnect-storm-ramp", 3*time.Second, "T9 单轮集中重连爬坡时长")
+		reconnectHttpSyncSample  = flag.Int("reconnect-http-sync-sample", 500, "T9 重连后并发执行 HTTP /sync/incremental + /max-seqs 的抽样用户数（0 关闭）")
+		reconnectHttpConcurrency = flag.Int("reconnect-http-concurrency", 64, "T9 HTTP 离线同步并发度")
+		progressInterval         = flag.Duration("progress-interval", 0, "T4 稳态周期观测与窗口快照采样间隔（0 关闭，例如 30s）")
+		mixedMultiDeviceRatio    = flag.Float64("mixed-multi-device-ratio", 0.30, "T8 混合场景多端单聊连接占比（0..1，每对双端用户占 4 条连接）")
+		mixedNormalGroupSize     = flag.Int("mixed-normal-group-size", 200, "T8 混合场景普通群成员数（0 关闭，上限 500）")
+		mixedNormalGroupRate     = flag.Int("mixed-normal-group-rate", 10, "T8 混合场景普通群发送速率（msg/s）")
+		mixedSuperGroupSize      = flag.Int("mixed-super-group-size", 1000, "T8 混合场景超级群成员数（0 关闭）")
+		mixedSuperGroupRate      = flag.Int("mixed-super-group-rate", 5, "T8 混合场景超级群发送速率（msg/s）")
+		mixedReadRatio           = flag.Float64("mixed-read-ratio", 1.0, "T8 混合场景已读回执 CHAT_READ 触发比例（0..1，默认 1.0）")
+		summaryOut               = flag.String("summary-out", "", "输出 JSON summary 文件路径")
 	)
 	flag.Parse()
 
@@ -97,8 +108,19 @@ func main() {
 		GroupSize:            *groupSize,
 		APIBase:              *apiBase,
 		ServerSecret:         *serverSecret,
-		ProvisionGroup:       *provisionGroup,
-		SuperGroupPullSample: *superGroupPullSample,
+		ProvisionGroup:           *provisionGroup,
+		SuperGroupPullSample:     *superGroupPullSample,
+		ReconnectRounds:          *reconnectRounds,
+		ReconnectStormRamp:       *reconnectStormRamp,
+		ReconnectHttpSyncSample:  *reconnectHttpSyncSample,
+		ReconnectHttpConcurrency: *reconnectHttpConcurrency,
+		ProgressInterval:         *progressInterval,
+		MixedMultiDeviceRatio:    *mixedMultiDeviceRatio,
+		MixedNormalGroupSize:     *mixedNormalGroupSize,
+		MixedNormalGroupRate:     *mixedNormalGroupRate,
+		MixedSuperGroupSize:      *mixedSuperGroupSize,
+		MixedSuperGroupRate:      *mixedSuperGroupRate,
+		MixedReadRatio:           *mixedReadRatio,
 		Token: TokenConfig{
 			Secret:     *tokenSecret,
 			Issuer:     *tokenIssuer,
@@ -115,8 +137,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s scenario=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d hotRatio=%.2f groupSize=%d deliveryAck=%v readAck=%v\n",
-		cfg.RunID, cfg.ModeLabel, cfg.Scenario, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.HotRatio, cfg.GroupSize, cfg.SendDeliveryAck, cfg.SendReadAck)
+	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s scenario=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d hotRatio=%.2f groupSize=%d deliveryAck=%v readAck=%v progressInterval=%s\n",
+		cfg.RunID, cfg.ModeLabel, cfg.Scenario, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.HotRatio, cfg.GroupSize, cfg.SendDeliveryAck, cfg.SendReadAck, cfg.ProgressInterval)
 
 	summary := runner.Run(ctx)
 

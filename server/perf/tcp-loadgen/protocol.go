@@ -42,6 +42,16 @@ const (
 
 	GroupTypeNormal = 2
 	GroupTypeSuper  = 3
+
+	// 与 PlatformType.java 严格对齐（不同平台大类可多端同时在线不被 SAME_TERMINAL_KICK 踢下线）。
+	PlatformIOS     = 1
+	PlatformAndroid = 2
+	PlatformWindows = 3
+	PlatformOSX     = 4
+	PlatformWeb     = 5
+	PlatformMiniWeb = 6
+	PlatformLinux   = 7
+	PlatformCLI     = 8
 )
 
 var (
