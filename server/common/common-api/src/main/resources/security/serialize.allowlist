@@ -1,0 +1,13 @@
+# Dubbo 3 STRICT serialization allowlist for polymorphic ServerEnvelope.body payloads (e.g. SuperGroupSeqNudgeService)
+com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload
+com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq
+com.cheeseocean.im.common.api.dto.message.Message
+com.cheeseocean.im.common.api.dto.message.MessageOptions
+com.cheeseocean.im.common.api.dto.message.OfflinePushInfo
+com.cheeseocean.im.common.api.enums.ChatType
+com.cheeseocean.im.common.api.enums.CommandType
+com.cheeseocean.im.common.api.enums.ContentType
+com.cheeseocean.im.common.api.enums.MessageSource
+com.cheeseocean.im.common.api.enums.MessageStatus
+com.cheeseocean.im.common.api.enums.PlatformType
+com.cheeseocean.im.common.api.protocol.ServerEnvelope
