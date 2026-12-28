@@ -23,6 +23,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -43,7 +44,8 @@ class MessageSenderImplTest {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
         MessageSendInboxStore inboxStore = acquiredInboxStore();
-        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, null, null, null);
+        MessageSenderImpl sender = new MessageSenderImpl(
+                queueAdapter, inboxStore, mock(MessageHistoryRepository.class), null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.allow(
@@ -64,7 +66,8 @@ class MessageSenderImplTest {
     void sendMessageShouldRejectWhenAggregatedPermissionIsBlocked() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
-        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, acquiredInboxStore(), null, null, null);
+        MessageSenderImpl sender = new MessageSenderImpl(
+                queueAdapter, acquiredInboxStore(), mock(MessageHistoryRepository.class), null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.blocked(
@@ -134,6 +137,12 @@ class MessageSenderImplTest {
         assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), response.getErrorCode());
         verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
         verify(inboxStore).release(anyString(), anyString());
+    }
+
+    @Test
+    void constructorShouldFailFastWhenHistoryRepositoryIsMissing() {
+        assertThrows(NullPointerException.class, () -> new MessageSenderImpl(
+                mock(QueueAdapter.class), acquiredInboxStore(), null, null, null));
     }
 
     private MessageSlot slot(

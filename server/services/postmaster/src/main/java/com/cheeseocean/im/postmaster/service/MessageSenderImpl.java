@@ -40,7 +40,7 @@ public class MessageSenderImpl implements MessageSender {
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
-        this.pipeline = new MessageSendPipeline(
+        this.pipeline = MessageSendPipeline.forDurableRecovery(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
                 messageHistoryRepository,

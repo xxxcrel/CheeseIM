@@ -147,6 +147,23 @@ class ChatMessageHandlerAsyncTest {
         }
     }
 
+    @Test
+    void rejectedAsyncSendShouldReleaseInflightCounterWithoutLeaking() {
+        GatewayMessageSender rejectingSender = mock(GatewayMessageSender.class);
+        when(rejectingSender.sendMessageAsync(any()))
+                .thenReturn(CompletableFuture.failedFuture(new java.util.concurrent.RejectedExecutionException("pool full")));
+        ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
+        doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
+
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new ServerProperties(), rejectingSender, null, null);
+        UserConnection conn = connection();
+
+        MessageHandler.HandleResult result = handler.handleAsync(conn, envelope(message("user-2", "c-rej-1"))).join();
+        assertFalse(result.isSuccess());
+        assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
+        assertEquals(0, conn.getInflightSendCount());
+    }
+
     private static MessageSendInboxStore mockInboxStore() {
         MessageSendInboxStore store = mock(MessageSendInboxStore.class);
         when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))

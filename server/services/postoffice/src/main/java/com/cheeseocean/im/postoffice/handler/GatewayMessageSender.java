@@ -73,10 +73,9 @@ public class GatewayMessageSender {
         GroupMessageSendPermissionService cachedGroupPermissionProxy = new ShortTtlGroupChatPermissionProxy(
                 () -> this.groupMessageSendPermissionService,
                 cacheConfig);
-        this.pipeline = new MessageSendPipeline(
+        this.pipeline = MessageSendPipeline.forGateway(
                 new IngressMessagePublisher(queueAdapter),
                 messageSendInboxStore,
-                null,
                 () -> cachedPermissionProxy,
                 () -> cachedGroupPermissionProxy,
                 messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),

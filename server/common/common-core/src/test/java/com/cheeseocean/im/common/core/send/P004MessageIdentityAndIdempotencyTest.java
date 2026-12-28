@@ -19,7 +19,12 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -251,10 +256,14 @@ class P004MessageIdentityAndIdempotencyTest {
         SendMessageReq firstReq = privateReq("u1", "u2", "cli-dnd-1", "hello");
         firstReq.getMsg().setPayloadFingerprint("spoofed-client-fingerprint");
         firstReq.getMsg().setMembershipVersion(999L);
+        firstReq.getMsg().setSendTime(42L);
+        firstReq.getMsg().setCreateTime(43L);
         SendMessageResp firstResp = pipeline.sendMessage(firstReq);
         assertTrue(firstResp.isAccepted());
         assertFalse(firstReq.getMsg().getOptions().getNeedOfflinePush());
         assertEquals(0L, firstReq.getMsg().getMembershipVersion());
+        assertTrue(firstReq.getMsg().getSendTime() > 42L);
+        assertEquals(firstReq.getMsg().getSendTime(), firstReq.getMsg().getCreateTime());
 
         Message expectedStaticMsg = privateReq("u1", "u2", "cli-dnd-1", "hello").getMsg();
         MessageOptionPolicy.fillDefaultOptions(expectedStaticMsg);
@@ -318,13 +327,208 @@ class P004MessageIdentityAndIdempotencyTest {
         verify(inboxStore, never()).claim(anyString(), anyString(), anyString(), anyString(), anyLong(), any());
     }
 
+    @Test
+    void durableRecoveryFactoryShouldRequireMessageHistoryRepository() {
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendInboxStore inboxStore = new InMemorySendInboxStore();
+
+        assertThrows(NullPointerException.class, () -> MessageSendPipeline.forDurableRecovery(
+                publisher, inboxStore, null, null, null, null, null));
+        assertNotNull(MessageSendPipeline.forGateway(
+                publisher, inboxStore, null, null, null, null));
+    }
+
+    @Test
+    void inboxOutcomesShouldShortCircuitAcceptedInProgressAndConflictWithoutRepublishing() {
+        InMemorySendInboxStore inboxStore = new InMemorySendInboxStore();
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendPermissionService permissionService = allowAllPermissionService();
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, null, permissionService);
+
+        // 首次受理并发布
+        SendMessageResp first = pipeline.sendMessage(privateReq("u1", "u2", "cli-outcomes-1", "hello"));
+        assertTrue(first.isAccepted());
+        verify(publisher).publish(any(Message.class));
+
+        // 已受理重试直接返回既有 serverMsgId，零发布
+        SendMessageResp replayed = pipeline.sendMessage(privateReq("u1", "u2", "cli-outcomes-1", "hello"));
+        assertTrue(replayed.isAccepted());
+        assertEquals(first.getServerMsgId(), replayed.getServerMsgId());
+
+        // 同身份异载荷直接返回冲突，零发布
+        SendMessageResp conflict = pipeline.sendMessage(privateReq("u1", "u2", "cli-outcomes-1", "tampered"));
+        assertFalse(conflict.isAccepted());
+        assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), conflict.getErrorCode());
+
+        // 前序请求处理中返回 MESSAGE_IN_PROGRESS，零发布
+        CompletableFuture<Void> pendingAck = new CompletableFuture<>();
+        when(publisher.publishAsync(any(Message.class))).thenReturn(pendingAck);
+        SendMessageReq inFlightReq = privateReq("u1", "u2", "cli-outcomes-2", "pending");
+        CompletableFuture<SendMessageResp> inFlightFuture = pipeline.sendMessageAsync(inFlightReq, Runnable::run);
+        assertFalse(inFlightFuture.isDone());
+        // 异步回调完成前，服务端权威字段已写入原对象
+        assertNotNull(inFlightReq.getMsg().getServerMsgId());
+        assertNotNull(inFlightReq.getMsg().getPayloadFingerprint());
+        assertEquals("s:u1:u2", inFlightReq.getMsg().getConversationId());
+        assertEquals(0L, inFlightReq.getMsg().getMembershipVersion());
+        assertTrue(inFlightReq.getMsg().getSendTime() > 0L);
+
+        SendMessageResp inProgress = pipeline.sendMessage(privateReq("u1", "u2", "cli-outcomes-2", "pending"));
+        assertFalse(inProgress.isAccepted());
+        assertEquals(ErrorCode.MESSAGE_IN_PROGRESS.getCode(), inProgress.getErrorCode());
+
+        pendingAck.complete(null);
+        SendMessageResp completed = inFlightFuture.join();
+        assertTrue(completed.isAccepted());
+        assertEquals(inFlightReq.getMsg().getServerMsgId(), completed.getServerMsgId());
+        verify(publisher).publish(any(Message.class));
+        verify(publisher).publishAsync(any(Message.class));
+    }
+
+    @Test
+    void leaseRecoveryShouldKeepEffectiveOfflinePushStableAndIgnoreStaleOwnerRelease() {
+        InMemorySendInboxStore inboxStore = new InMemorySendInboxStore();
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendPermissionService dynamicPermission = mock(MessageSendPermissionService.class);
+        MessageSendPermissionResult dnd = new MessageSendPermissionResult();
+        dnd.setBlockedByReceiver(false);
+        dnd.setGlobalReceiveOption(ReceiveOption.DO_NOT_DISTURB.getCode());
+        dnd.setConversationReceiveOption(ReceiveOption.RECEIVE.getCode());
+        MessageSendPermissionResult allow = new MessageSendPermissionResult();
+        allow.setBlockedByReceiver(false);
+        allow.setGlobalReceiveOption(ReceiveOption.RECEIVE.getCode());
+        allow.setConversationReceiveOption(ReceiveOption.RECEIVE.getCode());
+        when(dynamicPermission.check(any())).thenReturn(dnd, allow);
+
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, inboxStore, null, dynamicPermission);
+
+        // 首次抢占：DND 改写 effectiveOfflinePush=false 并绑定，但发布失败释放租约
+        org.mockito.Mockito.doThrow(new IllegalStateException("broker down"))
+                .doNothing()
+                .when(publisher).publish(any(Message.class));
+
+        SendMessageReq firstReq = privateReq("u1", "u2", "cli-lease-1", "hello");
+        assertThrows(IllegalStateException.class, () -> pipeline.sendMessage(firstReq));
+        String firstServerMsgId = firstReq.getMsg().getServerMsgId();
+        long firstSendTime = firstReq.getMsg().getSendTime();
+        String firstFingerprint = firstReq.getMsg().getPayloadFingerprint();
+        assertNotNull(firstServerMsgId);
+        assertFalse(firstReq.getMsg().getOptions().getNeedOfflinePush());
+
+        // 模拟权限已恢复为 RECEIVE，但租约恢复重试必须继续沿用已固定的 effectiveOfflinePush=false
+        SendMessageReq retryReq = privateReq("u1", "u2", "cli-lease-1", "hello");
+        SendMessageResp retryResp = pipeline.sendMessage(retryReq);
+        assertTrue(retryResp.isAccepted());
+        assertEquals(firstServerMsgId, retryResp.getServerMsgId());
+        assertEquals(firstSendTime, retryReq.getMsg().getSendTime());
+        assertEquals(firstFingerprint, retryReq.getMsg().getPayloadFingerprint());
+        assertFalse(retryReq.getMsg().getOptions().getNeedOfflinePush());
+        // 租约恢复命中已绑定 effectiveOfflinePush，不再二次查权限
+        verify(dynamicPermission).check(any());
+
+        // 验证 stale ownerToken 无法释放新 owner 的租约
+        CompletableFuture<Void> delayed = new CompletableFuture<>();
+        when(publisher.publishAsync(any(Message.class))).thenReturn(delayed);
+        SendMessageReq ownerReq = privateReq("u1", "u2", "cli-stale-owner", "hello");
+        CompletableFuture<SendMessageResp> ownerFuture = pipeline.sendMessageAsync(ownerReq, Runnable::run);
+        String key = inboxStore.store.keySet().stream()
+                .filter(k -> {
+                    InMemorySendInboxStore.Entry e = inboxStore.store.get(k);
+                    return e != null && e.serverMsgId.equals(ownerReq.getMsg().getServerMsgId());
+                })
+                .findFirst()
+                .orElseThrow();
+        inboxStore.release(key, "stale-owner-token");
+        SendMessageResp blocked = pipeline.sendMessage(privateReq("u1", "u2", "cli-stale-owner", "hello"));
+        assertFalse(blocked.isAccepted());
+        assertEquals(ErrorCode.MESSAGE_IN_PROGRESS.getCode(), blocked.getErrorCode());
+        delayed.complete(null);
+        assertTrue(ownerFuture.join().isAccepted());
+    }
+
+    @Test
+    void delayedPublishAckShouldRunMarkAcceptedOnCompletionExecutorAndKeepLeaseOnPostAckFailure() {
+        InMemorySendInboxStore inboxStore = new InMemorySendInboxStore();
+        AtomicReference<String> markAcceptedThread = new AtomicReference<>();
+        AtomicBoolean failMarkAccepted = new AtomicBoolean(false);
+        MessageSendInboxStore trackingInbox = new MessageSendInboxStore() {
+            @Override
+            public Claim claim(String key, String fp, String srv, String owner, long now) {
+                return inboxStore.claim(key, fp, srv, owner, now);
+            }
+
+            @Override
+            public boolean bindEffectiveOfflinePush(String key, String owner, boolean push) {
+                return inboxStore.bindEffectiveOfflinePush(key, owner, push);
+            }
+
+            @Override
+            public Acceptance markAccepted(String key, String fp, String srv, long acceptedAt) {
+                markAcceptedThread.set(Thread.currentThread().getName());
+                if (failMarkAccepted.get()) {
+                    throw new IllegalStateException("post-ack redis error");
+                }
+                return inboxStore.markAccepted(key, fp, srv, acceptedAt);
+            }
+
+            @Override
+            public void release(String key, String owner) {
+                inboxStore.release(key, owner);
+            }
+        };
+
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendPermissionService permission = allowAllPermissionService();
+        MessageSendPipeline pipeline = privateSendPipeline(publisher, trackingInbox, null, permission);
+
+        ExecutorService completionPool = Executors.newSingleThreadExecutor(r -> new Thread(r, "card07-completion"));
+        try {
+            // 1. 延迟 Future：回调必须切到 completionExecutor，不在测试线程/producer 线程执行
+            CompletableFuture<Void> delayedAck = new CompletableFuture<>();
+            when(publisher.publishAsync(any(Message.class))).thenReturn(delayedAck);
+            CompletableFuture<SendMessageResp> future = pipeline.sendMessageAsync(
+                    privateReq("u1", "u2", "cli-async-thread", "hello"), completionPool);
+            assertFalse(future.isDone());
+            delayedAck.complete(null);
+            assertTrue(future.join().isAccepted());
+            assertEquals("card07-completion", markAcceptedThread.get());
+
+            // 2. ACK 后 markAccepted 失败：不得误释放租约或伪造成功
+            failMarkAccepted.set(true);
+            CompletableFuture<Void> acked = CompletableFuture.completedFuture(null);
+            when(publisher.publishAsync(any(Message.class))).thenReturn(acked);
+            MessageSendInboxStore spiedStore = org.mockito.Mockito.spy(trackingInbox);
+            MessageSendPipeline postAckPipeline = privateSendPipeline(publisher, spiedStore, null, permission);
+            SendMessageReq postAckReq = privateReq("u1", "u2", "cli-post-ack-fail", "hello");
+            CompletionException ex = assertThrows(CompletionException.class,
+                    () -> postAckPipeline.sendMessageAsync(postAckReq, completionPool).join());
+            assertEquals("post-ack redis error", ex.getCause().getMessage());
+            verify(spiedStore, never()).release(anyString(), anyString());
+
+            // 3. gateway 与 durableRecovery 对等效首次发送产出一致业务决策
+            MessageHistoryRepository emptyHistory = mock(MessageHistoryRepository.class);
+            MessageSendPipeline gateway = privateSendPipeline(publisher, new InMemorySendInboxStore(), null, permission);
+            MessageSendPipeline durable = privateSendPipeline(publisher, new InMemorySendInboxStore(), emptyHistory, permission);
+            SendMessageResp gwResp = gateway.sendMessage(privateReq("u1", "u2", "cli-equiv-1", "same"));
+            SendMessageResp drResp = durable.sendMessage(privateReq("u1", "u2", "cli-equiv-1", "same"));
+            assertEquals(gwResp.isAccepted(), drResp.isAccepted());
+            assertEquals(gwResp.getServerMsgId(), drResp.getServerMsgId());
+        } finally {
+            completionPool.shutdownNow();
+        }
+    }
+
     private static MessageSendPipeline privateSendPipeline(
             IngressMessagePublisher publisher,
             MessageSendInboxStore inbox,
             MessageHistoryRepository history,
             MessageSendPermissionService permission) {
-        return new MessageSendPipeline(publisher, inbox, history,
-                permission == null ? null : () -> permission, null, null, null);
+        if (history == null) {
+            return MessageSendPipeline.forGateway(
+                    publisher, inbox, permission == null ? null : () -> permission, null, null, null);
+        }
+        return MessageSendPipeline.forDurableRecovery(
+                publisher, inbox, history, permission == null ? null : () -> permission, null, null, null);
     }
 
     private static SendMessageReq privateReq(String senderId, String receiverId, String clientMsgId, String text) {

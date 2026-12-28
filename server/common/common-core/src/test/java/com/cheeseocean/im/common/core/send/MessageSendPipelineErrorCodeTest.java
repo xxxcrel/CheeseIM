@@ -27,6 +27,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -65,8 +66,8 @@ class MessageSendPipelineErrorCodeTest {
         when(guard.isMaintenanceReadonly()).thenReturn(true, false);
         when(guard.isGroupChatSendEnabled()).thenReturn(false);
 
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, null, null, null, null, guard);
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, null, null, null, guard);
 
         SendMessageResp readonlyResp = pipeline.sendMessage(privateReq("cli-maint-1"));
         assertFalse(readonlyResp.isAccepted());
@@ -86,8 +87,8 @@ class MessageSendPipelineErrorCodeTest {
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
         MessageSendInboxStore inboxStore = acquiredInbox();
 
-        MessageSendPipeline missingSuppliers = new MessageSendPipeline(
-                publisher, inboxStore, null, null, null, null, null);
+        MessageSendPipeline missingSuppliers = MessageSendPipeline.forGateway(
+                publisher, inboxStore, null, null, null, null);
         SendMessageResp missingPrivate = missingSuppliers.sendMessage(privateReq("cli-unavail-1"));
         assertFalse(missingPrivate.isAccepted());
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE.getCode(), missingPrivate.getErrorCode());
@@ -101,8 +102,8 @@ class MessageSendPipelineErrorCodeTest {
         GroupMessageSendPermissionService nullGroupSvc = mock(GroupMessageSendPermissionService.class);
         when(nullGroupSvc.check(any())).thenReturn(null);
 
-        MessageSendPipeline nullResultPipeline = new MessageSendPipeline(
-                publisher, inboxStore, null, () -> nullPrivateSvc, () -> nullGroupSvc, null, null);
+        MessageSendPipeline nullResultPipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, () -> nullPrivateSvc, () -> nullGroupSvc, null, null);
 
         SendMessageResp nullPrivate = nullResultPipeline.sendMessage(privateReq("cli-unavail-3"));
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE.getCode(), nullPrivate.getErrorCode());
@@ -131,8 +132,8 @@ class MessageSendPipelineErrorCodeTest {
                 GroupMessageSendPermissionDecision.of("u1", GroupSendPermissionCode.MEMBER_MUTED, 999999L)));
         when(groupMuted.check(any())).thenReturn(mutedResult);
 
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, null, () -> singleBlocked, () -> groupMuted, null, null);
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, () -> singleBlocked, () -> groupMuted, null, null);
 
         SendMessageResp privateRejected = pipeline.sendMessage(privateReq("cli-block-1"));
         assertFalse(privateRejected.isAccepted());
@@ -159,12 +160,49 @@ class MessageSendPipelineErrorCodeTest {
         result.setDecisions(List.of(badDecision));
         when(contradictory.check(any())).thenReturn(result);
 
-        MessageSendPipeline pipeline = new MessageSendPipeline(
-                publisher, inboxStore, null, null, () -> contradictory, null, null);
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, null, () -> contradictory, null, null);
 
         SendMessageResp resp = pipeline.sendMessage(groupReq("cli-bad-decision"));
         assertFalse(resp.isAccepted());
         assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), resp.getErrorCode());
+        assertEquals(1.0, registry.get("cheeseim.chat.send")
+                .tag("result", "internal_error").counter().count());
+    }
+
+    @Test
+    void contentFilterBlockShouldReleaseLeaseAndNeverPublish() {
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendInboxStore inboxStore = acquiredInbox();
+        MessageContentFilter blocker = (msg, convId) -> MessageContentFilter.FilterDecision.block(1001L);
+
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, null, null, blocker, null);
+
+        SendMessageResp resp = pipeline.sendMessage(privateReq("cli-filter-block"));
+        assertFalse(resp.isAccepted());
+        assertEquals(ErrorCode.MSG_CONTENT_BLOCKED.getCode(), resp.getErrorCode());
+        verify(inboxStore).release(anyString(), anyString());
+        verify(publisher, never()).publish(any());
+        assertEquals(1.0, registry.get("cheeseim.chat.send")
+                .tag("result", "content_blocked").counter().count());
+    }
+
+    @Test
+    void permissionExceptionShouldReleaseLeaseRethrowAndRecordInternalErrorOnce() {
+        IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
+        MessageSendInboxStore inboxStore = acquiredInbox();
+        MessageSendPermissionService failingPermission = mock(MessageSendPermissionService.class);
+        when(failingPermission.check(any())).thenThrow(new IllegalStateException("permission rpc down"));
+
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, inboxStore, () -> failingPermission, null, null, null);
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> pipeline.sendMessage(privateReq("cli-perm-err")));
+        assertEquals("permission rpc down", thrown.getMessage());
+        verify(inboxStore).release(anyString(), anyString());
+        verify(publisher, never()).publish(any());
         assertEquals(1.0, registry.get("cheeseim.chat.send")
                 .tag("result", "internal_error").counter().count());
     }
