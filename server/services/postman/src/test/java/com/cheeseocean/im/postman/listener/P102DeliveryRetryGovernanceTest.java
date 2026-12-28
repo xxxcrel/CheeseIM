@@ -269,6 +269,167 @@ class P102DeliveryRetryGovernanceTest {
                 .tags("reason", "timeout", "action", "partial_node_gap").counter().count());
     }
 
+    @Test
+    void decideRequeueActionCoversExactAttemptAndElapsedBoundaries() {
+        long firstMs = 100_000L;
+        // 节点不可达（断路器/通道不可用）：上限 1 次，0 可重投、1 恰好到限转离线资格判定。
+        assertEquals(DeliveryEventListener.RequeueDecision.TARGETED_REQUEUE,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.CHANNEL_UNAVAILABLE, 0, firstMs, firstMs + 500L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.CHANNEL_UNAVAILABLE, 1, firstMs, firstMs + 500L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.CIRCUIT_OPEN, 1, firstMs, firstMs));
+
+        // 瞬态超时（默认上限 3 次）：2 可重投、3 恰好到限、4 超限。
+        assertEquals(DeliveryEventListener.RequeueDecision.TARGETED_REQUEUE,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 2, firstMs, firstMs + 9_999L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 3, firstMs, firstMs + 100L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 4, firstMs, firstMs + 100L));
+
+        // 累计时限 10_000ms 边界：9_999ms 仍可重投，10_000ms 恰好到限与 10_001ms 超限均转离线资格判定。
+        assertEquals(DeliveryEventListener.RequeueDecision.TARGETED_REQUEUE,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 1, firstMs, firstMs + 9_999L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 1, firstMs, firstMs + 10_000L));
+        assertEquals(DeliveryEventListener.RequeueDecision.OFFLINE_FALLBACK,
+                DeliveryEventListener.decideRequeueAction(GatewayPushFailureReason.TIMEOUT, 1, firstMs, firstMs + 10_001L));
+    }
+
+    @Test
+    void nonBackpressurePublishFailureSkipsInPlaceWaitAndReplaysFullBatch() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport transport = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(Map.of("u2", List.of(route("u2", "c1", "gw-1"))));
+        when(transport.isAvailable()).thenReturn(true);
+        when(transport.pushDeliveryAsync(eq("gw-1"), any())).thenReturn(CompletableFuture.completedFuture(
+                GatewayPushResult.fallback(GatewayPushFailureReason.TRANSPORT_ERROR, "io-reset")));
+        org.mockito.Mockito.doThrow(new IllegalStateException("broker down"))
+                .when(queueAdapter).send(any(), any(), any());
+
+        AtomicLong sleptMs = new AtomicLong();
+        DeliveryEventListener listener = new DeliveryEventListener(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(transport),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter)) {
+            @Override
+            void sleepBackpressure(long waitMs) {
+                sleptMs.addAndGet(waitMs);
+            }
+
+            @Override
+            long currentTimeMillis() {
+                return 125_000L;
+            }
+        };
+
+        Message msg = message("m-io", "u2", 30L);
+        msg.setAttributes(new HashMap<>(Map.of(
+                "_cheeseim_delivery_retry_count", "0",
+                "_cheeseim_delivery_first_retry_ms", "123456")));
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                IllegalStateException.class, () -> listener.onBatch(List.of(msg)));
+        // 非背压故障不执行原地背压重试（仅在尝试定向重投前退避 50ms，失败后直接整批重放）。
+        assertEquals(50L, sleptMs.get());
+        verify(queueAdapter, org.mockito.Mockito.times(1)).send(eq(TopicNames.DELIVERY), any(), any());
+        assertEquals(1.0, registry.get("cheeseim.delivery.retry")
+                .tags("reason", "transport_error", "action", "full_batch_replay").counter().count());
+        assertEquals("0", msg.getAttributes().get("_cheeseim_delivery_retry_count"));
+        assertEquals("123456", msg.getAttributes().get("_cheeseim_delivery_first_retry_ms"));
+    }
+
+    @Test
+    void exhaustedBudgetRespectsNeedOfflinePushOptionAndDoesNotForceOffline() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport transport = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(Map.of("u2", List.of(route("u2", "c1", "gw-1"))));
+        when(transport.isAvailable()).thenReturn(true);
+        when(transport.pushDeliveryAsync(eq("gw-1"), any())).thenReturn(CompletableFuture.completedFuture(
+                GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT)));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(transport),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter));
+
+        Message msg = message("m-no-offline", "u2", 31L);
+        msg.getOptions().setNeedOfflinePush(false);
+        msg.setAttributes(new HashMap<>(Map.of("_cheeseim_delivery_retry_count", "3")));
+
+        listener.onBatch(List.of(msg));
+
+        verify(queueAdapter, never()).send(any(), any(), any());
+        verify(offlineProducer, never()).publish(any(), any());
+        assertEquals(1.0, registry.get("cheeseim.delivery.retry")
+                .tags("reason", "timeout", "action", "offline_fallback").counter().count());
+    }
+
+    @Test
+    void groupTargetedRequeuePreservesPartitionKeyAndDoesNotMutateOriginalMessage() throws Exception {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport transport = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeReader.findByUser("m-u2")).thenReturn(List.of(route("m-u2", "c1", "gw-1")));
+        when(transport.isAvailable()).thenReturn(true);
+        when(transport.pushDeliveryAsync(eq("gw-1"), any())).thenReturn(CompletableFuture.completedFuture(
+                GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT)));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(transport),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter)) {
+            @Override
+            void sleepBackpressure(long waitMs) {
+            }
+
+            @Override
+            long currentTimeMillis() {
+                return 300_000L;
+            }
+        };
+
+        Message groupMsg = message("srv-g1", "m-u2", 40L);
+        groupMsg.setChatType(ChatType.GROUP);
+        groupMsg.setGroupId("grp-9");
+        groupMsg.setAttributes(new HashMap<>(Map.of("origin", "shared")));
+
+        listener.onBatch(List.of(groupMsg));
+
+        ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(queueAdapter).send(eq(TopicNames.DELIVERY), eq("g:grp-9:m-u2"), payloadCaptor.capture());
+        // 原消息对象不得被写入内部重试属性。
+        assertFalse(groupMsg.getAttributes().containsKey("_cheeseim_delivery_retry_count"));
+        assertFalse(groupMsg.getAttributes().containsKey("_cheeseim_delivery_first_retry_ms"));
+        assertEquals("shared", groupMsg.getAttributes().get("origin"));
+
+        Message requeued = QueueMessageMapper.parse(payloadCaptor.getValue());
+        assertEquals("1", requeued.getAttributes().get("_cheeseim_delivery_retry_count"));
+        assertEquals("300000", requeued.getAttributes().get("_cheeseim_delivery_first_retry_ms"));
+        assertEquals("shared", requeued.getAttributes().get("origin"));
+    }
+
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
         RouteSnapshot route = new RouteSnapshot();
         route.setUserId(userId);

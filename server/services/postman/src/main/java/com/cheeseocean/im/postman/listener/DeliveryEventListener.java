@@ -135,15 +135,53 @@ public class DeliveryEventListener {
     }
 
     void handleBatch(List<Message> messages) {
-        handleBatchInternal(messages, true);
+        deliverBatch(messages, true);
     }
 
-    private void handleBatchInternal(List<Message> messages, boolean allowBackpressureRetry) {
+    /**
+     * 按六个显式阶段执行批次投递：目标收集 → 批量查路由与节点合帧派发 → 接收方结果汇总
+     * → 发送者多端异步同步 → 离线事件批推 → 失败分类与有界重试/降级副作用。
+     */
+    private void deliverBatch(List<Message> messages, boolean allowBackpressureRetry) {
         if (messages == null || messages.isEmpty()) {
             return;
         }
         long routePushStart = ImMetrics.startTimer();
-        long deliveryNowMs = System.currentTimeMillis();
+        long deliveryNowMs = currentTimeMillis();
+
+        // 1. 收集有效消息、接收方与仅发送者同步目标，记录队列等待耗时。
+        BatchTargets targets = collectBatchTargets(messages, deliveryNowMs);
+        if (targets.validMessages().isEmpty()) {
+            return;
+        }
+
+        // 2. 批量查路由并按目标 gatewayNode 聚合直推请求，同节点多条消息合帧派发。
+        Map<String, List<RouteSnapshot>> routesByUser = findUsersRoutes(
+                targets.receiverUsers(), targets.senderOnlyUsers());
+        BatchDispatchPlan dispatchPlan = dispatchBatchRequests(targets.validMessages(), routesByUser);
+
+        // 3. 汇总接收方各节点投递结果，区分部分节点成功缺口、可重试失败与终态离线。
+        ReceiverOutcomeSummary outcomeSummary = collectReceiverOutcomes(
+                dispatchPlan.receiverDeliveries(), dispatchPlan.offlineEvents());
+
+        // 4. 发件人多端在线同步以异步回调收口，避免阻塞消费热线程。
+        observeSenderSyncs(dispatchPlan.senderSyncs());
+
+        // 5. 记录直推阶段耗时并仅经 OfflinePushEventProducer 批量发布离线事件。
+        ImMetrics.messageStageLatency(OpsConstants.STAGE_ROUTE_AND_DIRECT_PUSH, System.nanoTime() - routePushStart);
+        emitOfflineEvents(dispatchPlan.offlineEvents());
+
+        // 6. 统一分类并执行重试或重放副作用。
+        if (!outcomeSummary.retryableDeliveries().isEmpty()) {
+            handleRetryableFailures(
+                    outcomeSummary.retryableDeliveries(),
+                    outcomeSummary.primaryFailure(),
+                    targets.validMessages().size(),
+                    allowBackpressureRetry);
+        }
+    }
+
+    private BatchTargets collectBatchTargets(List<Message> messages, long deliveryNowMs) {
         List<Message> validMessages = new ArrayList<>(messages.size());
         Set<String> receiverUsers = new LinkedHashSet<>();
         Set<String> senderOnlyUsers = new LinkedHashSet<>();
@@ -169,14 +207,12 @@ public class DeliveryEventListener {
                 }
             }
         }
-        if (validMessages.isEmpty()) {
-            return;
-        }
+        return new BatchTargets(validMessages, receiverUsers, senderOnlyUsers);
+    }
 
-        // 1. 整批一次性查询所有接收方与发件同步方的在线路由（单 RTT Redis pipeline / 集群异步批读）。
-        Map<String, List<RouteSnapshot>> routesByUser = findUsersRoutes(receiverUsers, senderOnlyUsers);
-
-        // 2. 按目标 gatewayNode 聚合批量直推请求，同节点多条消息自动合帧降低编解码与 syscall 开销。
+    private BatchDispatchPlan dispatchBatchRequests(
+            List<Message> validMessages,
+            Map<String, List<RouteSnapshot>> routesByUser) {
         List<PendingReceiverDelivery> receiverDeliveries = new ArrayList<>(validMessages.size());
         List<PendingSenderSync> senderSyncs = new ArrayList<>(validMessages.size());
         List<KeyedMessage<OfflinePushEvent>> offlineEvents = new ArrayList<>();
@@ -189,11 +225,10 @@ public class DeliveryEventListener {
             for (String userId : resolveTargets(message)) {
                 List<RouteSnapshot> routes = routesByUser.getOrDefault(userId, List.of());
                 if (routes == null || routes.isEmpty()) {
-                    // 无在线路由快照时直接按 ROUTE_ABSENT 收集离线推送（受 needOfflinePush 开关门控）。
+                    // 无在线路由快照时按 ROUTE_ABSENT 收集离线推送（受 needOfflinePush 开关门控）。
                     collectOfflinePushIfNeeded(offlineEvents, userId, message, OfflinePushTriggerReason.ROUTE_ABSENT);
                     continue;
                 }
-                // 按 gatewayNode 分组后并行派发；同节点支持批量直推时合并入批，减少跨节点 RPC/帧开销。
                 Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(routes);
                 List<CompletableFuture<NodeDispatchOutcome>> nodeFutures = new ArrayList<>(routesByNode.size());
                 for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
@@ -224,8 +259,12 @@ public class DeliveryEventListener {
             }
         }
         flushBatchedNodeRequests(batchedNodeRequests);
+        return new BatchDispatchPlan(receiverDeliveries, senderSyncs, offlineEvents);
+    }
 
-        // 3. 收敛所有接收方直推结果；任一节点 DELIVERED 即完成（并显式记录多端局部失败缺口），全部终态失联则转离线推送。
+    private ReceiverOutcomeSummary collectReceiverOutcomes(
+            List<PendingReceiverDelivery> receiverDeliveries,
+            List<KeyedMessage<OfflinePushEvent>> offlineEvents) {
         FailedReceiverDelivery primaryFailure = null;
         List<FailedReceiverDelivery> retryableDeliveries = new ArrayList<>();
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
@@ -243,7 +282,7 @@ public class DeliveryEventListener {
 
             if (anyDelivered) {
                 if (firstRetryable != null) {
-                    // 已送达设备不因其他在线节点失败而触发离线推送或全量重投，缺口由未达设备重连补拉收敛，但显式打点留痕。
+                    // 已有任意端送达时不触发离线推送或全量重投，缺口由未达端重连补拉收敛并显式打点留痕。
                     ImMetrics.deliveryRetry(firstRetryable.failureReason().getCode(), "partial_node_gap");
                     log.warn("event=delivery_partial_node_gap userId={} serverMsgId={} failedNode={} reason={}",
                             delivery.userId(),
@@ -272,8 +311,10 @@ public class DeliveryEventListener {
                     delivery.message(),
                     OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
         }
+        return new ReceiverOutcomeSummary(primaryFailure, retryableDeliveries);
+    }
 
-        // 4. 发件人在线同步改为异步回调收口，避免在 Kafka 消费热线程上阻塞等待最长 500ms。
+    private void observeSenderSyncs(List<PendingSenderSync> senderSyncs) {
         for (PendingSenderSync senderSync : senderSyncs) {
             senderSync.future().whenComplete((ignored, throwable) -> {
                 if (throwable != null) {
@@ -283,42 +324,41 @@ public class DeliveryEventListener {
                 }
             });
         }
+    }
 
-        // 5. 批量发布本批触发的离线推送事件。
-        ImMetrics.messageStageLatency(OpsConstants.STAGE_ROUTE_AND_DIRECT_PUSH, System.nanoTime() - routePushStart);
-        emitOfflineEvents(offlineEvents);
-        // 6. 瞬态失败（局部或整批）优先按类型化原因、次数与累计时限做有界退避定向重投，超限自动转 OFFLINE_PUSH 兜底，
-        //    避免网关 Pod 崩溃期间整批直进 delivery.DLT 导致离线推送丢失；
-        //    无队列重投能力或定向发布失败时做一次有界退避就地重试，仍失败再抛回队列容器触发整批重放。
-        if (!retryableDeliveries.isEmpty()) {
-            if (queueAdapter != null && requeuePartialFailures(retryableDeliveries)) {
-                log.warn("event=delivery_batch_transient_requeued failedCount={} batchSize={} reason={} detail={}",
-                        retryableDeliveries.size(),
-                        validMessages.size(),
-                        primaryFailure.failureReason().getCode(),
-                        SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
-                return;
-            }
-            if (allowBackpressureRetry && primaryFailure.failureReason().isBackpressure()) {
-                long waitMs = computeBackpressureWaitMillis(primaryFailure);
-                ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "in_place_retry");
-                log.warn("event=delivery_backpressure_in_place_retry waitMs={} failedCount={} batchSize={} reason={} detail={}",
-                        waitMs,
-                        retryableDeliveries.size(),
-                        validMessages.size(),
-                        primaryFailure.failureReason().getCode(),
-                        SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
-                sleepBackpressure(waitMs);
-                List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
-                for (FailedReceiverDelivery failed : retryableDeliveries) {
-                    retryMessages.add(failed.delivery().message());
-                }
-                handleBatchInternal(retryMessages, false);
-                return;
-            }
-            ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "full_batch_replay");
-            throw new IllegalStateException("Direct gateway push retryable failure: " + primaryFailure.detail());
+    private void handleRetryableFailures(
+            List<FailedReceiverDelivery> retryableDeliveries,
+            FailedReceiverDelivery primaryFailure,
+            int batchSize,
+            boolean allowBackpressureRetry) {
+        if (queueAdapter != null && requeuePartialFailures(retryableDeliveries)) {
+            log.warn("event=delivery_batch_transient_requeued failedCount={} batchSize={} reason={} detail={}",
+                    retryableDeliveries.size(),
+                    batchSize,
+                    primaryFailure.failureReason().getCode(),
+                    SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
+            return;
         }
+        // 定向重投不可用或失败后，仅在类型化背压（BACKPRESSURE）且允许一次重试时原地短暂退避重投；失败则抛回容器触发整批重放。
+        if (allowBackpressureRetry && primaryFailure.failureReason().isBackpressure()) {
+            long waitMs = computeBackpressureWaitMillis(primaryFailure);
+            ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "in_place_retry");
+            log.warn("event=delivery_backpressure_in_place_retry waitMs={} failedCount={} batchSize={} reason={} detail={}",
+                    waitMs,
+                    retryableDeliveries.size(),
+                    batchSize,
+                    primaryFailure.failureReason().getCode(),
+                    SafeLogSanitizer.sanitizeIdentifier(primaryFailure.detail()));
+            sleepBackpressure(waitMs);
+            List<Message> retryMessages = new ArrayList<>(retryableDeliveries.size());
+            for (FailedReceiverDelivery failed : retryableDeliveries) {
+                retryMessages.add(failed.delivery().message());
+            }
+            deliverBatch(retryMessages, false);
+            return;
+        }
+        ImMetrics.deliveryRetry(primaryFailure.failureReason().getCode(), "full_batch_replay");
+        throw new IllegalStateException("Direct gateway push retryable failure: " + primaryFailure.detail());
     }
 
     long computeBackpressureWaitMillis(FailedReceiverDelivery failure) {
@@ -471,12 +511,10 @@ public class DeliveryEventListener {
             long maxBackoffMs = 0L;
             for (FailedReceiverDelivery item : failedDeliveries) {
                 PendingReceiverDelivery failed = item.delivery();
-                // 按类型化失败原因分别核定最大重投次数，并叠加累计重投时限上限，避免单节点故障拖垮批次或无限重投。
-                int maxAttempts = item.failureReason().maxTargetedRequeueAttempts(DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS);
                 int currentAttempt = parseRetryCount(failed.message());
                 long firstRetryMs = parseFirstRetryAtMs(failed.message());
-                boolean elapsedExceeded = firstRetryMs > 0L && (now - firstRetryMs) >= MAX_PARTIAL_REQUEUE_ELAPSED_MS;
-                if (currentAttempt >= maxAttempts || elapsedExceeded) {
+                RequeueDecision decision = decideRequeueAction(item.failureReason(), currentAttempt, firstRetryMs, now);
+                if (decision == RequeueDecision.OFFLINE_FALLBACK) {
                     ImMetrics.deliveryRetry(item.failureReason().getCode(), "offline_fallback");
                     log.warn("event=delivery_requeue_budget_exhausted userId={} serverMsgId={} attempts={} elapsedMs={} reason={} detail={}",
                             failed.userId(),
@@ -485,6 +523,7 @@ public class DeliveryEventListener {
                             firstRetryMs > 0L ? (now - firstRetryMs) : 0L,
                             item.failureReason().getCode(),
                             SafeLogSanitizer.sanitizeIdentifier(item.detail()));
+                    // 预算耗尽仍受 needOfflinePush 开关门控，不将所有失败强制改为离线推送。
                     collectOfflinePushIfNeeded(
                             exhaustedOfflineEvents,
                             failed.userId(),
@@ -498,6 +537,7 @@ public class DeliveryEventListener {
                 if (itemBackoffMs > maxBackoffMs) {
                     maxBackoffMs = itemBackoffMs;
                 }
+                // 复制消息并写入重投元数据，避免污染成功目标或原地重试共享的原消息实例。
                 Message retryCopy = withRetryMetadata(failed.message(), nextAttempt, effectiveFirstRetryMs);
                 byte[] bytes = QueueMessageMapper.toProto(retryCopy).toByteArray();
                 // 保持原始 DELIVERY 分区键（群聊 g:{groupId}:{memberId}，单聊会话键）与原消息身份。
@@ -524,6 +564,59 @@ public class DeliveryEventListener {
                     failedDeliveries.size(), SafeLogSanitizer.sanitizeThrowable(exception));
             return false;
         }
+    }
+
+    /**
+     * 统一判定可重试投递失败的定向重投资格：结合失败原因预算、已重试次数、首次失败时间与当前时间。
+     */
+    static RequeueDecision decideRequeueAction(
+            GatewayPushFailureReason failureReason,
+            int currentAttempt,
+            long firstRetryAtMs,
+            long nowMs) {
+        GatewayPushFailureReason resolved = failureReason == null
+                ? GatewayPushFailureReason.TRANSPORT_ERROR
+                : failureReason;
+        int maxAttempts = resolved.maxTargetedRequeueAttempts(DEFAULT_MAX_PARTIAL_REQUEUE_ATTEMPTS);
+        boolean elapsedExceeded = firstRetryAtMs > 0L && (nowMs - firstRetryAtMs) >= MAX_PARTIAL_REQUEUE_ELAPSED_MS;
+        return (currentAttempt >= maxAttempts || elapsedExceeded)
+                ? RequeueDecision.OFFLINE_FALLBACK
+                : RequeueDecision.TARGETED_REQUEUE;
+    }
+
+    /**
+     * 单条投递失败的节点本地重投决策（仅内存流转，不跨进程序列化）。
+     */
+    enum RequeueDecision {
+        TARGETED_REQUEUE("定向重投"),
+        OFFLINE_FALLBACK("预算耗尽转离线资格判定");
+
+        private final String desc;
+
+        RequeueDecision(String desc) {
+            this.desc = desc;
+        }
+
+        String getDesc() {
+            return desc;
+        }
+    }
+
+    private record BatchTargets(
+            List<Message> validMessages,
+            Set<String> receiverUsers,
+            Set<String> senderOnlyUsers) {
+    }
+
+    private record BatchDispatchPlan(
+            List<PendingReceiverDelivery> receiverDeliveries,
+            List<PendingSenderSync> senderSyncs,
+            List<KeyedMessage<OfflinePushEvent>> offlineEvents) {
+    }
+
+    private record ReceiverOutcomeSummary(
+            FailedReceiverDelivery primaryFailure,
+            List<FailedReceiverDelivery> retryableDeliveries) {
     }
 
     private record FailedReceiverDelivery(
@@ -599,15 +692,17 @@ public class DeliveryEventListener {
     }
 
     private static Message withRetryMetadata(Message source, int nextAttempt, long firstRetryAtMs) {
-        Map<String, String> updatedAttributes = source.getAttributes() == null
+        Message copy = ProtoMessageMapper.fromProto(ProtoMessageMapper.toProto(source));
+        copy.setGatewayRecvAtMs(source.getGatewayRecvAtMs());
+        Map<String, String> updatedAttributes = copy.getAttributes() == null
                 ? new HashMap<>(4)
-                : new HashMap<>(source.getAttributes());
+                : new HashMap<>(copy.getAttributes());
         updatedAttributes.put(ATTR_DELIVERY_RETRY_COUNT, String.valueOf(nextAttempt));
         if (firstRetryAtMs > 0L) {
             updatedAttributes.put(ATTR_DELIVERY_FIRST_RETRY_MS, String.valueOf(firstRetryAtMs));
         }
-        source.setAttributes(updatedAttributes);
-        return source;
+        copy.setAttributes(updatedAttributes);
+        return copy;
     }
 
     private record PendingNodeRequest(

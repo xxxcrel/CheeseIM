@@ -270,6 +270,7 @@ class DeliveryEventListenerDirectPushTest {
         Mockito.doThrow(new IllegalStateException("broker down"))
                 .when(queueAdapter).send(any(), any(), any());
 
+        java.util.concurrent.atomic.AtomicLong sleptMs = new java.util.concurrent.atomic.AtomicLong();
         DeliveryEventListener listener = new DeliveryEventListener(
                 routeQuery,
                 provider(routeReader),
@@ -277,7 +278,17 @@ class DeliveryEventListenerDirectPushTest {
                 offlineProducer,
                 provider(directPush),
                 new OfflinePushEventFactory(),
-                provider(queueAdapter));
+                provider(queueAdapter)) {
+            @Override
+            void sleepBackpressure(long waitMs) {
+                sleptMs.addAndGet(waitMs);
+            }
+
+            @Override
+            long currentTimeMillis() {
+                return 500_000L;
+            }
+        };
 
         Message retriedMsg = message("m-retry-1", "u-fail");
         retriedMsg.setGatewayRecvAtMs(1000L);
@@ -287,19 +298,75 @@ class DeliveryEventListenerDirectPushTest {
 
         // 同步重投失败必须向上抛异常交由 Kafka 回滚重试，禁止先提交 offset 静默丢消息。
         assertThrows(IllegalStateException.class, () -> listener.onBatch(List.of(retriedMsg)));
+        // 原消息不得被重投元数据原地污染（避免单次投递内双计 retry_count 或污染共享对象）。
+        Assertions.assertEquals("1", retriedMsg.getAttributes().get("_cheeseim_delivery_retry_count"));
+        Assertions.assertFalse(retriedMsg.getAttributes().containsKey("_cheeseim_delivery_first_retry_ms"));
         // 投递给客户端的载荷不得泄露内部重试计数属性。
         var dispatchedAttrs = reqCaptor.getValue().getPayload().getMsg().getAttributes();
         Assertions.assertFalse(dispatchedAttrs.containsKey("_cheeseim_delivery_retry_count"));
         Assertions.assertEquals("customVal", dispatchedAttrs.get("customKey"));
         Assertions.assertEquals(1000L, reqCaptor.getValue().getPayload().getMsg().getGatewayRecvAtMs());
+        // 定向重投前退避 100ms（第 2 次）+ 仅一次背压原地等待 200ms + 第 2 轮定向重投退避 100ms。
+        Assertions.assertEquals(400L, sleptMs.get());
+        ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
-        verify(queueAdapter, Mockito.times(2)).send(any(), any(), payloadCaptor.capture());
+        verify(queueAdapter, Mockito.times(2)).send(any(), keyCaptor.capture(), payloadCaptor.capture());
+        String expectedKey = com.cheeseocean.im.common.core.util.ConversationIdUtil.buildQueueKey(
+                ChatType.PRIVATE, "u1", "u-fail", null);
         for (int i = 0; i < payloadCaptor.getAllValues().size(); i++) {
+            Assertions.assertEquals(expectedKey, keyCaptor.getAllValues().get(i));
             Message requeued = QueueMessageMapper.parse(payloadCaptor.getAllValues().get(i));
             Assertions.assertEquals(1000L, requeued.getGatewayRecvAtMs());
-            Assertions.assertEquals(String.valueOf(i + 2),
-                    requeued.getAttributes().get("_cheeseim_delivery_retry_count"));
+            Assertions.assertEquals("2", requeued.getAttributes().get("_cheeseim_delivery_retry_count"));
+            Assertions.assertEquals("500000", requeued.getAttributes().get("_cheeseim_delivery_first_retry_ms"));
         }
+    }
+
+    @Test
+    void sameNodeMultiDeviceAndSenderSyncShouldBeBatchedIntoSingleFrameCall() {
+        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(Map.of(
+                "u2", List.of(route("u2", "c1", "gw-1"), route("u2", "c2", "gw-1"), route("u2", "c1", "gw-1")),
+                "u1", List.of(route("u1", "c-sender", "gw-1")),
+                "u-off", List.of()));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryBatchAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            List<DispatchMessageReq> reqs = inv.getArgument(1);
+            return CompletableFuture.completedFuture(
+                    reqs.stream().map(ignored -> GatewayPushResult.delivered()).toList());
+        });
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQuery,
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                null);
+
+        listener.onBatch(List.of(message("m1", "u2"), message("m2", "u-off")));
+
+        ArgumentCaptor<List<DispatchMessageReq>> batchCaptor = ArgumentCaptor.forClass(List.class);
+        verify(directPush, Mockito.times(1)).pushDeliveryBatchAsync(eq("gw-1"), batchCaptor.capture());
+        verify(directPush, never()).pushDeliveryAsync(any(), any());
+        List<DispatchMessageReq> reqs = batchCaptor.getValue();
+        Assertions.assertEquals(3, reqs.size());
+        Assertions.assertEquals("u2", reqs.get(0).getUserId());
+        Assertions.assertEquals(List.of("c1", "c2"), reqs.get(0).getConnectionIds());
+        Assertions.assertEquals("m1", reqs.get(0).getPayload().getDeliveryId());
+        Assertions.assertEquals("u1", reqs.get(1).getUserId());
+        Assertions.assertEquals(List.of("c-sender"), reqs.get(1).getConnectionIds());
+        Assertions.assertEquals("m1", reqs.get(1).getPayload().getDeliveryId());
+        Assertions.assertEquals("u1", reqs.get(2).getUserId());
+        Assertions.assertEquals(List.of("c-sender"), reqs.get(2).getConnectionIds());
+        Assertions.assertEquals("m2", reqs.get(2).getPayload().getDeliveryId());
+        verify(offlineProducer, Mockito.times(1)).publish(eq("u-off"), any());
     }
 
     private static RouteSnapshot route(String userId, String connId, String nodeId) {
