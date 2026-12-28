@@ -34,23 +34,21 @@
   .docItemWrapper,
   .docItemWrapperEnhanced {
     max-width: 100% !important;
-    padding-left: 2rem;
-    padding-right: 1.5rem;
+    padding-inline: clamp(1.5rem, 3vw, 4rem);
   }
 
   .docItemWrapper > :global(.row) {
     margin-left: 0;
     margin-right: 0;
     flex-wrap: nowrap;
-    justify-content: center;
-    gap: clamp(1rem, 2vw, 2rem);
+    gap: clamp(1.5rem, 2.5vw, 4rem);
   }
 
-  /* 文章与目录作为整体居中，超宽屏下仍保持固定列间距 */
+  /* 正文占满目录以外的可用空间 */
   .docItemWrapper > :global(.row) > :global(.col:first-child) {
     flex: 1 1 0%;
     min-width: 0;
-    max-width: 86rem !important;
+    max-width: 100% !important;
     padding: 0;
   }
 
@@ -59,7 +57,7 @@
   }
 
   .docItemWrapper > :global(.row) > :global(.col--3) {
-    --ifm-col-width: var(--toc-width, 14rem);
+    --ifm-col-width: var(--toc-width, clamp(17.5rem, 16vw, 20rem));
     flex: 0 0 var(--ifm-col-width);
     width: var(--ifm-col-width);
     max-width: var(--ifm-col-width);

@@ -93,11 +93,11 @@ html[data-theme='dark'] {
 }
 
 .theme-doc-markdown > :is(p:not(:has(> img:only-child)), ul, ol, blockquote) {
-  max-width: 54rem;
+  max-width: 72rem;
 }
 
 .theme-doc-markdown > .cheese-intro {
-  max-width: 66rem;
+  max-width: 80rem;
 }
 
 @container (min-width: 72rem) {
@@ -187,6 +187,11 @@ html[data-theme='dark'] {
   max-width: clamp(8rem, 30vw, 16rem);
   background: var(--cheese-card-bg);
   box-shadow: 1px 0 var(--cheese-card-border);
+}
+
+/* 首列标识符优先完整显示，超长名称在列宽上限内换行。 */
+.cheese-table table tr > :first-child code {
+  overflow-wrap: break-word;
 }
 
 .cheese-table table thead tr th {
