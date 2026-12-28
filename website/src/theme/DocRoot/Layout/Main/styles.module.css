@@ -34,21 +34,22 @@
   .docItemWrapper,
   .docItemWrapperEnhanced {
     max-width: 100% !important;
-    padding-inline: clamp(1.5rem, 3vw, 4rem);
+    padding-inline: 2rem 1rem;
   }
 
   .docItemWrapper > :global(.row) {
     margin-left: 0;
     margin-right: 0;
     flex-wrap: nowrap;
-    gap: clamp(1.5rem, 2.5vw, 4rem);
+    gap: 1rem;
   }
 
-  /* 正文占满目录以外的可用空间 */
+  /* 正文在两侧导航之间居中，目录保持靠右 */
   .docItemWrapper > :global(.row) > :global(.col:first-child) {
     flex: 1 1 0%;
     min-width: 0;
-    max-width: 100% !important;
+    max-width: 56rem !important;
+    margin-inline: auto;
     padding: 0;
   }
 
@@ -57,7 +58,7 @@
   }
 
   .docItemWrapper > :global(.row) > :global(.col--3) {
-    --ifm-col-width: var(--toc-width, clamp(17.5rem, 16vw, 20rem));
+    --ifm-col-width: var(--toc-width, clamp(17.5rem, 16vw, 18.75rem));
     flex: 0 0 var(--ifm-col-width);
     width: var(--ifm-col-width);
     max-width: var(--ifm-col-width);
