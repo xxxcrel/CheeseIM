@@ -1253,4 +1253,92 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     expect(finalList[1].senderId).toBe("u1");
     expect(finalList[1].deliveryState).toBe("committed");
   });
+
+  it("discovers viewless super group from watermarks during bootstrapHttp and pulls its last message", async () => {
+    let latestConvs: ConversationRecord[] = [];
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      onConversationsChanged: (list) => {
+        latestConvs = list;
+      },
+    });
+    const fakeHttp = {
+      syncConversationsIncremental: vi.fn().mockResolvedValue({
+        versionId: "v1",
+        version: 1,
+        idHash: 0,
+        full: true,
+        insert: [],
+        update: [],
+        delete: [],
+        readStateChangedConversationIds: [],
+      }),
+      getConversationReadSnapshots: vi.fn().mockResolvedValue([
+        { conversationId: "g:mega-100k", readSeq: 0, maxSeq: 1, unreadCount: 1 },
+      ]),
+      getConversationMaxSeqs: vi.fn().mockResolvedValue([
+        { conversationId: "g:mega-100k", maxSeq: 1 },
+      ]),
+      syncControlEvents: vi.fn().mockResolvedValue({ events: [], nextCursor: 0, hasMore: false }),
+      listFriends: vi.fn().mockResolvedValue([]),
+      listIncomingFriendRequests: vi.fn().mockResolvedValue([]),
+      listOutgoingFriendRequests: vi.fn().mockResolvedValue([]),
+      listGroups: vi.fn().mockResolvedValue([
+        { groupId: "mega-100k", groupName: "Mega Super Group", status: 1, memberCount: 100000 },
+      ]),
+      listBlacklist: vi.fn().mockResolvedValue([]),
+      getUserSettings: vi.fn().mockResolvedValue({ receiveOpt: 0 }),
+      getUserProfile: vi.fn().mockResolvedValue({ userId: "member-100000", nickname: "Tail" }),
+      getUsersBatch: vi.fn().mockResolvedValue([]),
+      pullMessages: vi.fn().mockResolvedValue([
+        {
+          conversationId: "g:mega-100k",
+          endSeq: 1,
+          completed: true,
+          messages: [
+            {
+              localId: "srv-mega-1",
+              conversationId: "g:mega-100k",
+              seq: 1,
+              clientMsgId: "c-mega-1",
+              serverMsgId: "srv-mega-1",
+              senderId: "member-1",
+              senderName: "member-1",
+              receiverId: "",
+              groupId: "mega-100k",
+              contentType: ContentType.TEXT,
+              chatType: ChatType.GROUP,
+              text: "only-last-message",
+              sendTime: 1000,
+              createTime: 1000,
+              status: MessageStatus.DELIVERED,
+              deliveryState: "delivered" as const,
+              revoked: false,
+            },
+          ],
+        },
+      ]),
+    };
+    (engine as unknown as { http: unknown }).http = fakeHttp;
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "member-100000",
+      token: "tok-super",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Tail",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    await engine.bootstrapHttp();
+
+    const discovered = latestConvs.find((c) => c.conversationId === "g:mega-100k");
+    expect(discovered).toBeDefined();
+    expect(discovered?.maxSeq).toBe(1);
+    expect(discovered?.unreadCount).toBe(1);
+    expect(discovered?.title).toBe("Mega Super Group");
+
+    const pulled = await engine.pullLatestMessages("g:mega-100k");
+    expect(pulled).toHaveLength(1);
+    expect(pulled[0].serverMsgId).toBe("srv-mega-1");
+  });
 });

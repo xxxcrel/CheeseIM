@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -679,6 +680,11 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 		e.setState(ConnectionDisconnected)
 		return e.Session(), err
 	}
+	// 无持久化会话视图的超级大群仅通过 max-seqs/read-snapshots 暴露，须在全量会话同步后补齐水位会话。
+	if err := e.mergeWatermarkConversations(st, data.MaxSeqs, data.ReadSnapshots); err != nil {
+		e.setState(ConnectionDisconnected)
+		return e.Session(), err
+	}
 	e.seedSyncFromStore(st)
 	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
 		e.setState(ConnectionDisconnected)
@@ -772,6 +778,80 @@ func (e *Engine) applyBootstrapData(ctx context.Context, st Store, data sdktypes
 		}
 	}
 	return nil
+}
+
+// mergeWatermarkConversations 将服务端 max-seqs/read-snapshots 返回的已授权会话（含无持久化视图的超级大群）
+// 补齐或合入本地会话列表，确保禁提示与全量会话同步后仍可发现并补拉末条消息。
+func (e *Engine) mergeWatermarkConversations(
+	st Store,
+	maxSeqs map[string]int64,
+	readSnapshots map[string]sdktypes.ReadSnapshot,
+) error {
+	if st == nil || (len(maxSeqs) == 0 && len(readSnapshots) == 0) {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(maxSeqs)+len(readSnapshots))
+	convIDs := make([]string, 0, len(maxSeqs)+len(readSnapshots))
+	for convID := range readSnapshots {
+		if convID == "" {
+			continue
+		}
+		if _, ok := seen[convID]; !ok {
+			seen[convID] = struct{}{}
+			convIDs = append(convIDs, convID)
+		}
+	}
+	for convID := range maxSeqs {
+		if convID == "" {
+			continue
+		}
+		if _, ok := seen[convID]; !ok {
+			seen[convID] = struct{}{}
+			convIDs = append(convIDs, convID)
+		}
+	}
+	sort.Strings(convIDs)
+
+	upserts := make([]ConversationRecord, 0, len(convIDs))
+	for _, convID := range convIDs {
+		snap, hasSnap := readSnapshots[convID]
+		targetMax := maxSeqs[convID]
+		if hasSnap && snap.MaxSeq > targetMax {
+			targetMax = snap.MaxSeq
+		}
+		existing, exists, err := st.GetConversation(convID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			kind := inferConversationKind(convID)
+			existing = ConversationRecord{
+				ConversationID: convID,
+				Title:          e.resolveConversationTitle(convID, "", "", kind),
+				Kind:           kind,
+				ServerMaxSeq:   targetMax,
+				UnreadCount:    int(snap.UnreadCount),
+			}
+			upserts = append(upserts, existing)
+			continue
+		}
+		changed := false
+		if targetMax > existing.ServerMaxSeq {
+			existing.ServerMaxSeq = targetMax
+			changed = true
+		}
+		if hasSnap && int(snap.UnreadCount) != existing.UnreadCount {
+			existing.UnreadCount = int(snap.UnreadCount)
+			changed = true
+		}
+		if changed {
+			upserts = append(upserts, existing)
+		}
+	}
+	if len(upserts) == 0 {
+		return nil
+	}
+	return st.UpsertConversations(upserts)
 }
 
 func (e *Engine) syncIncrementalConversations(ctx context.Context, st Store) error {

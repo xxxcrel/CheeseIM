@@ -4,6 +4,8 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
+import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
@@ -12,9 +14,11 @@ import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.exception.BusinessException;
+import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.VersionLogEntry;
+import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository.ConversationKey;
@@ -26,7 +30,10 @@ import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
@@ -77,11 +84,41 @@ public class ConversationSettingsMutationService {
     private final ConversationDeliveryPreferenceRepository deliveryPreferenceRepository;
     private final UserConversationSyncPointRepository syncPointRepository;
     private final GroupRepository groupRepository;
+    private final GroupMemberEpochRepository groupMemberEpochRepository;
     private final ConversationStateStore conversationStateStore;
     private final ConversationPermissionServiceImpl accessPermissionService;
     private final PersistenceTransactionExecutor transactionExecutor;
     private final ConversationViewCache viewCache;
     private final CacheRegion<String> viewReadyInvalidationRegion;
+
+    @DubboReference(check = false, retries = 0)
+    private MessageHistoryQueryService messageHistoryQueryService;
+
+    @Autowired
+    public ConversationSettingsMutationService(
+            UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            GroupRepository groupRepository,
+            ObjectProvider<GroupMemberEpochRepository> groupMemberEpochRepositoryProvider,
+            ConversationStateStore conversationStateStore,
+            ConversationPermissionServiceImpl accessPermissionService,
+            PersistenceTransactionExecutor transactionExecutor,
+            ConversationViewCache viewCache) {
+        this(
+                stateRepository,
+                versionLogRepository,
+                deliveryPreferenceRepository,
+                syncPointRepository,
+                groupRepository,
+                groupMemberEpochRepositoryProvider == null ? null : groupMemberEpochRepositoryProvider.getIfAvailable(),
+                conversationStateStore,
+                accessPermissionService,
+                transactionExecutor,
+                viewCache,
+                null);
+    }
 
     public ConversationSettingsMutationService(
             UserConversationRepository stateRepository,
@@ -93,17 +130,45 @@ public class ConversationSettingsMutationService {
             ConversationPermissionServiceImpl accessPermissionService,
             PersistenceTransactionExecutor transactionExecutor,
             ConversationViewCache viewCache) {
+        this(
+                stateRepository,
+                versionLogRepository,
+                deliveryPreferenceRepository,
+                syncPointRepository,
+                groupRepository,
+                (GroupMemberEpochRepository) null,
+                conversationStateStore,
+                accessPermissionService,
+                transactionExecutor,
+                viewCache,
+                null);
+    }
+
+    ConversationSettingsMutationService(
+            UserConversationRepository stateRepository,
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationDeliveryPreferenceRepository deliveryPreferenceRepository,
+            UserConversationSyncPointRepository syncPointRepository,
+            GroupRepository groupRepository,
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            ConversationStateStore conversationStateStore,
+            ConversationPermissionServiceImpl accessPermissionService,
+            PersistenceTransactionExecutor transactionExecutor,
+            ConversationViewCache viewCache,
+            MessageHistoryQueryService messageHistoryQueryService) {
         this.stateRepository = Objects.requireNonNull(stateRepository, "stateRepository");
         this.versionLogRepository = Objects.requireNonNull(versionLogRepository, "versionLogRepository");
         this.deliveryPreferenceRepository = Objects.requireNonNull(
                 deliveryPreferenceRepository, "deliveryPreferenceRepository");
         this.syncPointRepository = Objects.requireNonNull(syncPointRepository, "syncPointRepository");
         this.groupRepository = Objects.requireNonNull(groupRepository, "groupRepository");
+        this.groupMemberEpochRepository = groupMemberEpochRepository;
         this.conversationStateStore = Objects.requireNonNull(conversationStateStore, "conversationStateStore");
         this.accessPermissionService = Objects.requireNonNull(accessPermissionService, "accessPermissionService");
         this.transactionExecutor = Objects.requireNonNull(transactionExecutor, "transactionExecutor");
         this.viewCache = Objects.requireNonNull(viewCache, "viewCache");
         this.viewReadyInvalidationRegion = new ViewReadyInvalidationRegion(this.conversationStateStore);
+        this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
     /**
@@ -474,6 +539,12 @@ public class ConversationSettingsMutationService {
             return;
         }
         long hotUserProgress = readHotUserProgressSafely(ownerUserId, conversationId);
+        // Redis 冷缺失时，仅按当前授权与群成员版本区间回查已落盘历史水位作为删除边界候选，
+        // 避免异步水位未落库且 Redis 清空后删除会话被下一次冷同步复活；历史服务异常时 fail-open 不阻塞删除。
+        long coldHistoryProgress = hotUserProgress > 0L
+                ? 0L
+                : readColdHistoryProgressSafely(ownerUserId, conversationId);
+        long preTxProgress = Math.max(hotUserProgress, coldHistoryProgress);
         markDeletePendingSafely(conversationId);
 
         ConversationViewCache.EvictPlan plan = new ConversationViewCache.EvictPlan();
@@ -482,7 +553,7 @@ public class ConversationSettingsMutationService {
             transactionExecutor.execute(() -> {
                 plan.clear();
                 long persistedProgress = readPersistedUserProgress(ownerUserId, conversationId);
-                long deleteBoundary = Math.max(hotUserProgress, persistedProgress);
+                long deleteBoundary = Math.max(preTxProgress, persistedProgress);
                 // 始终先执行单调 updateDeletedSeq 获取 sync_point 行锁，与并发 ensure 的 lockByKeys 保持统一表锁序。
                 syncPointRepository.updateDeletedSeq(ownerUserId, conversationId, deleteBoundary);
                 stateRepository.delete(ownerUserId, conversationId);
@@ -548,6 +619,7 @@ public class ConversationSettingsMutationService {
                 .toList();
         Map<String, Long> provableSeqByConv = new LinkedHashMap<>();
         List<UserConversationSyncPoint> deletedToCheckHot = new ArrayList<>();
+        Map<String, Long> persistedMaxByConv = new HashMap<>(candidates.size());
         for (UserConversationSyncPoint sp : candidates) {
             if (sp == null || isBlank(sp.getConversationId())) {
                 continue;
@@ -556,6 +628,7 @@ public class ConversationSettingsMutationService {
             if (!isViewBackedConversation(convId)) {
                 continue;
             }
+            persistedMaxByConv.put(convId, sp.getMaxSeq());
             long floorSeq = Math.max(sp.getDeletedSeq(), sp.getMinSeq());
             if (sp.getMaxSeq() > floorSeq) {
                 provableSeqByConv.put(convId, sp.getMaxSeq());
@@ -563,6 +636,7 @@ public class ConversationSettingsMutationService {
                 deletedToCheckHot.add(sp);
             }
         }
+        List<UserConversationSyncPoint> coldDeletedToCheckHistory = new ArrayList<>();
         if (!deletedToCheckHot.isEmpty()) {
             List<String> checkIds = deletedToCheckHot.stream()
                     .map(UserConversationSyncPoint::getConversationId)
@@ -571,10 +645,19 @@ public class ConversationSettingsMutationService {
             for (UserConversationSyncPoint sp : deletedToCheckHot) {
                 Long hotMax = hotUserMaxByConv.get(sp.getConversationId());
                 long floorSeq = Math.max(sp.getDeletedSeq(), sp.getMinSeq());
-                if (hotMax != null && hotMax > floorSeq) {
-                    provableSeqByConv.put(sp.getConversationId(), hotMax);
+                if (hotMax != null) {
+                    if (hotMax > floorSeq) {
+                        provableSeqByConv.put(sp.getConversationId(), hotMax);
+                    }
+                } else {
+                    coldDeletedToCheckHistory.add(sp);
                 }
             }
+        }
+        // Redis 冷缺失且异步水位未落库时，对已删除会话经权限与普通群成员区间过滤后回查持久历史，
+        // 避免末条提交后进程崩溃叠加 Redis 清空导致会话无法通过同步发现。
+        if (!coldDeletedToCheckHistory.isEmpty() && messageHistoryQueryService != null) {
+            resolveColdDeletedFromHistory(ownerUserId, coldDeletedToCheckHistory, provableSeqByConv);
         }
         if (provableSeqByConv.isEmpty()) {
             return 0;
@@ -659,14 +742,26 @@ public class ConversationSettingsMutationService {
             insertedKeys.sort(Comparator.comparing(ConversationKey::ownerUserId)
                     .thenComparing(ConversationKey::conversationId));
             List<VersionLogEntry> logEntries = new ArrayList<>(insertedKeys.size());
+            List<UserConversationSyncPointRepository.MaxSeqUpdate> healedMaxSeqs = new ArrayList<>();
             for (ConversationKey insertedKey : insertedKeys) {
                 logEntries.add(new VersionLogEntry(
                         insertedKey.ownerUserId(),
                         insertedKey.conversationId(),
                         ConversationVersionOperation.INSERT));
+                CandidateView repaired = repairByKey.get(insertedKey);
+                long persistedMax = persistedMaxByConv.getOrDefault(insertedKey.conversationId(), 0L);
+                if (repaired != null && repaired.triggerSeq() > persistedMax) {
+                    healedMaxSeqs.add(new UserConversationSyncPointRepository.MaxSeqUpdate(
+                            insertedKey.ownerUserId(),
+                            insertedKey.conversationId(),
+                            repaired.triggerSeq()));
+                }
                 plan.addDetail(insertedKey.ownerUserId(), insertedKey.conversationId());
                 plan.addConversationIdsUser(insertedKey.ownerUserId());
                 plan.addNotReceiveConversation(insertedKey.conversationId());
+            }
+            if (!healedMaxSeqs.isEmpty()) {
+                syncPointRepository.updateMaxSeqBatch(healedMaxSeqs);
             }
             versionLogRepository.appendBatch(logEntries);
         });
@@ -779,12 +874,132 @@ public class ConversationSettingsMutationService {
         return progress;
     }
 
+    private long readColdHistoryProgressSafely(String ownerUserId, String conversationId) {
+        if (messageHistoryQueryService == null || !isViewBackedConversation(conversationId)) {
+            return 0L;
+        }
+        try {
+            if (!accessPermissionService.canAccess(ownerUserId, conversationId)) {
+                return 0L;
+            }
+            List<MemberVersionRange> visibleRanges = null;
+            String groupId = extractGroupId(conversationId);
+            if (groupId != null) {
+                Group group = groupRepository.findById(groupId).orElse(null);
+                if (group == null
+                        || group.getStatus() != GroupStatusEnum.NORMAL
+                        || group.getGroupType() != GroupTypeEnum.NORMAL_GROUP) {
+                    return 0L;
+                }
+                if (groupMemberEpochRepository != null) {
+                    Map<String, List<MemberVersionRange>> epochsByGroup =
+                            ConversationVisibilityResolver.loadActiveEpochsByGroup(
+                                    groupMemberEpochRepository, ownerUserId, Set.of(groupId));
+                    visibleRanges = epochsByGroup.getOrDefault(groupId, List.of());
+                    if (visibleRanges.isEmpty()) {
+                        return 0L;
+                    }
+                }
+            }
+            return Math.max(0L, messageHistoryQueryService.findMaxPersistedSeq(conversationId, visibleRanges));
+        } catch (RuntimeException ex) {
+            log.warn("event=conversation_delete_boundary_history_read_failed ownerUserId={} conversationId={}",
+                    ownerUserId, conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
+            return 0L;
+        }
+    }
+
     private Map<String, Long> readHotUserMaxBatch(String ownerUserId, List<String> conversationIds) {
         if (conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
         Map<String, Long> result = conversationStateStore.getUserMaxSeqBatch(ownerUserId, conversationIds);
         return result == null ? Map.of() : result;
+    }
+
+    private void resolveColdDeletedFromHistory(
+            String ownerUserId,
+            List<UserConversationSyncPoint> coldDeleted,
+            Map<String, Long> provableSeqByConv) {
+        List<String> coldIds = coldDeleted.stream()
+                .map(UserConversationSyncPoint::getConversationId)
+                .toList();
+        Set<String> accessible = accessPermissionService.filterAccessible(ownerUserId, coldIds);
+        if (accessible.isEmpty()) {
+            return;
+        }
+        Set<String> groupIds = new LinkedHashSet<>();
+        for (String convId : accessible) {
+            String groupId = extractGroupId(convId);
+            if (groupId != null) {
+                groupIds.add(groupId);
+            }
+        }
+        Set<String> allowedNormalGroups = Set.of();
+        if (!groupIds.isEmpty()) {
+            allowedNormalGroups = new HashSet<>();
+            List<Group> groups = groupRepository.findByIds(new ArrayList<>(groupIds));
+            if (groups != null) {
+                for (Group group : groups) {
+                    if (group != null
+                            && group.getStatus() == GroupStatusEnum.NORMAL
+                            && group.getGroupType() == GroupTypeEnum.NORMAL_GROUP) {
+                        allowedNormalGroups.add(group.getGroupId());
+                    }
+                }
+            }
+        }
+        Map<String, List<MemberVersionRange>> epochsByGroup = allowedNormalGroups.isEmpty()
+                ? Map.of()
+                : ConversationVisibilityResolver.loadActiveEpochsByGroup(
+                        groupMemberEpochRepository, ownerUserId, allowedNormalGroups);
+
+        List<SeqRangeRequest> historyRequests = new ArrayList<>(accessible.size());
+        Map<String, Long> floorByConv = new HashMap<>(accessible.size());
+        for (UserConversationSyncPoint sp : coldDeleted) {
+            String convId = sp.getConversationId();
+            if (!accessible.contains(convId)) {
+                continue;
+            }
+            String groupId = extractGroupId(convId);
+            List<MemberVersionRange> visibleRanges = null;
+            if (groupId != null) {
+                if (!allowedNormalGroups.contains(groupId)) {
+                    continue;
+                }
+                if (groupMemberEpochRepository != null) {
+                    visibleRanges = epochsByGroup.getOrDefault(groupId, List.of());
+                    if (visibleRanges.isEmpty()) {
+                        continue;
+                    }
+                }
+            }
+            SeqRangeRequest request = new SeqRangeRequest();
+            request.setConversationId(convId);
+            request.setVisibleVersionRanges(visibleRanges);
+            historyRequests.add(request);
+            floorByConv.put(convId, Math.max(sp.getDeletedSeq(), sp.getMinSeq()));
+        }
+        if (historyRequests.isEmpty()) {
+            return;
+        }
+        Map<String, Long> persistedHistoryMax;
+        if (historyRequests.size() == 1) {
+            SeqRangeRequest single = historyRequests.get(0);
+            long maxSeq = messageHistoryQueryService.findMaxPersistedSeq(
+                    single.getConversationId(), single.getVisibleVersionRanges());
+            persistedHistoryMax = maxSeq > 0L ? Map.of(single.getConversationId(), maxSeq) : Map.of();
+        } else {
+            Map<String, Long> batch = messageHistoryQueryService.findMaxPersistedSeqBatch(historyRequests);
+            persistedHistoryMax = batch == null ? Map.of() : batch;
+        }
+        for (Map.Entry<String, Long> entry : floorByConv.entrySet()) {
+            String convId = entry.getKey();
+            long historyMax = persistedHistoryMax.getOrDefault(convId, 0L);
+            if (historyMax > entry.getValue()) {
+                provableSeqByConv.put(convId, historyMax);
+            }
+        }
     }
 
     private long readPersistedUserProgress(String ownerUserId, String conversationId) {

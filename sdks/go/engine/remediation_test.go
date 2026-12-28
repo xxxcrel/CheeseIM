@@ -613,3 +613,69 @@ func TestEnginePeerReadRetriesWhenHistoryLagsWithoutPoisoningCoverage(t *testing
 	msgs, _ := eng.Messages(convID, 0, 20)
 	t.Fatalf("expected async history retry to reconcile seq=2 read, got %+v", msgs)
 }
+
+func TestReconnectDiscoversViewlessSuperGroupFromWatermarksAndPullsLastMessage(t *testing.T) {
+	superConvID := "g:mega-100k"
+	sdk := newFakeSDK("member-100000")
+	// 超级群无持久化 UserConversation 行，因此 Conversations 与 Full 增量同步均不含该会话，
+	// 仅通过 MaxSeqs / ReadSnapshots 暴露已授权水位。
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Groups: []sdktypes.Group{
+			{GroupID: "mega-100k", GroupName: "Mega Super Group"},
+		},
+		Conversations: nil,
+		MaxSeqs:       map[string]int64{superConvID: 1},
+		ReadSnapshots: map[string]sdktypes.ReadSnapshot{
+			superConvID: {ConversationID: superConvID, ReadSeq: 0, MaxSeq: 1, UnreadCount: 1},
+		},
+	}
+	sdk.syncConvResult = sdktypes.ConversationSyncResult{
+		Full: true,
+		ConversationSyncCursor: sdktypes.ConversationSyncCursor{
+			VersionID: "v1",
+			Version:   1,
+		},
+	}
+	sdk.serverMaxSeq[superConvID] = 1
+	sdk.pulledByRange[superConvID] = []sdktypes.Message{
+		{
+			Sequence:    1,
+			ClientMsgID: "c-mega-1",
+			ServerMsgID: "srv-mega-1",
+			SenderID:    "member-1",
+			GroupID:     "mega-100k",
+			ChatType:    2,
+			Content:     []byte("only-last-message"),
+			SendTime:    1000,
+		},
+	}
+
+	memStore := NewMemoryStore()
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return memStore, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "token-super"); err != nil {
+		t.Fatalf("LoginWithToken() error = %v", err)
+	}
+
+	conv, ok, err := memStore.GetConversation(superConvID)
+	if err != nil || !ok {
+		t.Fatalf("expected viewless super group %s in store after Full sync, ok=%v err=%v", superConvID, ok, err)
+	}
+	if conv.ServerMaxSeq != 1 || conv.UnreadCount != 1 {
+		t.Fatalf("super group record = %+v, want ServerMaxSeq=1 UnreadCount=1", conv)
+	}
+	if conv.Title != "Mega Super Group" {
+		t.Fatalf("super group title = %q, want %q", conv.Title, "Mega Super Group")
+	}
+
+	pulled, err := eng.OpenConversation(context.Background(), superConvID, 20)
+	if err != nil {
+		t.Fatalf("OpenConversation() error = %v", err)
+	}
+	if len(pulled) != 1 || pulled[0].ServerMsgID != "srv-mega-1" {
+		t.Fatalf("pulled super group messages = %+v, want [srv-mega-1]", pulled)
+	}
+}

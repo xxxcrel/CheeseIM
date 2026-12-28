@@ -610,19 +610,30 @@ export class CheeseSyncEngine {
     let changed = false;
     if (snapshotsRes.status === "fulfilled") {
       for (const snap of snapshotsRes.value) {
-        const conv = this.conversations.get(snap.conversationId);
-        if (conv) {
-          conv.readSeq = Math.max(conv.readSeq, snap.readSeq);
-          conv.maxSeq = Math.max(conv.maxSeq, snap.maxSeq);
-          conv.unreadCount = snap.unreadCount;
+        if (!snap.conversationId) continue;
+        let conv = this.conversations.get(snap.conversationId);
+        if (!conv) {
+          // 超级大群等无持久化会话视图的已授权会话通过水位快照发现并补建本地条目。
+          conv = this.buildSyntheticConversation(snap.conversationId);
+          this.conversations.set(snap.conversationId, conv);
           changed = true;
         }
+        conv.readSeq = Math.max(conv.readSeq, snap.readSeq);
+        conv.maxSeq = Math.max(conv.maxSeq, snap.maxSeq);
+        conv.unreadCount = snap.unreadCount;
+        changed = true;
       }
     }
     if (maxSeqsRes.status === "fulfilled") {
       for (const item of maxSeqsRes.value) {
-        const conv = this.conversations.get(item.conversationId);
-        if (conv && item.maxSeq > conv.maxSeq) {
+        if (!item.conversationId) continue;
+        let conv = this.conversations.get(item.conversationId);
+        if (!conv) {
+          conv = this.buildSyntheticConversation(item.conversationId);
+          this.conversations.set(item.conversationId, conv);
+          changed = true;
+        }
+        if (item.maxSeq > conv.maxSeq) {
           conv.maxSeq = item.maxSeq;
           changed = true;
         }
@@ -1359,6 +1370,13 @@ export class CheeseSyncEngine {
       }
       return existing;
     }
+    const created = this.buildSyntheticConversation(conversationId, title);
+    this.conversations.set(conversationId, created);
+    this.emitConversations();
+    return created;
+  }
+
+  private buildSyntheticConversation(conversationId: string, title?: string): ConversationRecord {
     const derived = deriveTargetFromConversationId(conversationId, this.session?.userId ?? "");
     const resolvedTitle = this.resolveConversationTitle(
       conversationId,

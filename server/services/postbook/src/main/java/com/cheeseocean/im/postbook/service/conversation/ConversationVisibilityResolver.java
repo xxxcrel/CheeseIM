@@ -613,7 +613,18 @@ final class ConversationVisibilityResolver {
     }
 
     private Map<String, List<MemberVersionRange>> loadEpochsByGroup(String userId, Set<String> groupIds) {
-        if (groupMemberEpochRepository == null || groupIds.isEmpty()) {
+        return loadActiveEpochsByGroup(groupMemberEpochRepository, userId, groupIds);
+    }
+
+    /**
+     * 批量加载用户当前仍存在开放 epoch（{@code leftVersionExclusive == Long.MAX_VALUE}）的群可见版本区间；
+     * 已离群或无有效记录的群按 fail-closed 过滤。
+     */
+    static Map<String, List<MemberVersionRange>> loadActiveEpochsByGroup(
+            GroupMemberEpochRepository groupMemberEpochRepository,
+            String userId,
+            Set<String> groupIds) {
+        if (groupMemberEpochRepository == null || groupIds == null || groupIds.isEmpty()) {
             return Map.of();
         }
         List<GroupMemberEpoch> epochs = groupMemberEpochRepository.findForUser(userId, new ArrayList<>(groupIds));
