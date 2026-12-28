@@ -86,43 +86,129 @@ html[data-theme='dark'] {
   border-radius: 7px;
 }
 
-/* Comfortable React.dev-style article measure */
-.markdown {
-  max-width: 78ch;
+/* 正文居中限宽，图、表、代码和架构图图片使用整列。 */
+.theme-doc-markdown {
+  overflow-wrap: anywhere;
+}
+
+.theme-doc-markdown > :where(:not(.cheese-diagram, .cheese-table, .theme-code-block, .home-portals, p:has(> img:only-child))),
+article > .theme-doc-breadcrumbs,
+article > .theme-doc-footer,
+.pagination-nav {
+  max-width: 48rem;
+  margin-inline: auto;
 }
 
 .markdown h1:first-child {
-  font-size: 2.25rem;
+  font-size: clamp(1.85rem, 3vw, 2.4rem);
+  line-height: 1.22;
   letter-spacing: -0.025em;
   margin-bottom: 1rem;
 }
 
 .markdown h2 {
-  margin-top: 2.4rem;
+  margin-block: 2.6rem 1rem;
   padding-bottom: 0.45rem;
   border-bottom: 1px solid var(--cheese-card-border);
   letter-spacing: -0.015em;
 }
 
+.markdown > h3 {
+  margin-block: 1.9rem 0.75rem;
+}
+
+.markdown :is(h1, h2, h3, h4) {
+  text-wrap: balance;
+}
+
+.markdown :not(pre) > code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border: 0;
+  padding: 0.12em 0.3em;
+  background: var(--cheese-section-alt);
+}
+
 .markdown pre {
+  overflow-wrap: normal;
   border-radius: 12px;
   box-shadow: var(--cheese-code-shadow);
 }
 
-.markdown table {
-  display: table;
-  width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
+.cheese-table {
+  overflow-x: auto;
+  margin-block: 1.5rem;
   border: 1px solid var(--cheese-card-border);
   border-radius: 12px;
-  overflow: hidden;
-  font-size: 0.93rem;
 }
 
-.markdown table th {
+.markdown .cheese-table table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.93rem;
+  line-height: 1.6;
+}
+
+.cheese-table table :is(th, td) {
+  min-width: 9rem;
+  padding: 0.75rem 0.9rem;
+  vertical-align: top;
+  text-align: start;
+  border: 0;
+  border-bottom: 1px solid var(--cheese-card-border);
+  overflow-wrap: anywhere;
+}
+
+.cheese-table table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.cheese-table table tr > :first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 7rem;
+  max-width: clamp(8rem, 30vw, 16rem);
+  background: var(--cheese-card-bg);
+  box-shadow: 1px 0 var(--cheese-card-border);
+}
+
+.cheese-table table thead tr th {
   background: var(--cheese-section-alt);
   font-weight: 600;
+}
+
+.cheese-toc {
+  position: sticky;
+  top: calc(var(--ifm-navbar-height) + 1rem);
+}
+
+.cheese-toc > button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.5rem;
+  margin-bottom: 0.5rem;
+  color: var(--cheese-muted);
+  font: 600 0.9rem var(--ifm-font-family-base);
+  background: var(--cheese-section-alt);
+  border: 1px solid var(--cheese-card-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.cheese-toc > button:hover {
+  color: var(--ifm-color-primary);
+}
+
+.cheese-toc .theme-doc-toc-desktop {
+  position: static;
+  max-height: calc(100vh - var(--ifm-navbar-height) - 5rem);
+  overflow-wrap: anywhere;
 }
 
 /* Intro lead paragraph */
@@ -130,7 +216,7 @@ html[data-theme='dark'] {
   font-size: 1.15rem;
   line-height: 1.75;
   color: var(--cheese-muted);
-  margin: 0.75rem 0 1.6rem;
+  margin-block: 0.75rem 1.6rem;
 }
 
 /* React.dev-style YouWillLearn & Recap cards */
@@ -140,7 +226,7 @@ html[data-theme='dark'] {
   border: 1px solid var(--cheese-card-border);
   border-radius: 16px;
   padding: 1.35rem 1.6rem;
-  margin: 1.5rem 0 2rem;
+  margin-block: 1.5rem 2rem;
 }
 
 .cheese-learn-card__title,
@@ -163,7 +249,7 @@ html[data-theme='dark'] {
   border: 1px solid var(--cheese-card-border);
   border-radius: 14px;
   background: var(--cheese-card-bg);
-  margin: 1.5rem 0;
+  margin-block: 1.5rem;
   overflow: hidden;
 }
 
@@ -204,7 +290,7 @@ html[data-theme='dark'] {
   background: rgba(180, 83, 9, 0.08);
   border-radius: 0 12px 12px 0;
   padding: 1rem 1.25rem;
-  margin: 1.5rem 0;
+  margin-block: 1.5rem;
 }
 
 [data-theme='dark'] .cheese-pitfall {
@@ -215,6 +301,14 @@ html[data-theme='dark'] {
   font-weight: 700;
   color: var(--cheese-warn);
   margin-bottom: 0.4rem;
+}
+
+.markdown :is(.cheese-pitfall, .cheese-deepdive__body, .cheese-learn-card, .cheese-recap-card) {
+  padding: clamp(1rem, 2vw, 1.35rem);
+}
+
+.markdown :is(.cheese-pitfall > div, .cheese-deepdive__body, .cheese-learn-card, .cheese-recap-card) > :last-child {
+  margin-bottom: 0;
 }
 
 /* Status badges */

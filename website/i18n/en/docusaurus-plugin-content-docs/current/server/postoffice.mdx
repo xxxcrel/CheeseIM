@@ -1,33 +1,280 @@
 ---
 title: postoffice
-description: Netty TCP/WS persistent-connection gateway with three-pool isolation, stateless auth, 600s online routing, and internal direct-push ingress.
+description: How the Netty TCP/WS gateway handles six-domain thread isolation, connection state machine, four-stage authentication and login leases, jittered Redis batching across four shards, backpressure, and delivery deduplication.
 ---
 
 # postoffice <StatusBadge status="validated" />
 
 <Intro>
-`postoffice` is the client-facing persistent-connection gateway built on Netty (Linux Epoll / macOS KQueue), simultaneously exposing WebSocket (`/ws`) and TCP binary Protobuf endpoints as well as an internal direct-push server.
+`postoffice` is the persistent-connection gateway for all clients. Built on Netty (Linux Epoll / macOS KQueue), it exposes WebSocket (`/ws`) and TCP binary Protobuf endpoints, along with the internal `GatewayPushServer` for direct pushes. `postoffice` has no database dependency; it depends only on Redis and stateless or short-cache RPCs.
 </Intro>
 
-## Core Responsibilities
+---
 
-1. **Unified Binary Codec for Dual Protocols**: TCP uses length-prefixed binary frames and WebSocket accepts Binary Frames only; both share `message_protocol.proto`. Upon encountering an unknown `msgType` or malformed magic header, the decoder immediately discards the invalid bytes and closes the connection, preventing malicious clients from triggering byte-by-byte decoding DoS loops.
-2. **Three-Pool Thread Isolation**:
-   - `authExecutor`: Isolates authentication threads and queues (cluster default: 64 threads / 8,000 queue capacity) and checks channel liveness before enqueueing, avoiding wasted JWT and Redis work on already-disconnected clients during reconnect storms.
-   - Send-preparation / async-completion pools: Completely isolated from Netty EventLoops and Lettuce IO threads so serialization and callbacks never stall the event loops.
-3. **Online Routing & Keepalive**:
-   - After successful authentication, writes an `online:user:v2:{userId}` route snapshot (containing the stable `gatewayNode` identifier, default TTL `600s`).
-   - `RouteHeartbeatBuffer` combines event-driven renewal with periodic full scans of active connections, preventing quiet long-lived connections from expiring early and mistakenly falling back to offline push.
-4. **Internal Direct-Push Receiver**: Accepts multi-channel coalesced downstream frames from `postman`, enforces channel writability watermarks (`32KB / 64KB`) and a 120s idle timeout, and delivers downstream messages to target device connections.
-5. **Same-Platform Mutual Exclusion & Login Leases**: Cluster mode enables `login-lease.enforce=true` by default and supports control-plane-initiated single-device or all-device `FORCE_LOGOUT`.
+## 1. Architecture Constraints and Solutions for 100,000 Connections
 
-## Deployment & Resource Characteristics
+When a single gateway node serves 100,000 persistent connections, the traditional approach of synchronously querying Redis or calling Dubbo for every frame, using a global lock, and writing every heartbeat directly to Redis can trigger four common production failures:
 
-- Deployed in Kubernetes as a **StatefulSet**, using the stable Pod ordinal as `CHEESEIM_NODE_ID` so `postman` can route direct pushes by node name.
-- Production Helm manifests configure Guaranteed QoS and disable CPU-only scale-in to prevent gateway churn from triggering reconnect avalanches.
-- Channels & probes: Separately exposes WebSocket, TCP, internal direct-push, and management probe listeners (all ports configurable); zero DB dependency, with readiness checking only `readinessState,redis`.
+| Problem | Direct consequence | `postoffice` solution |
+| --- | --- | --- |
+| **EventLoop blocking** | A few slow connections or Redis latency can stall an I/O thread, causing heartbeat timeouts and disconnects for thousands of connections on that thread | Six isolated execution domains; no blocking I/O or synchronous lock contention on an EventLoop |
+| **Head-of-line blocking during reconnect storms** | A node restart or network disruption floods the gateway with `AUTH` requests and overwhelms `CHAT_SEND` from users who are already online | A dedicated `authExecutor`, token-bucket rate limiting, and dropping disconnected requests with `isActive()` before enqueueing |
+| **Heartbeat write amplification and thundering herd** | Direct Redis writes for 100,000 connections every 30s generate 3,300+ QPS; synchronized expiry creates periodic spikes | `ShardedPeriodicBatchBuffer` (four shards, Murmur3 jitter, and `EVALSHA` batches of at most 500 entries) |
+| **Concurrent cross-node logins and slow-connection OOM** | Out-of-order kick messages can kill a new connection, zombie connections can revive, and one slow connection can accumulate enough data to exhaust direct memory | `LoginLease` generation fencing, four-stage authentication, and immediate disconnects by `OutboundBackpressureHandler` |
+
+---
+
+## 2. Six-Domain Thread and Executor Isolation Model
+
+`postoffice` routes requests to six independent execution domains according to command semantics and blocking risk:
+
+```mermaid
+flowchart LR
+    Netty["Public Netty EventLoop\n(TCP:5148 / WS:5147)"] -->|"HEARTBEAT fast path"| Pong["Write pong on the EventLoop"]
+    Netty -->|"AUTH"| AuthPool["authExecutor\n(dedicated pool: 64 threads / 8,000 queue by default)"]
+    Netty -->|"CHAT_DELIVERY / CHAT_READ / CHAT_TYPING"| StatusPool["statusExecutor\n(dedicated pool)"]
+    Netty -->|"CHAT_SEND / CHAT_REVOKE and other ordered commands"| ShardPool["BusinessMessageExecutor\n(single-threaded shards by channel.id())"]
+    Netty -->|"channelInactive"| CleanupPool["connectionCleanupExecutor\n(async remote route and lease cleanup)"]
+    DirectPush["Internal Netty EventLoop\n(GatewayPushServer:5149)"] -->|"DELIVER_BATCH / KICKOFF"| DeliveryShards["deliveryShards + controlExecutor"]
+```
+
+- **Fast-path isolation**: When `HeartbeatMessageHandler.tryHandleFastPath` confirms that the connection is authenticated locally and the last server-side revocation check was within 60s, it **writes `pong` directly on the EventLoop** and queues route renewal in `RouteHeartbeatBuffer`, with no executor handoff.
+- **Authentication and send isolation**: `AUTH` enters `authExecutor` (with the `AuthAdmissionLimiter` token bucket, defaulting to 5,000/s in cluster mode), so reconnect storms do not block `CHAT_SEND` for users who are already online.
+- **Status-signal and ordered-message isolation**: `CHAT_DELIVERY` / `CHAT_READ` / `CHAT_TYPING` use the concurrent `statusExecutor` pool so synchronous business RPCs do not block `CHAT_SEND` on the same connection. A full queue fails fast with `1902 SERVICE_UNAVAILABLE`.
+- **Public and internal I/O isolation**: `GatewayPushServer` (`:5149`) uses a separate `gateway-push-io` EventLoopGroup and `1MB / 4MB` write watermarks. Cluster mode requires validation of `authToken`.
+
+---
+
+## 3. Connection Lifecycle State Machine and Deadlock-Safe Lock Order
+
+Each persistent connection follows a one-way state machine in `LocalConnectionRegistry`, preventing unauthenticated connections from occupying slots indefinitely and disconnected connections from reviving:
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING : "channelActive / reserve connection slot (default limit 100,000)"
+    PENDING --> AUTHENTICATED : "four-stage authentication succeeds"
+    PENDING --> CLOSING : "15s authentication timeout / channelInactive / authentication failure"
+    AUTHENTICATED --> CLOSING : "channelInactive / KICKOFF / backpressure disconnect / GOAWAY shutdown"
+    CLOSING --> CLOSED : "tryLock releases local indexes and slot + async remote cleanup"
+    CLOSED --> [*]
+```
+
+### Key safeguards
+
+1. **TCP frame decoding DoS protection (`TcpEnvelopeDecoder`)**: The TCP frame header contains a magic number, protocol version, command type, and length. On an invalid magic number, unsupported version, excessive length, or unknown `msgType`, the decoder **skips or discards all remaining invalid bytes in one operation and closes the connection immediately**. This prevents a malicious client from sending a truncated byte stream that triggers an endless byte-by-byte decode loop.
+2. **Reserve a slot at the WS handshake (prevent quota bypass by slow connections)**: `WsServerHandler` creates a `PENDING` connection and reserves a total connection slot during `channelActive`, then schedules a disconnect after 15s if authentication has not completed. This prevents malicious clients from exhausting ports and file descriptors by connecting without sending `AUTH`.
+3. **Fixed lock order (prevent AB-BA deadlocks)**: `LocalConnectionRegistry` maintains 1,024 shards of `connectionLocks` and `userLocks`. Any operation that acquires both locks must follow the fixed order **`connectionLock -> userLock`**.
+4. **Non-blocking disconnect cleanup**: `channelInactive` triggers `removeConnectionByChannelAsync`. On the EventLoop, **`tryLock`** releases local indexes and the connection slot without blocking; only the slower Redis cleanup is submitted to `connectionCleanupExecutor` (default `max(8, CPU * 2)`). If extreme lock contention coincides with a full cleanup pool, the connection is marked `STATUS_DISCONNECTED`; the next idle scan immediately reclaims its local slot, while remote state expires naturally by TTL.
+
+---
+
+## 4. Four-Stage Authentication and Zombie-Connection Prevention
+
+The `AUTH` flow moves all slow remote I/O outside local locks. The identity recheck under lock described in section 3 prevents a connection that disconnects during slow authentication from being incorrectly registered in the route table:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant EL as Netty EventLoop
+    participant AP as authExecutor
+    participant R as Redis (Revocation/Lease/Route)
+    participant REG as LocalConnectionRegistry
+    participant GP as GatewayPushServer (remote gateway)
+
+    C->>EL: Send AUTH (with IM Token)
+    EL->>AP: Enqueue after liveness pre-check
+    Note over AP,R: Stages 1 and 2: run outside locks (hold no local locks)
+    AP->>AP: ImTokenAuthenticator verifies local HS256 signature
+    AP->>R: HMGET account/device/jti revocation watermarks
+    AP->>R: LoginLeaseStore claims global login lease (generates new generation)
+    AP->>R: Write online route online:user:v2:{userId} (TTL 600s)
+
+    Note over AP,REG: Stage 3: atomic promotion under lock
+    AP->>REG: Acquire connectionLock -> userLock
+    alt Original Channel is active and has not been rebound
+        REG-->>AP: Promote to AUTHENTICATED<br/>return same-node connections to kick
+    else Channel disconnected during authentication (zombie connection)
+        REG-->>AP: Reject promotion
+        AP-->>R: Async rollback of just-written Route and Lease (fenced by generation/connectionId)
+        AP-->>C: Skip response
+    end
+
+    Note over AP,GP: Stage 4: evict old connections asynchronously outside locks
+    AP->>GP: Send cross-node KICKOFF with target connectionId + generation
+    AP-->>C: Return to EventLoop and write AUTH success response
+```
+
+### In-place refresh on the same device (Zero-Reconnect Token Refresh) and authentication rate limiting
+
+- **Token-bucket admission control (`AuthAdmissionLimiter`)**: Rate limiting is applied before entering `authExecutor` (default 5,000/s in cluster mode). Requests over the limit immediately receive `1006 RATE_LIMITED` and the connection is closed. `channel.isActive()` is checked again before enqueueing to drop connections that disconnected while waiting.
+- **Renewal in place on the same device**: If an authenticated connection receives a new `AUTH` frame for the same `(userId, deviceId, platform)` without disconnecting, the gateway **keeps the connection open and does not kick itself**. It refreshes `sessionId` (`jti`), `tokenIssuedAtMs`, `tokenExpiresAtMs`, and `sessionValidatedAt` on `UserConnection`, then re-registers the lease and route snapshot.
+
+### What do the leases and fences protect against?
+
+| Mechanism | Storage and TTL | Protection goal and failure boundary | Fencing mechanism |
+| --- | --- | --- | --- |
+| **`LoginLeaseStore` global login lease** | Redis `online:lease:v3:{hashTag}:active/meta` | 1. Split-brain concurrent logins under same-platform kicking or multi-device limits;<br/>2. Out-of-order cross-node kick messages | Each authentication generates a monotonically increasing **`generation`**. Kicks and cleanup may delete only older connections with a generation `<=` the specified generation, never a newly reconnected connection |
+| **`RouteHeartbeat` online route** | Redis `online:user:v2:{userId}` HASH, TTL **600s** | 1. A quiet persistent connection's route expiring early and causing a message to be sent as an offline push;<br/>2. A permanent “ghost online” state after a node crash | Both Lua renewal and disconnect deletion check **`connectionId`**, preventing delayed cleanup for an old connection from deleting a new route for the same device |
+| **`sessionValidatedAt` revocation-check lease** | In-memory `UserConnection` field, valid for **60s** | Avoids querying the Redis revocation table on every `HEARTBEAT`, while ensuring a banned user or a user who changed their password loses fast-path eligibility within 60s | Combined with EventLoop reads of `volatile` state and business-command rechecks, it preserves 0-RTT heartbeat throughput while bounding permission convergence |
+| **`DeliveryDedupStore` delivery-deduplication lease** | Single-key Redis Lua, TTL **120s** + local L1 terminal-state cache | 1. Duplicate MQ delivery causing the client to receive the same message twice;<br/>2. Marking a message delivered before a failed Socket write, which would lose it | Uses two phases, `claim(ownerToken) -> Netty write -> commit/abort`, and validates `ownerToken` to prevent a late commit after timeout |
+
+---
+
+## 5. Four-Shard Jittered Redis Batch Flushing (`ShardedPeriodicBatchBuffer`)
+
+`RouteHeartbeatBuffer` (route renewal) and `LoginLeaseHeartbeatBuffer` (lease renewal) both use `ShardedPeriodicBatchBuffer`. At 100,000 connections, writing `EXPIRE` to Redis on every heartbeat (3,333+ small requests per 30s) or periodically scanning one global container (synchronized spikes at period boundaries and lock contention between reads and writes) causes latency spikes and connection-pool jitter. `ShardedPeriodicBatchBuffer` reduces write amplification with a four-stage pipeline:
+
+### 5.1 What happens without sharding, jitter, and batching?
+
+1. **Write directly to Redis**: With 100,000 connections sending a heartbeat every 30s, one node generates **3,333 QPS** of small `HMGET/EXPIRE` requests to Redis. Each request consumes Lettuce encoding work and kernel system calls.
+2. **Periodically flush one global Map**: If 100,000 connections expire at the same time, they create a **thundering-herd spike** at the 60-second mark, immediately saturating the Redis connection pool and causing business timeouts. Application threads calling `record()` also contend on the same lock as the background thread calling `flush()`.
+
+### 5.2 How does `postoffice` handle it?
+
+```mermaid
+flowchart LR
+    HB["Heartbeat fast path / 60s fallback full scan"] -->|"Hash(connectionId) % 4"| S0["Shard 0 (dedicated lock + min-heap/Map)"]
+    HB --> S1["Shard 1"]
+    HB --> S2["Shard 2"]
+    HB --> S3["Shard 3"]
+    S0 -->|"Murmur3 jitter spreads expiry times\nremove disconnected connectionId entries"| Chunk["Chunks of <= 500 entries"]
+    Chunk -->|"RedisClusterSafeBatchExecutor\ngroup EVALSHA by hashTag"| Redis[("Redis Cluster")]
+```
+
+1. **Four isolated shards**: Hash `connectionId` into four independent shards, reducing lock contention between writer threads and the periodic scanner to one quarter.
+2. **Deterministic Murmur3 jitter**: `HashMix.fmix32(connectionId.hashCode())` spreads the next renewal timestamps evenly across half of the scheduling window, eliminating synchronized renewals at period boundaries.
+3. **Filter invalid entries before writing**: Immediately before flushing, `ConnectionManager.getConnection(connId) == null` filters out disconnected entries so dead connections are not kept alive.
+4. **Chunks of at most 500 entries + `EVALSHA`**: Strictly limits each Lua batch and groups execution by Redis Cluster slot, avoiding large requests that block Redis's single thread or cause `CROSSSLOT` errors. Lua checks the `connectionId` fence before refreshing the TTL.
+5. **Periodic full-scan fallback**: For connections that actively send messages while suppressing client heartbeats, each cycle scans local active connections and queues any missing renewals, preventing the 600s route TTL from expiring silently.
+
+> **Engineering trade-off and rationale**: With very few connections on a single node (for example, &lt; 1,000), direct batching is sufficient. At the target of tens of thousands to 100,000 connections per node, four shards, jitter, and batches of 500 can reduce Redis heartbeat write QPS by **more than two orders of magnitude**, while keeping CPU and network spikes under control. This is foundational infrastructure for a high-concurrency gateway.
+
+---
+
+## 6. Connection-Level Downstream Control: Precise Kicks (`FORCE_LOGOUT`) and Graceful Drain (`SERVER_GOAWAY`)
+
+### 6.1 Multi-device login strategies (`MultiLoginStrategy`) and precise cross-node kicks
+
+`postoffice` supports four strategies for conflicting multi-device logins. Stage 3 computes which old connections on the same node must be kicked while holding the lock; stage 4 uses `KickoffCommandServiceImpl` to send precise kick commands to remote nodes:
+
+| Strategy | `code` | Kick rule |
+| --- | --- | --- |
+| `DEFAULT_NOT_KICK` | `0` | Allow all platforms online at the same time; do not kick old connections |
+| `PC_AND_OTHER` | `1` | PC connections have special protection and are not kicked; non-PC connections kick old connections of the same terminal type |
+| `SAME_TERMINAL_KICK` | `2` | Keep only the newest connection for each `PlatformType` (for example, two iOS devices) |
+| `SAME_CLASS_KICK` | `3` | Keep only one connection in each device class (mobile / PC / Web) |
+
+During cross-node kicks, the main risk is an old kick message delayed by the network arriving after a reconnect and killing the new connection. `KickoffCommandServiceImpl` and `LocalKickoffExecutor` therefore use **route lookup plus dual `connectionId + generation` fencing**:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant SRC as Initiator (new login node / admin console)
+    participant KC as KickoffCommandServiceImpl
+    participant OR as OnlineRouteService (Redis)
+    participant GP as GatewayPushServer (:5149)
+    participant LK as LocalKickoffExecutor
+    participant REG as Target gateway connection registry
+
+    SRC->>KC: kickoffByDevice / kickoffBySession / kickoffByUser
+    KC->>OR: Find the set of gatewayNode values currently hosting the target
+    alt Route points to a remote node
+        KC->>GP: Directly push KICKOFF (with connectionId + loginLeaseGeneration)
+        GP->>LK: Schedule local kick on controlExecutor
+        LK->>REG: Check connectionId and generation fences
+        alt generation matches (this is the old connection)
+            REG-->>C: Send FORCE_LOGOUT and close the channel
+        else Connection has been replaced (generation is stale)
+            LK-->>LK: Ignore the stale kick command<br/>never kill the new connection
+        end
+    else Remote push failed or route is missing
+        KC->>LK: Fall back to local cleanup<br/>raise an alert for remote node failures
+    end
+```
+
+### 6.2 Graceful node drain (`SERVER_GOAWAY(38)`)
+
+During a Kubernetes rolling deployment (`preStop`) or when operations drains a node through `ops-agent`, `PostOfficeDrainParticipant` coordinates with the authentication entry point to migrate connections without loss:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant OPS as K8s preStop / ops-agent
+    participant AUTH as AuthMessageHandler
+    participant DRAIN as PostOfficeDrainParticipant
+    participant C as Existing persistent-connection clients
+
+    OPS->>AUTH: Change node lifecycle state to DRAINING
+    Note over AUTH: Reject AUTH on new connections immediately with 1703 NODE_DRAINING, then disconnect
+    OPS->>DRAIN: onDrainStart(deadline)
+    loop 500 connections per batch, paced 200ms apart
+        DRAIN->>C: Send SERVER_GOAWAY(38) (delayMinMs=500, delayMaxMs<=15000, deadlineInMs)
+        C-->>C: After random jitter in [delayMinMs, delayMaxMs], disconnect and reconnect to a healthy node
+    end
+    OPS->>DRAIN: onStop() (shutdown cleanup)
+    DRAIN->>C: Force-close remaining connections that have not migrated
+```
+
+> **Reconnect avalanche prevention**: If the gateway directly `close()`s 100,000 connections as soon as draining begins, all clients reconnect to other nodes in the same millisecond, overwhelming `AuthAdmissionLimiter` and the `authExecutor` queue and causing cascading node drains. The gateway therefore sends `SERVER_GOAWAY(38)` in batches paced 200ms apart, spreading reconnect traffic across a jitter window measured in seconds.
+
+---
+
+## 7. Three Backpressure Defenses and Downstream Delivery Deduplication
+
+### 7.1 Three backpressure defenses: from ingress to direct memory
+
+| Defense point | Trigger and threshold | Action | Failure prevented |
+| --- | --- | --- | --- |
+| **1. In-flight ingress concurrency** (`ChatSendMessageHandler`) | A connection reaches `max-inflight-sends-per-conn` (**16** by default) for asynchronous `CHAT_SEND` requests | Reject enqueue immediately and return `1006 RATE_LIMITED` (**keep the connection open**) | Prevents a high-rate script client from filling `MessageSendPipeline` and the Kafka producer buffer |
+| **2. Slow-connection outbound watermarks** (`OutboundBackpressureHandler`) | `!channel.isActive()` or the write buffer exceeds the high watermark (default **64 KiB / 256 KiB**, `!isWritable()`) | Immediately release the direct-memory `ByteBuf` with `ReferenceCountUtil.release(msg)`, fail the write promise, and **actively close the slow connection** | Prevents a weak-network or stalled client that does not read from building an unbounded Netty outbound queue and causing host-wide direct-memory OOM |
+| **3. Bounded downstream completion pool** (`DeliveryWriteFinalizer`) | The bounded `ArrayBlockingQueue` of the `ThreadPoolExecutor` is full | Reject the task with `AbortPolicy` and log an error; **never fall back to synchronous Redis writes on the EventLoop** | Prevents Redis latency from blocking the public EventLoop; an uncommitted `claim` expires automatically after its 120s TTL |
+
+### 7.2 Downstream delivery deduplication and asynchronous finalization with `DeliveryWriteFinalizer`
+
+`OnlineDispatcherImpl`, `RedisDeliveryDedupStore`, and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant PMN as postman / DirectPush
+    participant OD as OnlineDispatcherImpl
+    participant DEDUP as RedisDeliveryDedupStore (L1 + Redis 120s)
+    participant EL as Netty EventLoop (Socket)
+    participant FIN as DeliveryWriteFinalizer (dedicated completion pool)
+
+    PMN->>OD: Send message for delivery (deliveryId, userId, deviceId)
+    OD->>DEDUP: 1. Check local L1 terminal-state cache -> on miss, Redis Lua claim
+    alt Already delivered (DELIVERED) or another thread is sending (IN_PROGRESS)
+        DEDUP-->>OD: Skip / return deduplication state
+    else Claim acquired (ACQUIRED, with ownerToken)
+        OD->>EL: 2. Write to Socket (returns ChannelFuture)
+        OD->>FIN: 3. awaitAndFinalizeAsync(writeFuture, claim, timeoutMs)
+        alt writeFuture completes before timeout
+            EL-->>FIN: Callback leaves EventLoop and is submitted to the dedicated completion pool
+            alt Write succeeds
+                FIN->>DEDUP: Atomic commit after checking ownerToken -> mark DELIVERED
+                FIN-->>PMN: Return OK
+            else Write fails (disconnect / backpressure)
+                FIN->>DEDUP: Atomic abort after checking ownerToken -> remove claim so retry/offline push is possible
+                FIN-->>PMN: Return SEND_FAILED
+            end
+        else Write is still pending after timeoutMs
+            FIN-->>PMN: Return WRITE_PENDING first
+            Note over EL,FIN: When writeFuture eventually completes, lateSettlement still commits or aborts asynchronously in the completion pool, avoiding a stuck claim
+        end
+    end
+```
+
+- **Two-phase semantics (write to Socket before `commit`)**: If `DELIVERED` is stored before writing to Socket, a full TCP write buffer or a half-open peer can cause the write to fail after the message is marked delivered. The message would then be neither retried nor sent through offline push, causing silent loss. Write asynchronously first, then `commit` or `abort` based on the terminal `ChannelFuture` state so failures can be recovered.
+- **Dedicated completion-pool isolation**: `writeFuture` callbacks run on a Netty EventLoop, while `commitAsync` callbacks run on a Lettuce I/O thread. Submitting finalization to the dedicated bounded `DeliveryWriteFinalizer` pool avoids cross-framework I/O thread deadlocks and connection-pool exhaustion.
+- **Single gateway error path**: All protocol errors go through `GatewayErrorMapper`, which builds TCP command `90` (`ProtoErrorResponse`) or WS `ProtoServerEnvelope.error`. `ErrorMessageResolver` supplies a safe English default message.
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postoffice/ARCH.md` and `server/services/postoffice/docs/DESIGN.md`
-- Wire frame format: [TCP / WebSocket Protocol Reference](/docs/reference/tcp-websocket)
+- Gateway ingress and fast heartbeat: [Gateway ingress, authentication, thread pools, and fast heartbeat](/docs/concepts/gateway-threading-heartbeat)
+- Core send pipeline: [Message send pipeline design](/docs/concepts/message-send-pipeline)
+- Wire protocol and error codes: [TCP / WebSocket Protocol Reference](/docs/reference/tcp-websocket) · [Error Codes and Recovery Contract](/docs/reference/error-codes)

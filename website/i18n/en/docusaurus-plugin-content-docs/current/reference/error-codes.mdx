@@ -1,0 +1,148 @@
+---
+title: Error Codes and Recovery
+sidebar_position: 6
+---
+
+# Error Codes and Recovery
+
+CheeseIM services exchange stable numeric codes. Protocol gateways map them to wire responses, SDKs decide how to recover, and applications localize the message. `ErrorCode` and `ErrorAction` in `common-api` define the catalog. The exported contract in `contracts/errors/error-codes.json` keeps the server, Go and TypeScript SDKs, and all four applications in sync.
+
+---
+
+## 1. Responsibilities by layer
+
+```mermaid
+flowchart LR
+    Internal["Services (postbook/postmaster/postdepot)"] -->|"BusinessException or numeric code"| Edge["Gateways (postdesk / postoffice / ops-center)"]
+    Edge -->|"HTTP JSON / TCP Cmd 90 / WS Error"| SDK["Go & TS SDKs"]
+    SDK -->|"Recover according to ErrorAction"| App["Web / Desk / Box / Ops"]
+    App -->|"Look up localized text by code"| UI["User interface"]
+```
+
+- **Services** return stable numeric codes. They do not choose a language or expose raw exception details.
+- **Protocol gateways**
+  - HTTP (`postdesk` / `ops-center`) maps the status and returns `{ code, message, requestId, fieldErrors? }`. `ErrorMessageResolver` supplies a safe message from a fixed English resource bundle.
+  - TCP and WebSocket (`postoffice`) use `GatewayErrorMapper`. TCP command `90` carries serialized `ProtoErrorResponse` bytes and a frame-header `requestId`. WebSocket uses `ProtoServerEnvelope.error` and the outer `request_id`.
+- **SDKs** use `ErrorAction` for retries, backoff, reauthentication, and reconnection. Never branch on `message` text.
+- **Applications** keep the numeric `code` and `requestId`. They try the current locale, then `en-US`, then a trusted platform message, and finally a generic local error. Changing language requires no reconnect.
+
+---
+
+## 2. Recovery actions (ErrorAction)
+
+Serialize each action by its explicit code. Enum ordinals are unstable.
+
+| Action | Code | Expected behavior | Avoid |
+| --- | --- | --- | --- |
+| `NONE` | `0` | Confirm success | Returning `0` on failure |
+| `REJECT` | `1` | Stop automatic retries and allow manual retry | Failing other messages in the conversation |
+| `BACKOFF` | `2` | Retry idempotent reads or writes with a stable `clientMsgId` using bounded backoff. Honor HTTP `Retry-After` | Changing `clientMsgId` or retrying indefinitely |
+| `REAUTHENTICATE` | `3` | Share one credential recovery attempt across callers. Return to login if it fails | Refresh loops for invalid passwords or forced logout on ordinary command errors |
+| `RECONNECT` | `4` | Follow the connection state machine and `SERVER_GOAWAY` hints | Clearing credentials unconditionally or skipping backoff |
+| `RESYNC` | `5` | Use the existing sync path for an invalid cursor (reserved) | Clearing history or rolling back watermarks |
+| `UNKNOWN` | `6` | Keep the unknown code and `requestId`. Ask the user to check the outcome | Assuming success, forcing logout, or blindly replaying the request |
+
+---
+
+## 3. Public error codes (36 entries)
+
+### 3.1 General responses
+
+| Code | Name | HTTP status | ErrorAction | Meaning |
+| --- | --- | --- | --- | --- |
+| `0` | `SUCCESS` | Original success status | `NONE` | Request succeeded |
+| `1001` | `INVALID_PARAM` | `400` | `REJECT` | Invalid parameter, binding, type, or protocol structure |
+| `1002` | `USER_NOT_FOUND` | `404` | `REJECT` | Target user does not exist |
+| `1003` | `TOKEN_INVALID` | `401` | `REAUTHENTICATE` | Existing IM token is invalid or expired |
+| `1004` | `MSG_SEND_FAILED` | `403` | `REJECT` | Blocked by a user or a global or conversation policy. The exact relationship remains private |
+| `1005` | `INTERNAL_ERROR` | `500` | `UNKNOWN` | Internal error, unclassified exception, or inconsistent result |
+| `1006` | `RATE_LIMITED` | `429` | `BACKOFF` | Request or send rate exceeds the limit |
+| `1007` | `IDEMPOTENCY_CONFLICT` | `409` | `REJECT` | The same `clientMsgId` was used with a different payload fingerprint |
+| `1008` | `MESSAGE_IN_PROGRESS` | `409` | `BACKOFF` | Another worker is processing this request. Keep its original identity |
+| `1009` | `AUTHENTICATION_FAILED` | `401` | `REJECT` | Login credentials are missing, incorrect, or replayed |
+| `1010` | `USER_BANNED` | `403` | `REJECT` | Account is banned |
+| `1011` | `MSG_CONTENT_BLOCKED` | `403` | `REJECT` | Message content violates a safety policy |
+| `1012` | `ACCESS_DENIED` | `403` | `REJECT` | Insufficient permission for the operation |
+| `1013` | `REQUEST_ALREADY_SUBMITTED` | `409` | `UNKNOWN` | The idempotency key is taken and the previous outcome is unknown |
+
+### 3.2 Groups and conversations
+
+| Code | Name | HTTP status | ErrorAction | Meaning |
+| --- | --- | --- | --- | --- |
+| `1101` | `GROUP_NOT_FOUND` | `404` | `REJECT` | Group does not exist |
+| `1102` | `GROUP_UNAVAILABLE` | `409` | `REJECT` | Group was disbanded or banned |
+| `1103` | `GROUP_NOT_MEMBER` | `403` | `REJECT` | Sender is not a member |
+| `1104` | `GROUP_MEMBER_MUTED` | `403` | `REJECT` | The sender or the entire group is muted |
+| `1105` | `GROUP_PERMISSION_DENIED` | `403` | `REJECT` | Insufficient permission to manage the group |
+| `1201` | `CONVERSATION_ACCESS_DENIED` | `403` | `REJECT` | The caller is outside the conversation or no longer has access |
+
+### 3.3 Media
+
+| Code | Name | HTTP status | ErrorAction | Meaning |
+| --- | --- | --- | --- | --- |
+| `1301` | `MEDIA_NOT_FOUND` | `404` | `REJECT` | Media object does not exist |
+| `1302` | `MEDIA_ACCESS_DENIED` | `403` | `REJECT` | Caller cannot access the media object |
+| `1303` | `MEDIA_UNAVAILABLE` | `409` | `UNKNOWN` | Media object is unavailable in its current state |
+| `1304` | `MEDIA_UPLOAD_SESSION_NOT_FOUND` | `404` | `REJECT` | Upload session is missing or expired |
+| `1305` | `MEDIA_UPLOAD_INVALID` | `400` | `REJECT` | Invalid media type, upload part, or checksum parameters |
+| `1306` | `MEDIA_STORAGE_ERROR` | `503` | `BACKOFF` | Object storage is temporarily unavailable |
+| `1307` | `MEDIA_FILE_TOO_LARGE` | `413` | `REJECT` | Upload exceeds the size limit |
+
+### 3.4 Message changes
+
+| Code | Name | HTTP status | ErrorAction | Meaning |
+| --- | --- | --- | --- | --- |
+| `1501` | `MESSAGE_REVOKE_WINDOW_EXPIRED` | `409` | `REJECT` | The time limit for revoking the message has passed |
+| `1502` | `MESSAGE_NOT_FOUND` | `404` | `REJECT` | Message is missing or outside the authorized conversation |
+| `1503` | `MESSAGE_REVOKE_FORBIDDEN` | `403` | `REJECT` | Caller cannot revoke this message |
+| `1504` | `MESSAGE_MUTATION_CONFLICT` | `409` | `BACKOFF` | Concurrent change detected. Retry with the same operation ID |
+
+### 3.5 Connections and service availability
+
+| Code | Name | HTTP status | ErrorAction | Meaning |
+| --- | --- | --- | --- | --- |
+| `1701` | `CONNECTION_NOT_AUTHENTICATED` | `401` | `RECONNECT` | Unauthenticated connection issued a command. Reconnect and authenticate |
+| `1702` | `FRAME_TOO_LARGE` | `413` | `REJECT` | Inbound frame exceeds the gateway limit |
+| `1703` | `NODE_DRAINING` | `503` | `RECONNECT` | Gateway is draining. Reconnect to a healthy node |
+| `1901` | `SERVICE_MAINTENANCE` | `503` | `BACKOFF` | Service is in read-only maintenance mode or sending is disabled globally |
+| `1902` | `SERVICE_UNAVAILABLE` | `503` | `BACKOFF` | A required downstream service is temporarily unavailable |
+
+---
+
+## 4. Protocol examples
+
+### HTTP (`postdesk` / `ops-center`)
+
+```json
+{
+  "code": 1001,
+  "message": "Invalid request parameters.",
+  "requestId": "req-7f3a9c12",
+  "fieldErrors": [
+    {
+      "field": "groupId",
+      "code": "REQUIRED"
+    }
+  ]
+}
+```
+
+- Only validation errors include `fieldErrors`. Each entry contains `{ field, code }`. Responses omit `rejectedValue`, user input, and stack traces.
+- Rate-limited responses (`1006`) retain the `Retry-After` header. Batch media authorization preserves successful URLs and adds safe `errorCode` and `errorMessage` fields only to failed items.
+
+### TCP / WebSocket (`postoffice`)
+
+When the revocation window expires (`1501`), the same request produces these responses across transports.
+
+- HTTP returns status `409` and `code = 1501`.
+- TCP command `90` and WebSocket `ProtoServerEnvelope.error` return `code = 1501` with the original `requestId`. **Ordinary business rejections leave the connection open.**
+
+---
+
+## 5. Contract generation and build checks
+
+- **Export and validate the catalog**
+  - `cd server && ./gradlew :common-api:exportErrorCatalog :common-api:verifyErrorCatalog`
+  - From the repository root, `node scripts/verify-error-gates.mjs` checks the catalog, generated SDK artifacts, and `apps/shared/i18n/errors/{en-US,zh-CN}.json`. It also checks for branches based on Chinese error text in both SDKs.
+- **Server checks** run with `:compileJava` and `:check`.
+  - `verifyErrorHandlingGates` restricts calls to `ServerEnvelope.error` in `postoffice` to `GatewayErrorMapper`, blocks raw `.getMessage()` output at the `postdesk` and `ops-center` boundaries, and rejects Chinese characters in production log templates.

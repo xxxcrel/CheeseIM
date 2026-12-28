@@ -1,0 +1,74 @@
+---
+title: Device Delivery Watermark (CHAT_DELIVERY)
+description: The device-scoped monotonic delivery-watermark ACK flow and its responsibility boundary with account-level read receipts (CHAT_READ).
+---
+
+# Device Delivery Watermark Design (CHAT_DELIVERY) <StatusBadge status="validated" />
+
+<Intro>
+In a multi-device IM system, **which device received a message** and **whether the user has read it** are fully independent dimensions. `CHAT_DELIVERY` monotonically advances the **device-level delivery watermark** for `(userId, deviceId, conversationId)`.
+</Intro>
+
+---
+
+## 1. Boundary with `CHAT_READ`
+
+| Dimension | `CHAT_DELIVERY` (device delivery watermark) | `CHAT_READ` (read receipt) |
+| --- | --- | --- |
+| **State ownership granularity** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
+| **Business semantics** | Highest `seq` successfully persisted/received by a specific device | Highest `seq` the user has read after opening the conversation (clears unread count and syncs read state across devices) |
+| **Monotonicity constraint** | A single device only advances monotonically (`GREATEST` / `$max`); devices do not overwrite each other | Monotonic across devices for the same account |
+| **Gateway execution domain** | `statusExecutor` (isolated concurrency pool; does not block `CHAT_SEND`) | `statusExecutor` |
+| **Authoritative decision service** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
+
+---
+
+## 2. End-to-End Flow and Security Validation
+
+```mermaid
+flowchart LR
+    Client["Client receives a downstream message and persists it locally"] -->|"Send CHAT_DELIVERY (conversationId, deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
+    Gateway --> Validate{"deviceId == connection.deviceId?\nAnd parameters are present, seq > 0"}
+    Validate -->|"No"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM"]
+    Validate -->|"Yes (switch to statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
+    RPC --> Postbook["postbook: monotonically advance device delivery watermark\n(GREATEST / opId idempotency)"]
+    Postbook --> Ack["Write CHAT_DELIVERY ACK (deliveredSeq)"]
+```
+
+---
+
+## 3. End-to-End Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client device D1
+    participant PO as postoffice (gateway)
+    participant SP as statusExecutor
+    participant PB as postbook (DeliveryStateService)
+    participant ST as Redis / primary store
+
+    C->>PO: CHAT_DELIVERY (convId, deviceId="D1", maxDeliveredSeq=120, opId="op-9")
+    PO->>PO: Verify authenticated state and command.deviceId == connection.deviceId
+    PO->>SP: Submit to statusExecutor (isolated from CHAT_SEND)
+    SP->>PB: Dubbo acknowledge(userId, "D1", convId, 120, "op-9")
+    PB->>ST: Check opId idempotency and monotonically advance deliveredSeq = max(old, 120)
+    ST-->>PB: Return latest watermark
+    PB-->>SP: DeliverySeqUpdate
+    SP-->>PO: Switch back to EventLoop and write CHAT_DELIVERY ACK
+```
+
+---
+
+## 4. Key Design Points
+
+1. **Strict `command.deviceId == connection.deviceId` validation**: At the gateway, the reported device ID must match the `deviceId` bound to the authenticated long connection. This prevents a client from forging another device's delivery watermark, which could cause that device to miss offline messages.
+2. **`opId` idempotency and protection against asynchronous ACK reordering**: After a client reconnects, it may resend delivery confirmations. A stable `opId`, together with the persistence layer's monotonic `GREATEST` advancement, ensures out-of-order replays cannot move the watermark backwards.
+3. **Does not block the main send path**: Dubbo RPC runs in the `statusExecutor` concurrency pool, so even a short storage delay does not cause head-of-line blocking for `CHAT_SEND` on the same connection.
+
+---
+
+## Related Documentation
+
+- Gateway threads and execution-domain isolation: [postoffice Deep Design](/docs/server/postoffice)
+- Other control signals: [Read Receipt (`CHAT_READ`)](/docs/concepts/read-receipt-flow) · [Message Revocation (`CHAT_REVOKE`)](/docs/concepts/message-revoke-flow) · [Typing State (`CHAT_TYPING`)](/docs/concepts/typing-indicator-flow)

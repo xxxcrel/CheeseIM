@@ -11,6 +11,7 @@ cd website
 npm install
 npm run start        # 启动本地预览（自动同步 docs/assets）
 npm run typecheck    # TypeScript 类型检查
+npm run check:translations  # 检查英文文档、侧栏分类和界面翻译键
 npm run build        # 生产静态构建（同时检查死链）
 npm run serve        # 预览构建产物
 ```
@@ -34,3 +35,9 @@ npm run serve        # 预览构建产物
 - 代码实现是接口与行为的唯一事实来源，禁止虚构未实现的 API、配置项或压测数据。
 - 所有功能状态通过 `<StatusBadge status="implemented | validated | experimental | planned" />` 显式区分。
 - 涉及接口、协议、配置或架构演进的 PR 请同步检查对应站点文档并执行 `npm run typecheck && npm run build`。
+
+## 双语文档与阅读布局
+
+中文文档放在 `docs/`，英文版在 `i18n/en/docusaurus-plugin-content-docs/current/` 保持相同相对路径。生产构建前自动检查缺页、空白或原样复制的文档、侧栏分类及静态界面翻译键。正文增删、术语和图表语义由中英文作者同步复核。
+
+正文阅读宽度为 48rem，顶层 Mermaid、表格、代码块与独立图片可占满文档列。宽表首列固定，表格滚动区支持键盘聚焦。桌面右侧目录在 1400px 以下默认收起，可随时展开。移动端使用页内目录。

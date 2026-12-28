@@ -5,7 +5,8 @@
   "scripts": {
     "sync-assets": "node scripts/sync-assets.mjs",
     "prestart": "npm run sync-assets",
-    "prebuild": "npm run sync-assets",
+    "check:translations": "node scripts/check-translations.mjs",
+    "prebuild": "npm run check:translations && npm run sync-assets",
     "docusaurus": "docusaurus",
     "start": "docusaurus start",
     "build": "docusaurus build",

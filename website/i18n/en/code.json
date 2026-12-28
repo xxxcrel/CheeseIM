@@ -1,4 +1,8 @@
 {
+  "doc.toc.title": { "message": "On this page" },
+  "doc.toc.collapse": { "message": "Collapse table of contents" },
+  "doc.toc.expand": { "message": "Expand table of contents" },
+  "doc.table": { "message": "Data table" },
   "home.meta.title": { "message": "CheeseIM Docs" },
   "home.meta.description": { "message": "Developer documentation for CheeseIM: modular 7-service postal-domain server architecture, Go SDK, cross-platform apps, and deployment guides." },
   "home.hero.eyebrow": { "message": "Open-Source Distributed IM · Monotonic Seq · Reliable Delivery · Multi-Device" },

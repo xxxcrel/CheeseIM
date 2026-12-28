@@ -1,28 +1,145 @@
 ---
 title: postmaster
-description: Message sequencing, batched history persistence, and tiered group fanout engine.
+description: How postmaster handles ingress batching and transactional history sequencing, consistent read views, view-readiness ABA protection, tiered group fanout, and buffered hot-state writes.
 ---
 
-# postmaster <StatusBadge status="implemented" />
+# postmaster <StatusBadge status="validated" />
 
 <Intro>
-`postmaster` consumes `INGRESS` and `GROUP_FANOUT`. It owns history transactions, history queries and group fanout. `postman` handles online delivery.
+`postmaster` is CheeseIM's core message orchestration and history adjudication service. It consumes the `INGRESS` and `GROUP_FANOUT` queues and, within a local transaction on the history store, performs **conversation sequencing, message persistence, attachment metadata persistence, and business fingerprint mapping**. After a successful commit, it orchestrates one-to-one delivery, normal-group write fanout, supergroup read-fanout hints, and read-only history queries.
 </Intro>
 
-## From ingress to delivery
+---
 
-1. Claim inbox leases in batches and recheck group send permissions. Persistent messages enter `commitBatch`. Transient messages skip history according to policy.
-2. Check identity and fingerprint, assign per-conversation sequence numbers and commit messages, upper bounds, mappings and attachment metadata in one history transaction.
-3. After commit, prepare direct conversations, update hot watermarks and publish `DELIVERY`. For normal groups, a separate `GROUP_FANOUT` consumer pages through original members who remain authorized. Supergroups use read fanout with `SEQ_NUDGE` hints.
-4. For batches requiring publication, complete the corresponding inbox entries after downstream acknowledgements. Replay after a post-commit interruption recovers the original snapshot, sequence number and membership version.
+## 1. Architectural Role and Collaborator Boundaries
 
-## Dependencies & Probes
+Within the seven-service split, `postmaster` makes the durable-state decisions between “Broker acceptance ACK” and “online delivery”:
 
-- Storage domains: `cheeseim.storage.enabled-domains: business,history`
-- Queue consumer groups: `postmaster-ingress`, `postmaster-group-fanout`
-- Dubbo and management probe ports are configurable (`readiness` checks `readinessState,storage,redis`)
+| Core component | Responsibility boundary |
+| --- | --- |
+| `IngressEventListener` | Consumes `INGRESS` (`batchSize=500, groupByKey=false`), coordinating deduplication, aggregated group authorization, policy routing, `commitBatch`, and deterministic failed-index convergence |
+| `IngressInboxCoordinator` | Centralizes batch `claim` operations on `IngressMessageInboxStore`, `CONFLICT` prefix retention and suffix release, re-entry after waiting for active leases, and exception-safe cleanup |
+| `ConversationViewReadyCoordinator` | Coordinates one-to-one batch and normal-group `conv:view_ready` probe reservations (`P:*`), concurrent deletion protection with `DEL:*`, and CAS readiness writes |
+| `IngressHotStateUpdater` | Maintains seq-aware hot unread increments for one-to-one messages, triggers asynchronous persistence through `UserMaxSeqPersistenceWriter`, and advances group conversation publication progress |
+| `IngressPostCommitFanoutCoordinator` | After transaction commit, aggregates `DELIVERY` publication (one-to-one/notifications), `GROUP_FANOUT` publication (normal groups), or triggers `SuperGroupSeqNudgeService` (supergroups) |
+| `GroupFanoutEventListener` | Consumes `GROUP_FANOUT` and pages fanout to `DELIVERY` using the message's original `membershipVersion` intersected with current permissions |
+| `MessageHistoryQueryServiceImpl` | Uses the consistent read-view bound from `findCommittedMaxSeq` to cap history pages, authorize attachments, perform bounded catch-up pulls, and calculate exact unread counts |
+| `MessageMutationServiceImpl` | Handles the two-minute `CHAT_REVOKE` time-window check, idempotent mutation persistence, hot unread invalidation, and incremental `conversation_control_event` synchronization |
+
+```mermaid
+flowchart LR
+    MQ["Kafka INGRESS\n(batchSize=500, groupByKey=false)"] --> IEL["IngressEventListener"]
+    IEL --> INBOX["IngressInboxCoordinator\n(claim / wait / release)"]
+    IEL --> HIST["MessageHistoryRepository.commitBatch\n(local transaction row locks + ConversationSeqAllocator)"]
+    HIST --> VIEW["ConversationViewReadyCoordinator\n(P:* probe + DEL:* protection + CAS)"]
+    HIST --> HOT["IngressHotStateUpdater\n(hot unread Lua + UserMaxSeqPersistenceWriter)"]
+    HIST --> FANOUT["IngressPostCommitFanoutCoordinator"]
+    FANOUT -->|"one-to-one / notification"| DEL["Kafka DELIVERY"]
+    FANOUT -->|"normal group (<= 500)"| GF["Kafka GROUP_FANOUT"]
+    FANOUT -->|"supergroup (> 500)"| NUDGE["SuperGroupSeqNudgeService\n(lightweight SEQ_NUDGE)"]
+    GF --> GFEL["GroupFanoutEventListener\n(group_member_epoch paging)"]
+    GFEL --> VIEW
+    GFEL --> DEL
+```
+
+---
+
+## 2. `INGRESS` Batching and Atomic Sequencing in the History Transaction
+
+`IngressEventListener` consumes whole batches with `groupByKey=false` to combine history commits across conversations and authorization queries where possible, while strictly preserving each message's original in-batch index (`originalIndex`):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant K as Kafka INGRESS
+    participant IEL as IngressEventListener
+    participant IB as IngressInboxCoordinator
+    participant PB as postbook (authorization / conversations)
+    participant DB as History store (commitBatch)
+    participant CV as ConversationViewReadyCoordinator
+    participant FC as IngressPostCommitFanoutCoordinator
+
+    K->>IEL: Deliver whole batch (filter nulls, single-pass dedup by serverMsgId)
+    IEL->>IB: Batch claim ingress inbox
+    Note over IB: Skip completed items<br/>locate earliest conflict index and release suffix<br/>wait and re-enter for active leases
+    IEL->>PB: One batch authorization call by (groupId, unique senderIds)
+    Note over IEL: If current authorization rejects but a committed mapping with the same fingerprint exists, mark replayOnly and restore the original snapshot
+    IEL->>DB: Build HistoryCommitInput and batch commitBatch
+    Note over DB: Lock rows by conversation order in the history transaction -> ConversationSeqAllocator assigns sequences -> atomically commit history/mappings/attachments
+    alt HistoryIdentityConflictException(originalIndex) occurs
+        IEL->>IEL: First complete the healthy prefix before the conflict index, then isolate the conflict item and release suffix leases
+    end
+    IEL->>CV: Check and, if needed, create conversation views that are not ready (Strictly before hot state / delivery)
+    IEL->>IEL: IngressHotStateUpdater updates seq-aware hot unread counts and triggers asynchronous watermark persistence
+    IEL->>FC: Publish DELIVERY / GROUP_FANOUT (or supergroup SEQ_NUDGE)
+    FC-->>IB: Complete the corresponding inbox execution segment after obtaining queue ACK
+```
+
+### Core Invariants
+
+1. **One conversation-sequence allocation path**: `ConversationSeqAllocator` runs only as a stateless calculator inside the history-store local transaction in `MessageHistoryRepository.commitBatch`. The transaction locks rows in conversation order, batch-assigns sequences from the locked upper bounds, and atomically commits message history, attachment metadata, and `MessageIdMapping`. There is no independent Redis range preallocation or exposure of uncommitted numbers across transactions.
+2. **Failure convergence and no silent message loss**:
+   - If the process crashes after `commitBatch` succeeds but before the `inbox` is marked complete, queue replay enters `commitBatch` again and finds the existing mapping with the same fingerprint. It restores the original `serverMsgId`, timestamp, `seq`, and `membershipVersion` without allocating a second `seq`; downstream duplicate delivery is absorbed idempotently by `postoffice`'s `DeliveryDedupStore`.
+   - If group authorization rejects an item before the in-batch conflict index, converge first at the earlier original position and complete the healthy prefix, then throw `BatchMessageProcessingException.nonRetryable(originalIndex, ...)` to isolate the poison message.
+
+---
+
+## 3. Lazy Conversation-View Initialization and `DEL:*` ABA Protection
+
+Conversation-view creation is decoupled from `seq == 1`. `ConversationViewReadyCoordinator` coordinates readiness through Redis tokens at `conv:view_ready:{conversationId}` (default TTL 600s):
+
+```mermaid
+flowchart TD
+    CHK["Batch-check conv:view_ready:{convId}"] --> HIT{"Ready state found?"}
+    HIT -->|"one-to-one R / normal group R:ver"| SKIP["Skip with zero Dubbo RPCs"]
+    HIT -->|"observed DEL:* (deletion in progress)"| BLOCK["Do not write readiness; skip if needed"]
+    HIT -->|"cold miss (null)"| PROBE["Atomic short-TTL probe reservation P:<uuid>\nprevents null->R ABA after deletion-token eviction"]
+    PROBE --> RPC["Batch ensureSingleChatConversations for one-to-one\nor full-page confirmation by GroupFanoutEventListener for normal groups"]
+    RPC --> CAS["Lua CAS: write R / R:ver only if token is still P:<uuid> and is not DEL:*\n(normal groups must not overwrite a higher version with a lower one)"]
+```
+
+- **Zero RPCs for hot conversations**: Most messages find `R` or `R:<membershipVersion>`, avoiding the `postbook` conversation-creation RPC entirely.
+- **Independent state and page-break constraints**: `g:` and `ng:` track readiness independently. A normal group is marked `R:<membershipVersion>` only after `GroupFanoutEventListener` confirms the member view across every page from the first page with no unexpected missing data; a pagination break that needs resumption must not mark it ready. `SUPER_GROUP`, `NOTIFICATION` (`n:`), and transient messages do not create views.
+
+---
+
+## 4. Tiered Group Fanout: `NORMAL_GROUP` vs `SUPER_GROUP`
+
+During aggregated authorization, group messages are routed by `GroupTypeEnum` to keep large-group write fanout from overwhelming the `INGRESS` consumer thread:
+
+```mermaid
+flowchart LR
+    IN["IngressEventListener\n(split by canonicalId + membershipVersion)"] --> TYPE{"GroupTypeEnum?"}
+    TYPE -->|"NORMAL_GROUP (<= 500 members)"| JOB["Publish GROUP_FANOUT (key=g:{groupId})\nup to 50 messages / 512 KiB per task (768 KiB wire limit)"]
+    JOB --> WORKER["GroupFanoutEventListener\npage group_member_epoch at original membershipVersion\nand intersect with current authorization"]
+    WORKER -->|"<= 1 page (default 200 / 500 members)"| FAST["In-memory direct-send fast path, no DB job-state writes"]
+    WORKER -->|"> 1 page"| LEASE["group_fanout_job lease + generation fencing\nthree-part page cursor checkpoint for resumable paging"]
+    FAST --> DEL["MessageProducer.publishForTargets\nbatch DELIVERY in groups of 1,000 (key=g:{groupId}:{memberId})"]
+    LEASE --> DEL
+
+    TYPE -->|"SUPER_GROUP (> 500 members)"| READ["Persist history only + advance conversation maxSeq (read fanout)"]
+    READ --> NUDGE["SuperGroupSeqNudgeService\ncoalesce highest seq per group + push SEQ_NUDGE in controlled window slices"]
+```
+
+- **Write fanout (`NORMAL_GROUP`)**: `INGRESS` does not load the group member list or perform $O(N)$ watermark updates. `GroupFanoutEventListener` provides an in-process short-TTL cache for immutable member-page snapshots keyed by `(groupId, membershipVersion, cursor, pageSize)`. `MessageProducer.publishForTargets` replaces only `receiverId` through the Protobuf builder to avoid deep copies, and delivery key `g:{groupId}:{memberId}` preserves strict ordering for each member in a group.
+- **Read fanout (`SUPER_GROUP`)**: Messages do not enter `GROUP_FANOUT` or `DELIVERY`. `SuperGroupSeqNudgeService` coalesces the highest sequence number per group within a window and resumes through the tail members under control. Even if an online hint is lost, clients can discover the latest message through conversation-sync watermarks.
+
+---
+
+## 5. Consistent Read Views, Buffered Hot-State Writes, and Control Changes
+
+1. **Consistent read view (`MessageHistoryQueryServiceImpl`)**:
+   `pullMessagesPageBySeqRange` reads `findCommittedMaxSeq` from the same history store and uses it as the reliable upper bound for `endSeq` (if a request is ahead, it returns `completed=false`). Combined with `max(minSeq, deletedSeq)`, `visibleVersionRanges` (an empty set fails closed), and revoke overlays, this ensures cross-client pagination neither skips messages nor exposes uncommitted gaps early.
+2. **Seq-aware hot unread state and asynchronous persistence (`IngressHotStateUpdater` + `UserMaxSeqPersistenceWriter`)**:
+   - Redis hot-state advancement receives `minBatchSeq` and recipient `unreadSeqs` after excluding the sender and recipients with `needUnreadCount=false`. Lua counts only new recipient messages where `seq > currentMaxSeq` to resist replay. Cold unread state is initialized only when `minBatchSeq == 1`; otherwise history recomputation handles it.
+   - `UserMaxSeqPersistenceWriter` uses `ShardedAsyncBatchWriter` to aggregate the maximum watermark by `userId` bucket and perform monotonic batch upserts (`GREATEST` / `$max`). Its shutdown drain wait is capped at 5s to match the Kubernetes graceful-exit window.
+3. **Message mutations and typing-state boundary**:
+   - Revocation (`MessageMutationServiceImpl`) checks the 120s time window, idempotently writes `message_mutation(REVOKED)`, batch-invalidates hot unread counts, and appends a `conversation_control_event` retained for 7 days (see [Message Revocation Flow](/docs/concepts/message-revoke-flow)).
+   - Typing state (`TypingStateServiceImpl`) uses pure Redis `SET NX EX` throttling for broadcasts. The default normal-group member limit is 100; supergroups are disabled (see [Typing Indicator Flow](/docs/concepts/typing-indicator-flow)).
+
+---
 
 ## Related Documentation
 
 - Authoritative design sources: `server/services/postmaster/ARCH.md` and `server/services/postmaster/docs/DESIGN.md`
-- Sequencing design: [Message Lifecycle, Sequencing & ACK](/docs/concepts/message-lifecycle)
+- Related mechanisms: [Message Send Pipeline](/docs/concepts/message-send-pipeline) · [Message Lifecycle and Sequencing](/docs/concepts/message-lifecycle) · [Message Revocation Flow](/docs/concepts/message-revoke-flow)

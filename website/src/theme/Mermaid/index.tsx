@@ -52,7 +52,7 @@ function parseSvgSize(svgMarkup: string): SvgSize | null {
 }
 
 /**
- * 为全屏副本重写 SVG 内部 id 与引用，避免与正文内联 SVG 的 defs/marker 发生 ID 冲突导致箭头消失。
+ * 隔离正文、全屏副本与 Mermaid 临时画布的 ID，防止重绘时清除已挂载的图或串用箭头标记。
  */
 function scopeSvgIds(svgMarkup: string, prefix: string): string {
   const ids = new Set<string>();
@@ -77,8 +77,9 @@ function scopeSvgIds(svgMarkup: string, prefix: string): string {
   return scoped;
 }
 
-function clampZoom(value: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
+// 超宽图允许缩至实际适配比例，避免点击缩小时反而放大到默认下限。
+function clampZoom(value: number, fit = MIN_ZOOM): number {
+  return Math.min(MAX_ZOOM, Math.max(Math.min(MIN_ZOOM, fit), Math.round(value * 100) / 100));
 }
 
 function applySvgDimensions(container: HTMLDivElement | null, size: SvgSize | null, scale: number) {
@@ -163,8 +164,7 @@ function MermaidModal({
     const padding = 56;
     const availW = Math.max(240, stage.clientWidth - padding);
     const availH = Math.max(200, stage.clientHeight - padding);
-    const ratio = Math.min(availW / svgSize.width, availH / svgSize.height, 1.35);
-    return clampZoom(ratio);
+    return Math.min(availW / svgSize.width, availH / svgSize.height, 1.35);
   }, [svgSize]);
 
   useEffect(() => {
@@ -185,7 +185,7 @@ function MermaidModal({
       } else if (event.key === '+' || event.key === '=') {
         setScale((s) => clampZoom(s + ZOOM_STEP));
       } else if (event.key === '-') {
-        setScale((s) => clampZoom(s - ZOOM_STEP));
+        setScale((s) => clampZoom(s - ZOOM_STEP, computeFitScale()));
       } else if (event.key === '0') {
         setScale(computeFitScale());
         setOffset({ x: 0, y: 0 });
@@ -206,11 +206,11 @@ function MermaidModal({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
       const delta = event.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
-      setScale((s) => clampZoom(s + delta));
+      setScale((s) => clampZoom(s + delta, computeFitScale()));
     };
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [computeFitScale]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
@@ -275,7 +275,7 @@ function MermaidModal({
               type="button"
               className={styles.toolBtn}
               title={labels.zoomOut}
-              onClick={() => setScale((s) => clampZoom(s - ZOOM_STEP))}>
+              onClick={() => setScale((s) => clampZoom(s - ZOOM_STEP, computeFitScale()))}>
               −
             </button>
             <span className={styles.zoomBadge}>{Math.round(scale * 100)}%</span>
@@ -340,6 +340,8 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const svgHostRef = useRef<HTMLDivElement | null>(null);
 
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const inlineSvg = useMemo(() => scopeSvgIds(renderResult.svg, `inline-${uid}-`), [renderResult.svg, uid]);
   const svgSize = useMemo(() => parseSvgSize(renderResult.svg), [renderResult.svg]);
 
   const [containerWidth, setContainerWidth] = useState(0);
@@ -380,7 +382,7 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
     if (!svgSize || containerWidth <= 0) {
       return 1;
     }
-    return clampZoom(Math.min(1, containerWidth / svgSize.width));
+    return Math.min(1, containerWidth / svgSize.width);
   }, [svgSize, containerWidth]);
 
   const effectiveScale = manualScale ?? fitScale;
@@ -435,7 +437,7 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
 
   return (
     <>
-      <div className={styles.mermaidCard}>
+      <div className={`${styles.mermaidCard} cheese-diagram`}>
         <div className={styles.toolbar}>
           <span className={styles.hintText}>
             {isOverflowing ? labels.dragHint : ''}
@@ -445,7 +447,7 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
               type="button"
               className={styles.toolBtn}
               title={labels.zoomOut}
-              onClick={() => setManualScale(clampZoom(effectiveScale - ZOOM_STEP))}>
+              onClick={() => setManualScale(clampZoom(effectiveScale - ZOOM_STEP, fitScale))}>
               −
             </button>
             <span className={styles.zoomBadge}>{Math.round(effectiveScale * 100)}%</span>
@@ -491,7 +493,7 @@ function MermaidRenderResult({ renderResult }: { renderResult: RenderResult }): 
             ref={svgHostRef}
             className={`${MermaidContainerClassName} ${styles.svgHost}`}
             // eslint-disable-next-line react/no-danger
-            dangerouslySetInnerHTML={{ __html: renderResult.svg }}
+            dangerouslySetInnerHTML={{ __html: inlineSvg }}
           />
         </div>
       </div>

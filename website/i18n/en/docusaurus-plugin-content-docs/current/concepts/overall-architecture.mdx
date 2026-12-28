@@ -1,37 +1,112 @@
 ---
-title: Overall Architecture
-description: CheeseIM server layered topology, 20-module dependency boundaries, core invariants, and high-concurrency positioning.
+title: Architecture and Postal Services
+description: How CheeseIM separates control and real-time traffic across seven services, 23 Gradle modules, and three deployment modes.
 ---
 
-# Overall Architecture <StatusBadge status="validated" />
+# Architecture and Postal Services <StatusBadge status="validated" />
 
 <Intro>
-The CheeseIM server uses a 20-module layered Gradle architecture enforced by 6 build-time architecture boundary gates that safeguard module dependency directions, storage port isolation, and domain purity.
+CheeseIM separates the **control plane** (HTTP and RPC) from the **real-time data plane** (TCP, WebSocket, and asynchronous processing). Seven services divide the work of a postal system. Seven build checks enforce the dependency boundaries of 23 Gradle modules.
 </Intro>
 
 <YouWillLearn>
-- Layer assignments and dependency constraints across the 17 Java submodules
-- Why the business layer is decoupled from concrete storage engines
-- Which critical boundaries are protected by build-time architecture gates
+- Which requests use each plane
+- How the seven services divide responsibilities and which ones run without database connections
+- How seven build checks enforce the boundaries of 23 Java modules
+- When to use `all-in-one`, `standalone`, and `cluster`
 </YouWillLearn>
 
-## Server Architecture Overview
+## 1. Control and real-time data planes
 
-![CheeseIM Server Architecture Overview](/diagrams/cheeseim-architecture.en.svg)
-
-## 17-Module Layered Matrix
-
-| Layer | Modules | Core Responsibilities |
+| Dimension | Control plane | Real-time data plane |
 | --- | --- | --- |
-| **Shared Contract Layer** | `common-api`, `common-core` | Domain models, RPC interfaces, Protobuf protocol source (`message_protocol.proto`), storage/queue/state port SPIs, and sequence allocation core |
-| **Config & Infrastructure Layer** | `config`, `infra-queue`, `infra-state` | Layered configuration, Kafka/Chronicle queue adapters with poison-pill isolation, Redis Cluster zero-`CROSSSLOT` batch execution, and single-flight caching |
-| **Pluggable Storage Layer** | `storage-jdbc`, `storage-postgres`, `storage-mysql`, `storage-mongo` | Primary PostgreSQL implementation (jOOQ + 32-way partitioning / Citus), MySQL 8.0+ and MongoDB extension adapters, and shared TCK |
-| **Seven Postal-Domain Services** | `postdesk`, `postbook`, `postdepot`, `postoffice`, `postmaster`, `postman`, `postbox` | Control-plane entrypoint, social & conversation logic, TCP/WS gateway, sequencing/persistence/group fanout, batched direct push & control compensation, zero-DB offline push |
-| **Runtime & Operations** | `bootstrap-all`, `ops-cli` | Single-JVM full-stack dev runner, standalone Kafka DLT inspection and controlled redrive CLI |
+| **Protocols** | HTTP/JSON and Dubbo RPC | Binary Protobuf over TCP or WebSocket |
+| **Services** | `postdesk` → `postbook` / `postdepot` | `postoffice` → `postmaster` → `postman` → `postbox` for offline push |
+| **Operations** | Issue tokens, manage users, friends, blocklists and groups, sync conversations, fetch history, and provide HTTP fallbacks for read receipts and revocation | Send messages, acknowledge broker acceptance, push to devices, acknowledge delivery, send typing indicators, and force sign-out |
+| **Scaling** | Stateless replicas use caching, batched queries, and aggregation | Stateful connections and partitioned queues use backpressure, frame batching, and fault isolation |
 
-## Architectural Hard Constraints (Automated Build-Time Gates)
+```mermaid
+flowchart LR
+    subgraph Clients["Clients and SDKs"]
+        Web["CheeseWeb (React 19 / WS)"]
+        Desk["CheeseDesk (Go Core + Wails / TCP)"]
+        Box["CheeseBox (Go TUI / TCP)"]
+        SDK["Go / TS SDK"]
+    end
 
-`server/build.gradle` enforces 6 build-time boundary verification tasks so ongoing changes cannot erode layer isolation:
+    subgraph Control["Control plane"]
+        API["postdesk (HTTP)"]
+        BIZ["postbook (Dubbo)"]
+        DEP["postdepot (Dubbo)"]
+    end
+
+    subgraph Realtime["Real-time data plane"]
+        PO["postoffice (TCP / WS)"]
+        Q["QueueAdapter (Kafka / Chronicle)"]
+        PM["postmaster (Seq / History / Fanout)"]
+        PN["postman (Direct Push)"]
+        PB["postbox (Offline Push)"]
+    end
+
+    subgraph Data["State and storage"]
+        Redis["Redis (Route / Dedup / RateLimit)"]
+        DB["PostgreSQL (primary) / MySQL / MongoDB"]
+    end
+
+    Clients -->|HTTP JSON| API
+    API -->|Dubbo| BIZ
+    API -->|Dubbo| DEP
+    BIZ --> DB
+    BIZ --> Redis
+
+    Clients -->|Binary Protobuf| PO
+    PO -->|INGRESS| Q
+    Q --> PM
+    PM --> Redis
+    PM --> DB
+    PM -->|DELIVERY| Q
+    Q --> PN
+    PN -->|Direct Push| PO
+    PN -->|OFFLINE_PUSH| Q
+    Q --> PB
+```
+
+## 2. Seven postal services
+
+| Role | Service | Responsibilities | Storage |
+| --- | --- | --- | --- |
+| **Front desk** | `postdesk` | Handles client (`/api/im/**`) and server (`/api/server/**`) HTTP traffic, stateless HS256 verification, two-tier rate limiting, idempotency, and response aggregation | Redis only |
+| **Directory** | `postbook` | Manages users, friendships, blocklists, groups, incremental sync, delivery and read watermarks, and uncached permission checks | Business storage and Redis |
+| **Parcel depot** | `postdepot` | Manages direct media transfers, S3 and local storage, file signature checks, conversation access, asynchronous thumbnails, and orphan cleanup | Business and object storage, Redis |
+| **Post office** | `postoffice` | Authenticates TCP/WS connections, maintains online routes, accepts `CHAT_SEND`, and delivers `CHAT_RECV` | Redis only |
+| **Sorting office and archive** | `postmaster` | Consumes `INGRESS`, assigns sequence numbers and stores messages in one history transaction, then schedules delivery and group fanout after commit | History and business storage, Redis |
+| **Courier** | `postman` | Consumes `DELIVERY`, looks up `RouteSnapshot.gatewayNode` in batches, pushes batched frames over the internal network, and schedules offline push when needed | Redis and business storage for control event recovery |
+| **Mailbox** | `postbox` | Consumes `OFFLINE_PUSH` and sends notifications through APNs, FCM, Huawei, Xiaomi, and JPush for each device | Redis only |
+
+### Isolation and scaling
+
+1. **Failure isolation.** Each push provider has its own concurrency limit in `postbox`. Object storage calls run in `postdepot`, outside gateway connection handling and message sequencing.
+2. **Database connections.** Scaling `postdesk`, `postoffice`, or `postbox` adds no database connection pools.
+3. **Independent scaling.** Add `postoffice` replicas (StatefulSet) for connections, `postmaster` replicas and Kafka partitions for writes, `postman` workers for direct delivery, and `postbox` workers for offline peaks.
+
+<Pitfall title="Online delivery and offline notifications">
+- `postman` looks up routes in Redis, pushes to `postoffice`, recovers control events, and emits `OFFLINE_PUSH` for offline recipients.
+- `postbox` calls provider SDKs and manages device tokens.
+</Pitfall>
+
+## 3. Module boundaries and build checks
+
+![CheeseIM server architecture](/diagrams/cheeseim-architecture.en.svg)
+
+| Layer | Modules | Responsibilities |
+| --- | --- | --- |
+| **Shared contracts** | `common-api`, `common-core`, `ops-api` | Domain and operations contracts, RPC interfaces, Protobuf definitions (`message_protocol.proto`), storage, queue and state interfaces, and sequencing |
+| **Infrastructure** | `config`, `infra-queue`, `infra-state`, `ops-agent` | Configuration overlays, Kafka and Chronicle adapters, poison message isolation, Redis Cluster batching across slots, single-flight caching, and operations agent |
+| **Storage** | `storage-jdbc`, `storage-postgres`, `storage-mysql`, `storage-mongo`, `object-storage-local`, `object-storage-s3` | PostgreSQL (jOOQ, 32 partitions / Citus), MySQL 8.0+ and MongoDB adapters, shared conformance tests, local and S3 object storage |
+| **Postal services** | `postdesk`, `postbook`, `postdepot`, `postoffice`, `postmaster`, `postman`, `postbox` | HTTP, business logic, media, gateway, sequencing and fanout, direct delivery, and offline push |
+| **Runtime and operations** | `bootstrap-all`, `ops-cli`, `ops-center` | Single-JVM development, DLT operations, and internal administration |
+
+`server/build.gradle` defines seven architecture checks.
 
 1. `verifyBusinessStorageArchitectureBoundary`: Forbids domain and business services from directly depending on `org.jooq.*`, `org.springframework.jdbc.*`, or `org.springframework.data.mongodb.*`.
 2. `verifyHistoryArchitectureBoundary`: Isolates message history storage implementations so history writes never leak into business services.
@@ -39,14 +114,15 @@ The CheeseIM server uses a 20-module layered Gradle architecture enforced by 6 b
 4. `verifyStateArchitectureBoundary`: Constrains Redis keyspace usage and state access boundaries.
 5. `verifyModuleDependencyGraphBoundary`: Prevents circular dependencies and illegal cross-layer module references.
 6. `verifyPackageOwnershipBoundary`: Enforces package ownership and centralized management of shared contracts.
+7. `verifyObjectStorageArchitectureBoundary` isolates object storage implementations from business logic.
 
-## Capacity Positioning & Honest Baselines
+## 4. Deployment modes and capacity
 
-- **Architectural Target**: All seven services and infrastructure layers are engineered for million-DAU throughput and isolation (including dedicated `authExecutor`, transactional sequencing and batch commits, batched direct push, AIMD circuit breaking, PostgreSQL 32-way partitioning / Citus, and production Helm manifests).
-- **Measured Baselines**: Single-host 10k TCP persistent connections (PostgreSQL 17 `all-in-one` and historical six-service MongoDB topology) and distributed dual-gateway Chaos fault-injection tests have been completed and verified; see evidence in [Monitoring, Benchmarks & Baselines](/docs/guides/monitoring-benchmarks).
-- **Pending Multi-Node Verification**: 100k–1M real multi-node Linux Epoll persistent connection load tests, large-group mixed workloads, and vendor offline push latency jitter tests must be executed independently on target clusters—**single-host numbers are never linearly extrapolated**.
+The active configuration sets `cheeseim.runtime.mode`.
 
-<Recap>
-- The 17 modules achieve pluggable decoupling across queue, state, and storage layers through `common-core` port SPIs.
-- Six Gradle architecture gates continuously guard dependency directions and storage isolation during compilation and testing.
-</Recap>
+1. **`all-in-one`** runs all seven services in one JVM with Chronicle Queue and Dubbo `injvm`. Use `:bootstrap-all:bootRun` for local integration and end-to-end regression tests.
+2. **`standalone`** starts modules independently with local configuration, Consul discovery, and remote Dubbo calls for service-level debugging.
+3. **`cluster`** applies the cluster profile with Kafka, Redis Cluster or Sentinel, PgBouncer and PostgreSQL (or an alternative storage cluster), and multichannel batched internal push.
+
+- **Measured.** [Monitoring and benchmarks](/docs/guides/monitoring-benchmarks) covers single-host 10,000-connection TCP runs with PostgreSQL in both topologies, historical six-service MongoDB runs, and distributed dual-gateway fault injection.
+- **Pending.** Test 100,000 to one million Linux Epoll connections across hosts, mixed large-group workloads, and variable provider latency on the target cluster. **Single-host results cannot predict cluster capacity by linear extrapolation.**

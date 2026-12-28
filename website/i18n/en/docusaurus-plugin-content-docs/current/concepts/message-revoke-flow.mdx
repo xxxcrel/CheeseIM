@@ -1,0 +1,86 @@
+---
+title: Message Revocation Flow (CHAT_REVOKE)
+description: Revocation flow design based on persisted message mutations, a two-minute time window, cross-conversation protection, and incremental synchronization of control events.
+---
+
+# Message Revocation Flow Design (CHAT_REVOKE) <StatusBadge status="validated" />
+
+<Intro>
+Message revocation is a **strong state-change control signal**. Unlike transient `CHAT_TYPING`, revocation requires authoritative validation, persisted mutation, hot unread-count correction, online broadcast, and incremental synchronization of offline control events so that online and offline devices eventually see the same revoked state.
+</Intro>
+
+---
+
+## 1. Core Design Constraints
+
+1. **One decision path, same cause and code across all three entry points**: Whether a client requests revocation over the persistent connection with `CHAT_REVOKE` (`postoffice`) or over HTTP (`postdesk`), the request ultimately goes through `postmaster`'s `MessageMutationServiceImpl.revoke(...)`, which returns the same numeric `ErrorCode` values (`1501`, `1502`, `1503`, `1504`, `1201`).
+2. **Do not use error codes to probe other conversations**: If the target message is outside the authorized conversation (`conversationId` does not match) or does not exist, always return `1502 MESSAGE_NOT_FOUND`. Never reveal whether that `serverMsgId` exists in another conversation.
+3. **Two-minute window and idempotent retries**: The default revocation window is 120 seconds (configurable). A deterministic mutation ID (`{serverMsgId}:REVOKED`) is used for an idempotent upsert to `message_mutation`. Repeated requests return the same success snapshot, while concurrent conflicts return `1504 MESSAGE_MUTATION_CONFLICT`.
+
+---
+
+## 2. End-to-End Flow
+
+```mermaid
+flowchart TD
+    Client["Client requests CHAT_REVOKE (TCP/WS or HTTP)"] --> Entry["postoffice (BusinessMessageExecutor shard)\nor postdesk (HttpErrorMapper)"]
+    Entry -->|"Dubbo (retries=0)"| Mutation["postmaster: MessageMutationServiceImpl.revoke"]
+    Mutation --> Auth["1. Check conversation membership and access (CONVERSATION_ACCESS_DENIED 1201)"]
+    Auth --> Lookup["2. Look up history by serverMsgId\nmissing or another conversation -> MESSAGE_NOT_FOUND (1502)"]
+    Lookup --> Check["3. Check sender/admin permission (1503) and 120s window (1501)"]
+    Check --> Upsert["4. Idempotent upsert message_mutation(REVOKED)\ncreate stable mutationId = serverMsgId:REVOKED"]
+    Upsert --> Unread["5. Batch-invalidate hot unread caches for targets other than the sender"]
+    Unread --> EventLog["6. Append conversation_control_event (retain 7 days)\none batched write: appendPartitioned -> appendBatch"]
+    EventLog --> Dispatch{"More than 16 target users online?"}
+    Dispatch -->|"<= 16 users"| SyncPush["Synchronously dispatch online notifications with dispatchBatch"]
+    Dispatch -->|"> 16 users"| AsyncPush["Asynchronously dispatch online notifications in batches"]
+```
+
+---
+
+## 3. End-to-End Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C1 as Sender client
+    participant PO as postoffice (gateway)
+    participant PM as postmaster (MessageMutationService)
+    participant DB as Primary storage (History / Mutation / ControlEvent)
+    participant R as Redis (hot unread cache)
+    participant PMN as postman / postoffice
+    participant C2 as Recipient client
+
+    C1->>PO: CHAT_REVOKE (conversationId, serverMsgId, reason)
+    PO->>PO: Route to the BusinessMessageExecutor shard for this connection
+    PO->>PM: Dubbo revoke(userId, conversationId, serverMsgId, reason)
+    PM->>DB: Look up history message and conversation ownership
+    PM->>PM: Check operation permissions and 120s window
+    PM->>DB: Idempotent upsert of message_mutation (REVOKED)
+    PM->>R: invalidateUnreadBatch for target hot unread state
+    PM->>DB: appendBatch conversation_control_event
+    PM-->>PO: Return MessageMutationResult (mutationVersion, revokedAt)
+    PO-->>C1: Write CHAT_REVOKE ACK (or GatewayErrorMapper error code)
+    PM->>PMN: Coalesce and dispatch online revocation notifications (async for >16 users)
+    PMN-->>C2: Online device replaces the message with “revoked”
+    Note over C2,PM: If C2 is offline, fetch incremental changes after reconnect using the composite cursor (createdAt, mutationId)
+```
+
+---
+
+## 4. Key Mechanisms
+
+- **Ordered execution shards preserve local causal order**:
+  Revocation often follows `CHAT_SEND` immediately. Serial execution in the `BusinessMessageExecutor` shard selected by `channel.id()` preserves the inbound order when the same client sends a message and then immediately revokes it.
+- **Seven-day control-event retention and cursor-based incremental sync**:
+  Revocation events are retained in `conversation_control_event` for 7 days. After reconnect, an offline client incrementally fetches revocation changes using the composite cursor `(createdAt, mutationId)`; conversation membership is checked as well. This recovers missed online notifications. For history older than the retention period, history queries return the revoked state directly because `MessageHistoryRepository` includes the revocation overlay in query results.
+- **Asynchronous load reduction for large groups**:
+  When there are more than 16 target recipients, online notifications are dispatched asynchronously to avoid making a single revocation RPC wait for delivery to a large group.
+
+---
+
+## Related Documentation
+
+- Gateway execution-domain isolation: [postoffice deep design](/docs/server/postoffice)
+- Other control signals: [Read receipts (CHAT_READ)](/docs/concepts/read-receipt-flow) · [Device delivery watermark (CHAT_DELIVERY)](/docs/concepts/delivery-ack-flow)
+- Unified error code table: [Error Codes and Recovery Contract](/docs/reference/error-codes)

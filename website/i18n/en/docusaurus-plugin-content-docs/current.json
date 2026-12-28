@@ -2,9 +2,6 @@
   "sidebar.docsSidebar.category.快速开始": {
     "message": "Getting Started"
   },
-  "sidebar.docsSidebar.category.核心概念": {
-    "message": "Concepts"
-  },
   "sidebar.docsSidebar.category.服务端（Server）": {
     "message": "Server"
   },
@@ -22,5 +19,17 @@
   },
   "sidebar.docsSidebar.category.示例与 Demo": {
     "message": "Examples"
+  },
+  "sidebar.docsSidebar.category.核心架构与链路": {
+    "message": "Architecture & Message Flows"
+  },
+  "sidebar.docsSidebar.category.控制信令链路": {
+    "message": "Control Signals"
+  },
+  "sidebar.docsSidebar.category.七大邮局服务": {
+    "message": "Seven Postal Services"
+  },
+  "sidebar.docsSidebar.category.基础设施与运行入口": {
+    "message": "Infrastructure & Runtime"
   }
 }

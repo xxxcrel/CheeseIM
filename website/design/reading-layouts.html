@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CheeseIM · 文档排版预览 / Reading layouts</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#18243b;font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif;--accent:#2157cd;--tint:#eef4ff;--line:#dfe5ee;--mute:#52637b}
+button,a{color:inherit;font:inherit;cursor:pointer;text-decoration:none}
+button{border:0;background:none;border-radius:7px;padding:6px 13px}
+header,nav,footer,.toolbar,.heading{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:#142038;color:white;padding:14px 4vw;justify-content:space-between;font-size:14px}
+strong{font-size:19px;letter-spacing:-.6px}
+strong i{display:inline-block;width:16px;height:16px;border-radius:50% 50% 50% 2px;background:#faca69;vertical-align:middle;margin-right:9px}
+header nav{gap:4px}
+header button{color:#ccd8ed}
+header button[aria-pressed=true]{background:white;color:#142038;font-weight:650}
+#language{border:1px solid #59667c}
+main{max-width:1480px;margin:auto;padding:4vw;display:grid;grid-template-columns:195px minmax(0,740px) 180px;justify-content:space-between;gap:4vw}
+aside,article,section{min-width:0}
+aside{font-size:14px;color:var(--mute)}
+aside nav{position:sticky;top:32px;display:grid;gap:6px}
+aside b,.eyebrow,small{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.07em;color:var(--accent);text-transform:uppercase}
+aside b{margin-bottom:10px}
+aside a{padding:7px 10px;border-left:2px solid var(--line)}
+aside a:hover,aside a:first-of-type{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+aside.right{font-size:13px}
+h1,h2,h3,p,figure{margin:0}
+h1{font-size:clamp(30px,3vw,46px);line-height:1.22;letter-spacing:-.04em;margin:14px 0 18px;text-wrap:balance}
+h2{font-size:23px;letter-spacing:-.03em;margin:30px 0 10px}
+h3{font-size:17px}
+p{color:var(--mute);max-width:68ch}
+.lead{font-size:18px}
+code{background:var(--tint);color:var(--accent);padding:2px 5px;border-radius:5px;font:500 .9em/1.5 ui-monospace,monospace}
+section{scroll-margin-top:24px}
+figure{border:1px solid var(--line);border-radius:14px;overflow:hidden;margin:16px 0 0;background:radial-gradient(#e1e7f0 .8px,transparent .9px) 0 0/16px 16px}
+.toolbar{background:#f6f8fc;justify-content:space-between;border-bottom:1px solid var(--line);font-size:13px;padding:9px 16px}
+.toolbar button{background:white;border:1px solid var(--line);padding:2px 10px}
+.scroll{overflow:auto}
+svg{width:100%;min-width:570px;display:block;max-height:480px}
+figure.big{position:fixed;inset:2vh 2vw;z-index:10;background-color:white;box-shadow:0 0 0 100vmax #12213cb0}
+.big .scroll{height:calc(96vh - 50px)}
+.big svg{min-width:900px;max-height:none;height:100%}
+.note{border-left:3px solid var(--accent);padding:14px 20px;background:var(--tint);margin:22px 0}
+.steps{display:grid;gap:17px;margin-top:16px}
+.step{display:grid;grid-template-columns:28px 1fr;gap:12px}
+.num{font:600 14px/28px monospace;display:block;background:var(--tint);color:var(--accent);height:28px;text-align:center;border-radius:50%}
+.step p{font-size:15px}
+table{border-collapse:collapse;width:100%;font-size:14px;text-align:left}
+td,th{padding:13px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#f6f8fc;color:var(--mute)}
+td:first-child{white-space:nowrap}
+footer{border-top:1px solid var(--line);padding:18px 4vw;color:var(--mute);font-size:14px;justify-content:space-between}
+footer a{color:var(--accent)}
+body.B{--accent:#006e67;--tint:#e4f6f1}
+.B main,.C main{display:block;max-width:1320px}
+.B .lead,.C .lead{max-width:85ch}
+.B .content{display:grid;grid-template-columns:minmax(0,2.5fr) minmax(250px,1fr);gap:0 30px}
+.B #signals{grid-column:1/-1}
+.B #stages{padding:0 8px}
+.B .steps{gap:24px}
+.C{--accent:#603cb4;--tint:#f1edff}
+.C .content{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 32px}
+.C #signals{grid-area:1/1/2/-1}
+.C #stages{grid-column:1}
+.C #flow{grid-area:2/2}
+.C table{font-size:16px}
+.C td:first-child,.C th:first-child{position:sticky;left:0;background:#faf9ff}
+.C .note{margin:12px 0}
+@media(max-width:1100px){main{grid-template-columns:165px minmax(0,1fr)}.right{display:none}}
+@media(max-width:850px){main,.B .content,.C .content{display:flex;flex-direction:column;gap:0}aside{display:none}.C #signals{order:-1}main{padding:28px 5vw}h2{font-size:20px}.lead,.C table{font-size:15px}.B #stages{padding:0}header nav{order:3;width:100%;justify-content:space-between}header nav button{padding:6px 7px;font-size:13px}td,th{padding:10px 6px}table{min-width:490px}footer{font-size:12px}}
+</style>
+<header id="top"><strong><i></i>CheeseIM <span style="font-weight:400;color:#b3c3de">/ Docs</span></strong><nav id="choices"></nav><button id="language"></button></header>
+<main></main><footer></footer>
+<script>
+const $=s=>document.querySelector(s)
+const t=(cn,en)=>english?en:cn
+let english=false
+const variant=()=>['A','B','C'].includes(location.hash.slice(1))?location.hash.slice(1):'A'
+function render(){
+ const mode=variant()
+ document.body.className=mode
+ document.documentElement.lang=english?'en':'zh-CN'
+ $('#language').textContent=t('English','简体中文')
+ $('#choices').innerHTML=t(['长文阅读','图文对照','协议速查'],['Reading','Diagram','Reference']).map((name,i)=>{
+  const id='ABC'[i]
+  return '<button aria-pressed="'+(mode===id)+'" onclick="location.hash=\''+id+'\'">'+id+' · '+name+'</button>'
+ }).join('')
+ const titles=t(['受理与提交','消息的三个阶段','协议语义速查'],['Acceptance and commit','Three stages','Protocol reference'])
+ const ids=['flow','stages','signals']
+ const link=(id,label)=>'<a href="#'+id+'">'+label+'</a>'
+ const menu=(label,list)=>'<nav><b>'+label+'</b>'+list.map((s,i)=>link(ids[i],s)).join('')+'</nav>'
+ const rows=[
+ ['CHAT_SEND_ACK',t('网关 → 发送方','Gateway → sender'),t('队列已受理，返回消息 ID 映射。','The queue accepted the message. The sender gets the ID mapping.')],
+ ['CHAT_RECV',t('网关 → 接收方','Gateway → recipient'),t('向在线设备下发消息，设备尚未确认。','The gateway pushes a message to an online device. Acknowledgment is pending.')],
+ ['CHAT_DELIVERY',t('接收方 ↔ 服务端','Recipient ↔ server'),t('设备确认已连续写入本地的最高序号。','The device confirms the highest contiguous sequence stored locally.')],
+ ['CHAT_READ',t('阅读方 ↔ 服务端','Reader ↔ server'),t('用户已读至指定序号，服务端同步已读水位。','The server syncs the sequence through which the user has read.')]
+ ]
+ const phases=[
+ [t('网关受理','Gateway acceptance'),t('postoffice 校验请求，将消息写入 INGRESS。队列确认后，网关回复发送方。','postoffice validates the request and submits it to INGRESS. It replies once the queue confirms acceptance.')],
+ [t('历史提交','History commit'),t('postmaster 在同一事务内分配会话序号，写入消息历史与身份映射。','postmaster allocates a sequence and commits the message and its ID mapping in one transaction.')],
+ [t('投递与补拉','Delivery and sync'),t('postman 按在线路由投递。设备可通过增量同步补齐遗漏的消息。','postman uses online routes for delivery. Incremental sync recovers missed messages.')]
+ ]
+ const lanes=[t('发送方','Sender'),'postoffice','INGRESS','postmaster',t('历史库','History')]
+ const arrows=[[0,1,'CHAT_SEND'],[1,2,'sendAsync'],[2,1,'Broker ACK'],[1,0,'CHAT_SEND_ACK'],[2,3,t('异步消费','Consume')],[3,4,'commitBatch'],[4,3,t('提交完成','Committed')]]
+ const x=i=>76+i*142
+ const svg='<svg viewBox="0 0 720 334" role="img" aria-label="'+titles[0]+'"><defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="var(--accent)"/></marker></defs>'+
+ lanes.map((s,i)=>'<g transform="translate('+x(i)+' 16)"><path d="M0 32V302" stroke="#abbad0" stroke-dasharray="4 4"/><rect x="-60" width="120" height="32" rx="7" fill="var(--tint)"/><text text-anchor="middle" y="21" fill="var(--accent)" font-size="14" font-weight="600">'+s+'</text></g>').join('')+
+ arrows.map(([a,b,s],i)=>'<g transform="translate(0 '+(82+i*37)+')"><path d="M'+x(a)+' 0H'+x(b)+'" marker-end="url(#tip)" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="'+(a>b?'5 3':'none')+'"/><text x="'+((x(a)+x(b))/2)+'" y="-7" text-anchor="middle" font-size="13" fill="#253858">'+s+'</text></g>').join('')+'</svg>'
+ const section=(i,html)=>'<section id="'+ids[i]+'"><h2>'+titles[i]+'</h2>'+html+'</section>'
+ const note='<div class="note">'+t('收到 <code>CHAT_SEND_ACK</code> 只说明队列已受理。历史提交和设备送达各有独立的确认依据。','<code>CHAT_SEND_ACK</code> confirms queue acceptance only. History commit and device delivery require separate evidence.')+'</div>'
+ $('main').innerHTML=(mode==='A'?'<aside>'+menu(t('核心架构与链路','Architecture & flows'),t(['消息生命周期','定序与投递','确认信号'],['Message lifecycle','Sequencing','Acknowledgments']))+'</aside>':'')+
+ '<article><div class="eyebrow">'+t('核心架构与链路　 /　 消息生命周期','Architecture　 /　 Message lifecycle')+'</div><h1>'+t('一条消息，何时算送达？','When is a message delivered?')+'</h1><p class="lead">'+t('从点击发送到对方已读，网关、历史库和接收设备各自确认不同的事实。沿着一条持久化消息，看看每个信号能说明什么。','Follow a persistent message from send to read. The gateway, history store, and recipient device each confirm a different step.')+'</p>'+
+ (mode==='A'?note:'')+'<div class="content">'+
+ section(0,'<figure><div class="toolbar"><span>'+t('发送路径 · 两条异步分支','Send path · parallel branches')+'</span><button id="expand" aria-expanded="false">'+t('放大 ↗','Expand ↗')+'</button></div><div class="scroll">'+svg+'</div></figure>'+(mode==='B'?note:''))+
+ section(1,'<div class="steps">'+phases.map(([h,p],i)=>'<div class="step"><span class="num">'+(i+1)+'</span><div><h3>'+h+'</h3><p>'+p+'</p></div></div>').join('')+'</div>')+
+ section(2,'<div class="scroll"><table><thead><tr>'+t(['命令','方向','含义'],['Command','Direction','Meaning']).map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+rows.map(([c,d,m])=>'<tr><td><code>'+c+'</code></td><td>'+d+'</td><td>'+m+'</td></tr>').join('')+'</tbody></table></div>'+(mode==='C'?note:''))+'</div></article>'+
+ (mode==='A'?'<aside class="right">'+menu(t('本页目录','On this page'),titles)+'</aside>':'')
+ $('footer').innerHTML='<span>'+t('CheeseIM 文档排版预览 · 消息生命周期节选','CheeseIM layout study · Message lifecycle excerpt')+'</span>'+link('top',t('返回顶部 ↑','Back to top ↑'))
+ $('#expand').onclick=()=>{
+  const big=$('figure').classList.toggle('big')
+  $('#expand').setAttribute('aria-expanded',big)
+  $('#expand').textContent=big?t('收起 ×','Close ×'):t('放大 ↗','Expand ↗')
+ }
+}
+document.addEventListener('click',e=>{const a=e.target.closest('a');if(a){e.preventDefault();$(a.hash).scrollIntoView()}})
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('figure.big'))$('#expand').click()})
+$('#language').onclick=()=>{english=!english;render()}
+window.onhashchange=render
+render()
+</script>
+</html>
