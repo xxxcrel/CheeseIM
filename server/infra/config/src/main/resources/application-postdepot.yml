@@ -31,6 +31,9 @@ management:
 cheeseim:
   storage:
     enabled-domains: business
+    postgres:
+      maximum-pool-size: ${CHEESEIM_POSTDEPOT_POSTGRES_MAX_POOL_SIZE:${CHEESEIM_POSTGRES_MAX_POOL_SIZE:8}}
+      minimum-idle: ${CHEESEIM_POSTDEPOT_POSTGRES_MIN_IDLE:${CHEESEIM_POSTGRES_MIN_IDLE:2}}
   object-storage:
     enabled: ${CHEESEIM_OBJECT_STORAGE_ENABLED:true}
 

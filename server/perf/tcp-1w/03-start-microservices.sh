@@ -86,11 +86,43 @@ start_services() {
   export KAFKA_SINGLE_CONSUMER_ACK_MODE="${KAFKA_SINGLE_CONSUMER_ACK_MODE:-BATCH}"
   export KAFKA_TOPICS_AUTO_CREATE_ENABLED="${KAFKA_TOPICS_AUTO_CREATE_ENABLED:-false}"
   export KAFKA_TOPIC_PARTITIONS="${KAFKA_TOPIC_PARTITIONS:-12}"
+  export KAFKA_INGRESS_PARTITIONS="${KAFKA_INGRESS_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
+  export KAFKA_DELIVERY_PARTITIONS="${KAFKA_DELIVERY_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
+  export KAFKA_GROUP_FANOUT_PARTITIONS="${KAFKA_GROUP_FANOUT_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
+  export KAFKA_OFFLINE_PUSH_PARTITIONS="${KAFKA_OFFLINE_PUSH_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
   export KAFKA_TOPIC_REPLICATION_FACTOR="${KAFKA_TOPIC_REPLICATION_FACTOR:-1}"
   export KAFKA_TOPIC_MIN_ISR="${KAFKA_TOPIC_MIN_ISR:-1}"
   export CHEESEIM_MONGO_TRANSACTIONS_ENABLED="${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:-false}"
   export CHEESEIM_NODE_ID="${CHEESEIM_NODE_ID:-postoffice-1}"
   export CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST="${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ADVERTISE_HOST:-127.0.0.1}"
+  export CHEESEIM_DIRECT_PUSH_AUTH_TOKEN="${CHEESEIM_DIRECT_PUSH_AUTH_TOKEN:-cheeseim-perf-direct-push-token-32bytes}"
+
+  local common_args=(
+    --spring.profiles.active=cluster
+    --cheeseim.storage.type="${CHEESEIM_STORAGE_TYPE}"
+    --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}"
+    --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}"
+    --spring.data.redis.database="${SPRING_DATA_REDIS_DATABASE}"
+    --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}"
+  )
+  if [[ -n "${SPRING_DATA_REDIS_PASSWORD}" ]]; then
+    export REDIS_PASSWORD="${SPRING_DATA_REDIS_PASSWORD}"
+    common_args+=(--spring.data.redis.password="${SPRING_DATA_REDIS_PASSWORD}")
+  fi
+  if [[ "${CHEESEIM_STORAGE_TYPE}" == "postgres" ]]; then
+    common_args+=(
+      --cheeseim.storage.postgres.url="${CHEESEIM_POSTGRES_URL}"
+      --cheeseim.storage.postgres.username="${CHEESEIM_POSTGRES_USERNAME}"
+      --cheeseim.storage.postgres.password="${CHEESEIM_POSTGRES_PASSWORD}"
+      --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
+    )
+    if [[ -n "${CHEESEIM_MICROSERVICES_POSTGRES_MAX_POOL_SIZE:-}" ]]; then
+      common_args+=(--cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_MICROSERVICES_POSTGRES_MAX_POOL_SIZE}")
+    fi
+    if [[ -n "${CHEESEIM_MICROSERVICES_POSTGRES_MIN_IDLE:-}" ]]; then
+      common_args+=(--cheeseim.storage.postgres.minimum-idle="${CHEESEIM_MICROSERVICES_POSTGRES_MIN_IDLE}")
+    fi
+  fi
 
   local entry name mod_dir mgmt_port jvm_opts jar pid_file log_file
   for entry in "${SERVICES[@]}"; do
@@ -114,10 +146,7 @@ start_services() {
       ${jvm_opts} \
       -XX:+UseG1GC -XX:MaxGCPauseMillis=50 \
       -jar "${jar}" \
-      --spring.profiles.active=cluster \
-      --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}" \
-      --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}" \
-      --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}" \
+      "${common_args[@]}" \
       </dev/null > "${log_file}" 2>&1 &
 
     echo $! > "${pid_file}"

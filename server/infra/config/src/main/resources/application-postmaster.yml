@@ -29,6 +29,9 @@ management:
 cheeseim:
   storage:
     enabled-domains: business,history
+    postgres:
+      maximum-pool-size: ${CHEESEIM_POSTMASTER_POSTGRES_MAX_POOL_SIZE:${CHEESEIM_POSTGRES_MAX_POOL_SIZE:20}}
+      minimum-idle: ${CHEESEIM_POSTMASTER_POSTGRES_MIN_IDLE:${CHEESEIM_POSTGRES_MIN_IDLE:4}}
 
 dubbo:
   application:

@@ -82,15 +82,19 @@ start_service() {
     --cheeseim.storage.type="${CHEESEIM_STORAGE_TYPE}"
     --spring.data.redis.host="${SPRING_DATA_REDIS_HOST}"
     --spring.data.redis.port="${SPRING_DATA_REDIS_PORT}"
+    --spring.data.redis.database="${SPRING_DATA_REDIS_DATABASE}"
     --cheeseim.postoffice.websocket.enabled="${CHEESEIM_POSTOFFICE_WEBSOCKET_ENABLED}"
   )
+  if [[ -n "${SPRING_DATA_REDIS_PASSWORD}" ]]; then
+    app_args+=(--spring.data.redis.password="${SPRING_DATA_REDIS_PASSWORD}")
+  fi
   if [[ "${CHEESEIM_STORAGE_TYPE}" == "postgres" ]]; then
     app_args+=(
       --cheeseim.storage.postgres.url="${CHEESEIM_POSTGRES_URL}"
       --cheeseim.storage.postgres.username="${CHEESEIM_POSTGRES_USERNAME}"
       --cheeseim.storage.postgres.password="${CHEESEIM_POSTGRES_PASSWORD}"
-      --cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_POSTGRES_MAX_POOL_SIZE}"
-      --cheeseim.storage.postgres.minimum-idle="${CHEESEIM_POSTGRES_MIN_IDLE}"
+      --cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_ALL_IN_ONE_POSTGRES_MAX_POOL_SIZE}"
+      --cheeseim.storage.postgres.minimum-idle="${CHEESEIM_ALL_IN_ONE_POSTGRES_MIN_IDLE}"
       --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
     )
   fi
