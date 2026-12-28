@@ -36,10 +36,41 @@ Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafa
 
 | Scenario | Environment & Topology | Scale & Rate | Throughput / Delivery Rate | Latency (ACK / E2E) | Conservation & Stability |
 | --- | --- | --- | --- | --- | --- |
+| **PG 10k TCP (`all-in-one` T3 stepped)** | Linux x86_64 (i5-14600KF 10C20T / 15 GiB RAM), JDK 25 (`-Xms2g -Xmx3g`), external PG + Redis | 10,000 TCP, 500→2,000/s × 60s (299,930 msgs) | 299,930 / 299,930 (**100%**) | ACK P50/P99 **`4.1 / 27ms`**; E2E P50/P99 `29 / 685ms` (500/s tier `37ms`) | 360,124 rows exact PG conservation across T0–T3; 0 errors/dups; Peak RSS `2,907 MB`; 0 Swap growth |
+| **PG 10k TCP (6 microservices T3 stepped)** | Linux x86_64 (i5-14600KF 10C20T / 21 GiB RAM), JDK 25, 6 standalone JVMs + Kafka 4.2.2 (12p/RF=1) + external PG / Redis / Consul | 10,000 TCP, 500→2,000/s × 60s (299,985 msgs) | 299,985 / 299,985 (**100%**) | ACK P50/P99 **`8.7 / 42ms`**; E2E P50/P99 **`35 / 137ms`** (1,500/s tier `70ms`) | 360,129 rows exact PG conservation across T0–T3; 0 errors/dups; 6-JVM RSS `7.21 GB`; `0 MB` Swap |
 | **PG17 10k TCP (`all-in-one` T2 steady-state)** | macOS ARM64 (8c), JDK 25 (`-Xmx3g`) | 10,000 TCP × 500/s × 60s | 29,975 / 29,975 (**100%**) | ACK P99 `265ms`; E2E P50 `29ms` | 0 errors, 0 duplicates, exact PG conservation |
 | **PG17 10k TCP (`all-in-one` T3 stepped)** | Same as above (warm) | 10,000 TCP, 500→2000/s × 30s (149,845 msgs) | **100%** (single-host E2E knee ~1,200–1,400/s) | ACK P99 `100ms`; 500/s tier E2E P99 **`127ms`** | 180,019 rows full-table conservation; **0 Full GC**; Peak RSS `1,618 MB`; HOT updates `98.56%–100%` |
-| **Mongo 10k TCP (6 microservices T2 steady-state)** | WSL2 (20c/16GB), 6 services + 4 middleware co-located | 10,000 TCP × 500/s × 60s | **100%** | ACK P99 **`16ms`**; E2E P50/P99 **`29 / 49ms`** | 0 errors, 0 duplicates, `direct_push` fallback `0` |
+| **Mongo 10k TCP (6 microservices T2 steady-state)** | Linux x86_64 (20 vCPUs / 16 GiB RAM), 6 services + 4 middleware co-located | 10,000 TCP × 500/s × 60s | **100%** | ACK P99 **`16ms`**; E2E P50/P99 **`29 / 49ms`** | 0 errors, 0 duplicates, `direct_push` fallback `0` |
 | **Distributed cluster k6 WS baseline** | 8 standalone JVMs (dual `postoffice`) + sharded/clustered middleware | 60 VU / 30 msg/s × 30s | 868 / 868 (**100%**) | ACK med `21ms`, p95 `373ms` | 0 errors, 0 duplicates, zero `COLLSCAN` queries |
+
+### Dual-Mode 10k TCP Stepped Comparison (2026-12-28, baseline `9bf7017a`)
+
+Measured on Linux x86_64 (Intel Core i5-14600KF, 10C/20T, Netty Epoll) with PostgreSQL, Redis, and Consul hosted on a separate LAN machine, ramping 10,000 TCP connections from 500 to 2,000 msg/s (60s per tier, `CHAT_DELIVERY` enabled):
+
+| Tier Rate | `all-in-one` ACK P99 / E2E P99 | 6 Microservices (Kafka 12p) ACK P99 / E2E P99 |
+| --- | --- | --- |
+| 500 msg/s | 9.6 ms / 37 ms | 15 ms / 48 ms |
+| 1,000 msg/s | 28 ms / 240 ms | 16 ms / **49 ms** |
+| 1,500 msg/s | 34 ms / 960 ms | 22 ms / **70 ms** |
+| 2,000 msg/s (cumulative) | **27 ms** / 685 ms | 42 ms / **137 ms** |
+
+- **Tail-latency reduction under load**: At 1,500–2,000 msg/s, standalone `postman` with 12 Kafka partitions and coalesced direct-push reduced `route_and_direct_push` average batch latency to `3.58 ms` (max `109.5 ms`), cutting cumulative T3 E2E P99 by **5×** (`685 ms → 137 ms`).
+- **History transaction headroom**: PostgreSQL `commitBatch` (`history_persist`) averaged `3.5–4.56 ms/batch` at 2,000 msg/s with zero write-behind backlog age or drops.
+- **Connection pool sizing**: Three DB-backed services with default Hikari pools of 32 each consume 96 connections against PostgreSQL's default `max_connections = 100`, confirming the need for PgBouncer Transaction Pooling in split microservice deployments.
+
+## P1 Hotspot, Normal Group, and Supergroup Benchmarks (6 Microservices, PostgreSQL + Kafka, 2026-12-28)
+
+Same Linux x86_64 host (Intel Core i5-14600KF 10C/20T, 21 GiB RAM, Epoll, JDK 25) with per-service Hikari pool caps (`postmaster=20`, `postbook=16`, `postman=12`, total 48 connections):
+
+| Scenario | Scale & Load | Delivery / Coverage | ACK P50 / P99 | E2E / Key Latency | Conservation & Notes |
+| --- | --- | --- | --- | --- | --- |
+| **T7-50 (50% Hotspot)** | 2,000 conns, 1,000/s × 30s (1 pair = 500/s) | 30,000 / 30,000 (**100%**) | 7.2 / 16 ms | Hot E2E P99 **`63 ms`** · Cold E2E P99 **`74 ms`** | 0 errors, 0 duplicates; cold conversations unaffected |
+| **T7-90 (90% Hotspot)** | 2,000 conns, 1,000/s × 30s (1 pair = 900/s) | 29,230 / 29,230 (**100%** accepted) | 6.8 / 76 ms | Hot E2E P99 **`122 ms`** · Cold E2E P99 **`122 ms`** | 760 msgs rate-limited (`1006`) at 450/s per user; hot/cold P99 parity |
+| **T5-50 (Normal Group)** | 50 members, 100 msg/s × 30s (49×) | 146,951 / 146,951 (**100%**) | 7.0 / 69 ms | E2E P50/P99 **`44 / 154 ms`** | `4,898 delivery/s`, 2,999 PG history rows conserved |
+| **T5-200 (Normal Group)** | 200 members, 40 msg/s × 30s (199×) | 238,601 / 238,601 (**100%**) | 8.9 / 34 ms | E2E P50/P99 **`54 / 118 ms`** | `7,953 delivery/s`, 100% batched watermark ACK convergence |
+| **T5-500 (Normal Group)** | 500 members, 20 msg/s × 30s (499×) | 298,901 / 298,901 (**100%**) | 15 / 44 ms | E2E P50/P99 **`77 / 245 ms`** | **`9,963 delivery/s`**, 0 missing, 0 duplicates, 100% ACK convergence |
+| **T6-1000 (Supergroup)** | 1,000 online, 50 msg/s × 20s | `SEQ_NUDGE` 1,000/1,000 (**100%**) | 9.7 / 76 ms | 0 write-fanout frames; sampled pull P99 `204 ms` (20/20) | 1,000 PG history rows conserved |
+| **T6-5000 (Supergroup)** | 5,000 online, 50 msg/s × 20s | `SEQ_NUDGE` 5,000/5,000 (**100%**) | **9.5 / 27 ms** | 0 write-fanout frames; cursor rotation reached tail `#4999` | Avg `history_persist` **`5.44 ms/batch`**; 6-JVM RSS `6.41 GB` |
 
 ## Distributed Chaos Fault-Injection Baselines
 

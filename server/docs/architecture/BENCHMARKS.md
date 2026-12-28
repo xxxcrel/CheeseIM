@@ -9,6 +9,9 @@
 
 | 场景 | 硬件与拓扑 | 存储 / 队列引擎 | 规模与速率 | 吞吐 / 送达率 | 延迟（Broker ACK / E2E） | 守恒与稳定性 |
 | --- | --- | --- | --- | --- | --- | --- |
+| **PG 1w TCP（`all-in-one` T3 阶梯，2026-12-28）** | Linux x86_64（i5-14600KF 10C20T / 15 GiB RAM），JDK 25（`-Xms2g -Xmx3g`），Epoll；外置 PG + Redis | PostgreSQL（Hikari 32）+ Redis + Chronicle 8p | 10,000 TCP，500→2,000/s × 60s（299,930 msgs） | 299,930 / 299,930 (**100%**) | ACK P50/P99: **`4.1 / 27ms`**<br>E2E P50/P99: `29 / 685ms`（500/s 档 `37ms`） | 四轮 360,124 条 PG 精确守恒；0 错 0 重 0 断连；Peak RSS `2,907 MB`；0 Swap 增长 |
+| **PG 1w TCP（6 微服务 T3 阶梯，2026-12-28）** | Linux x86_64（i5-14600KF 10C20T / 21 GiB RAM），JDK 25，6 独立 JVM，Epoll；外置 PG + Redis + Consul | PostgreSQL（每服务 Hikari 32）+ Redis + Kafka 4.2.2（KRaft 12p/RF=1） | 10,000 TCP，500→2,000/s × 60s（299,985 msgs） | 299,985 / 299,985 (**100%**) | ACK P50/P99: **`8.7 / 42ms`**<br>E2E P50/P99: **`35 / 137ms`**（1,500/s 档 `70ms`） | 四轮 360,129 条 PG 精确守恒；0 错 0 重 0 断连；6 JVM 合计 RSS `7.21 GB`；`0 MB` Swap |
+| **PG P1 热点/普通群/超级群（6 微服务，2026-12-28）** | 同上，连接池收敛为 `20/16/12`（合计 48） | PostgreSQL + Redis + Kafka 4.2.2（KRaft 12p/RF=1） | T7 热点（2k 连 1,000/s，50%/90% 单会话）；T5 普通群（50/200/500 人）；T6 超级群（1,000/5,000 人） | T7 100% 守恒；T5 500 人群 **`9,963 delivery/s`**（298,901/298,901，**100%**）；T6 5,000 人群 `SEQ_NUDGE` **100%** 覆盖 | T7-50 热/冷 E2E P99 **`63 / 74ms`**；T7-90 **`122 / 122ms`**；T5-500 E2E P99 **`245ms`**；T6-5000 ACK P99 **`27ms`** | 8 组全量 PG 历史 100% 守恒；`history_persist` 均耗 **`5.44ms/批`**；6 JVM 合计 RSS `6.41 GB` |
 | **PG17 1w TCP（`all-in-one` T2 稳态）** | macOS ARM64 (8c), JDK 25 (`-Xmx3g`), KQueue | PostgreSQL 17.12 (Hikari 32) + Redis 8.6 + Chronicle 8p | 10,000 TCP × 500/s × 60s（冷库） | 29,975 / 29,975 (**100%**) | ACK P50/P95/P99: `6.5 / 126 / 265ms`<br>E2E P50/P99: `29 / 8,750ms` | 100% 建连与 PG 守恒；0 错 0 重 |
 | **PG17 1w TCP（`all-in-one` T3 阶梯）** | 同上（温态） | 同上 | 10,000 TCP，500→2000/s × 30s (149,845 msgs) | 149,845 / 149,845 (**100%**)；单机 E2E 拐点 ~1,200–1,400/s | ACK P50/P95/P99: `7.2 / 40 / 100ms`<br>500/s 档 E2E P99: **`127ms`**；全程 E2E P50/P99: `1,295 / 14,100ms` | 三轮 180,019 条全表精确守恒；**0 Full GC**（Young max 35ms）；Peak RSS `1,618 MB`；HOT 更新 `98.56%–100%` |
 | **Mongo 1w TCP（6 微服务 T2 稳态）** | WSL2 (20c/16GB)，6 微服务 + 4 中间件同机 | MongoDB + Redis + Kafka (32/16p) + Consul | 10,000 TCP × 500/s × 60s | **100%** 送达 | ACK P99: **`16ms`**<br>E2E P50/P99: **`29 / 49ms`** | 0 错 0 重，`direct_push` fallback `0` |
@@ -196,3 +199,84 @@ postbook、postmaster、postbox、postman、postoffice、postdesk 各一个 JVM�
 T2、T3 均通过。T3 停发时差 595 条，排空期收齐，送达回执处理 149,680 条。14:10:00 postman 记录一次批量投递瞬态失败（`remote_failed`），直推失败计数增加 1，收端无缺失、无重复。两组 T2、T3 均为 10,000 连接鉴权成功，无非预期断连。微服务 T3 期间主机 4 GiB 交换空间接近用满。每种拓扑各跑一轮，T3 最高档仅持续 30 秒，长期稳态容量与重构前后性能差值未测定。
 
 微服务 T0、T2、T3 共 179,709 条，历史表和映射表逐条核验，未匹配 0 条，5,000 个会话的条数、最大 seq 和提交上界一致。两组 T0 均收齐 199 条，T1 均保持 10,000 个连接且无非预期断连，单体心跳收发均为 26,581 次，微服务均为 26,604 次。八个用例中仅单体 T3 未通过。
+
+<a id="tcp-20261228"></a>
+
+## 八、PostgreSQL 双模式 1 万 TCP 阶梯压测（2026-12-28）
+
+基线提交 `9bf7017a`。应用与压测节点为 Linux x86_64（Intel Core i5-14600KF，10 核 20 线程，JDK 25，Netty Epoll），单体模式可用内存 15 GiB，六微服务模式可用内存 21 GiB；PostgreSQL（独立空库 `cheese_im_perf`）、Redis（独立逻辑库 DB 9）与 Consul 部署在独立局域网主机，Kafka 4.2.2（KRaft 单节点，8 个 Topic 各 12 分区 / RF=1，堆 `-Xms512m -Xmx1g`）与 Go `tcp-loadgen` 运行于应用节点。
+
+沿用 `server/perf/tcp-1w/04-run-suite.sh` 单聊负载，双模式采用完全一致的测试曲线：
+- **T0**：20 连接，10 msg/s × 20s，开启 `CHAT_DELIVERY` 与 `CHAT_READ`；
+- **T1**：10,000 连接（15s 爬坡），纯心跳 30s 间隔 × 2m；
+- **T2**：10,000 连接（15s 爬坡），500 msg/s × 2m（排空 15s），开启 `CHAT_DELIVERY`；
+- **T3**：10,000 连接（15s 爬坡），500 → 1,000 → 1,500 → 2,000 msg/s 各持续 1m（排空 20s），开启 `CHAT_DELIVERY`。
+
+### 8.1 双模式汇总对比
+
+| 用例 / 指标 | 模式 A：`bootstrap-all`（Chronicle 8p + injvm） | 模式 B：6 独立微服务（Kafka 12p + Dubbo + DirectPush） |
+| --- | --- | --- |
+| **T0 冒烟（20 连）** | 199 / 199 / PG `199`，ACK P99 `106ms`，E2E P99 `255ms` | 199 / 199 / PG `199`，ACK P99 `460ms`，E2E P99 `1,200ms`（冷启动预热） |
+| **T1 纯心跳（1w 连 × 2m）** | 10,000/10,000，AUTH P99 `12.0ms`，快心跳 `176,158` 次，JVM RSS `2,113 MB` | 10,000/10,000，AUTH P99 `5.6ms`，快心跳 `176,101` 次，Swap `0 MB` |
+| **T2 稳态（1w 连 × 500/s × 2m）** | 59,995 / 59,995 / PG `59,995`，ACK P50/P99 `3.2 / 21ms`，E2E P50/P99 `20 / 95ms` | 59,945 / 59,945 / PG `59,945`，ACK P50/P99 `11.0 / 540ms`，E2E P50/P99 `36 / 1,195ms`（首秒预热抖动） |
+| **T3 阶梯（1w 连 × 500→2,000/s × 4m）** | 299,930 / 299,930 / PG `299,930`，ACK P50/P99 **`4.1 / 27ms`**，E2E P50/P99 `29 / 685ms`（max `1,454ms`） | 299,985 / 299,985 / PG `299,985`，AUTH P99 **`3.1ms`**，ACK P50/P99 **`8.7 / 42ms`**，E2E P50/P99 **`35 / 137ms`**（max `518ms`） |
+| **T3 峰值内存（RSS）** | 单 JVM `2,907 MB` + loadgen `414 MB`（0 Swap 增长） | 6 JVM 合计 `7,214 MB`（`postoffice` 1,796 / `postmaster` 1,311 / `postbook` 1,272 / `postman` 1,256 / `postbox` 767 / `postdesk` 642 MB），Swap `0 MB` |
+| **正确性与守恒** | 合计 360,124 条 100% 守恒；0 错、0 重、0 乱序、0 丢失、0 断连 | 合计 360,129 条 100% 守恒；0 错、0 重、0 乱序、0 丢失、0 断连 |
+
+### 8.2 T3 分阶梯延迟对比（10,000 连接，每档 60s）
+
+| 阶段（速率） | 单体 ACK P99 | 微服务 ACK P99 | 单体 E2E P50 / P99 | 微服务 E2E P50 / P99 |
+| --- | ---: | ---: | --- | --- |
+| Stage 1（500 msg/s） | 9.6 ms | 15 ms | 20 / 37 ms | 32 / 48 ms |
+| Stage 2（1,000 msg/s） | 28 ms | 16 ms | 24 / 240 ms | 32 / **49 ms** |
+| Stage 3（1,500 msg/s） | 34 ms | 22 ms | 26 / 960 ms | 33 / **70 ms** |
+| Stage 4（2,000 msg/s，全程累计） | **27 ms** | 42 ms | 29 / 685 ms | 35 / **137 ms** |
+
+### 8.3 分段耗时与关键结论
+
+1. **高吞吐尾延迟由队列并行度与直推隔离决定**：在 1,500–2,000 msg/s 下，单体模式 `delivery_queue_wait` max 达 `1,373 ms`、`route_and_direct_push` max 达 `1,282 ms`；拆分为 6 独立微服务 + Kafka 12 分区后，`postman` 的 `route_and_direct_push` 均耗降至 **`3.58 ms/批`**（max `109.5 ms`），`gateway_direct_push_total{result="delivered"} = 720,258` 零降级，T3 E2E P99 由 `685 ms` 降至 **`137 ms`**（5× 改善）。
+2. **PostgreSQL 历史事务远未触及瓶颈**：2,000 msg/s 下，`postmaster` `history_persist`（`commitBatch`）均耗仅 `3.5 ms/批`（单体）与 `4.56 ms/批`（微服务），所有 write-behind writer `backlog_oldest_age = 0`，`drop / sync_failed = 0`。
+3. **PostgreSQL 连接池与 PgBouncer 必要性验证**：六微服务中 `postbook`、`postmaster`、`postman` 各配置默认 Hikari 上限 32（合计 96 连接），在 PostgreSQL 默认 `max_connections = 100` 下几乎占满连接配额，导致压测期间额外直连核账触发 `too many clients already`；生产拆分部署必须前置 PgBouncer Transaction Pooling 或按服务收紧连接池上限。
+
+---
+
+<a id="p1-hotspot-group-20261228"></a>
+
+## 九、P1 热点会话、普通群写扩散与超级群读扩散实测（2026-12-28）
+
+- **测试环境**：Linux x86_64（Intel Core i5-14600KF 10C/20T，21 GiB 内存），JDK 25，Linux Epoll；6 独立微服务（`postbook` / `postmaster` / `postbox` / `postman` / `postoffice` / `postdesk`）+ 本地单节点 KRaft Kafka 4.2.2（12 分区 / RF=1）+ 外置 PostgreSQL + Redis + Consul。
+- **连接池基线**：采用按服务收敛后的默认 Hikari 配额（`postmaster=20`、`postbook=16`、`postman=12`，合计 48 连接）。
+- **压测工具**：扩展后的 `server/perf/tcp-loadgen`（支持 `--scenario direct --hot-ratio`、`--scenario normal-group`、`--scenario super-group` 与 `--delivery-ack-interval 250ms` 批量送达水位确认）。
+
+### 9.1 T7 热点会话对比（2,000 连接 / 1,000 会话对，1,000 msg/s × 30s）
+
+| 场景 | 热点占比 | 受理 / 送达 / PG 历史 | ACK P50 / P99 | 热会话 E2E P50 / P99 / Max | 冷会话 E2E P50 / P99 / Max | 观测 |
+| --- | ---: | --- | --- | --- | --- | --- |
+| **T7-00** | 0%（均匀基线） | 29,940 / 29,940 / 29,940 | 12 / 180 ms | — | 58 / 570 / 682 ms | 首轮为 1,000 对新会话建 2,000 条视图与版本日志 |
+| **T7-50** | 50%（1 对 500/s） | 30,000 / 30,000 / 30,000 | **7.2 / 16 ms** | **31 / 63 / 103 ms** | **30 / 74 / 104 ms** | 0 错 0 漏 0 重；冷会话未被热点显著拖慢 |
+| **T7-90** | 90%（1 对 900/s） | 29,230 / 29,230 / 29,230 | **6.8 / 76 ms** | **32 / 122 / 174 ms** | **35 / 122 / 161 ms** | 单发件人 450/s 触发网关 `1006 RATE_LIMITED` 760 条；已受理 100% 送达且冷热 P99 持平 |
+
+### 9.2 T5 普通群写扩散实测（50 / 200 / 500 人群，每档 30s）
+
+采用 250ms 按会话批量送达水位 ACK（对齐真实 SDK 语义），逐成员精确核账 `(成员数 - 1) × 受理数`：
+
+| 场景 | 群人数（放大倍数） | 上行速率 / 受理 / PG 历史 | 应收 / 实收（送达率） | 有效投递吞吐 | ACK P50 / P99 | E2E P50 / P99 / Max | 水位 ACK 处理 |
+| --- | --- | --- | --- | ---: | --- | --- | --- |
+| **T5-50** | 50（49×） | 100/s · 2,999 / 2,999 | 146,951 / 146,951 (**100%**) | 4,898 delivery/s | 7.0 / 69 ms | 44 / 154 / 207 ms | 5,888 / 5,890 |
+| **T5-200** | 200（199×） | 40/s · 1,199 / 1,199 | 238,601 / 238,601 (**100%**) | 7,953 delivery/s | **8.9 / 34 ms** | **54 / 118 / 201 ms** | 22,877 / 22,877 (**100%**) |
+| **T5-500** | 500（499×） | 20/s · 599 / 599 | 298,901 / 298,901 (**100%**) | **9,963 delivery/s** | **15 / 44 ms** | **77 / 245 / 368 ms** | 54,404 / 54,404 (**100%**) |
+
+> 对比说明：首轮未启用批量送达 ACK 时，T5-500 在 30s 内向网关产生 298,883 次逐条 `CHAT_DELIVERY`（~10,000 ACK/s），触发 `postoffice` 状态池背压（`1902 SERVICE_UNAVAILABLE`），但期间聊天消息仍保持 `298,901 / 298,901`（100%）零丢失且 E2E P99 仅 `131 ms`，直接验证了网关三池隔离的有效性；开启 250ms 批量水位 ACK 后，T5-200 与 T5-500 均零报错、100% 通过。
+
+### 9.3 T6 超级群读扩散与节流水位提示实测（1,000 / 5,000 在线成员，50 msg/s × 20s）
+
+| 场景 | 在线成员数 | 受理 / PG 历史 | 写扩散消息帧 | ACK P50 / P99 | `SEQ_NUDGE` 总数 | 触达去重成员（覆盖率） | 最高提示 seq | HTTP 抽样补拉（含尾成员） |
+| --- | ---: | --- | ---: | --- | ---: | --- | ---: | --- |
+| **T6-1000** | 1,000 | 1,000 / 1,000 | 0 | 9.7 / 76 ms | 12,000 | 1,000 / 1,000 (**100%**) | 1,000 | 20 / 20 收敛（首轮 P99 `204 ms`） |
+| **T6-5000** | 5,000 | 1,000 / 1,000 | 0 | **9.5 / 27 ms** | 30,000 | **5,000 / 5,000 (100%)** | 1,000 | 游标轮转覆盖至尾成员 `#4999` |
+
+### 9.4 阶段耗时与实测发现
+
+1. **实测捕获并修复微服务专属 Dubbo 序列化缺陷**：首轮 T6 压测中 `SuperGroupSeqNudgeService` 经 `ControlNotificationDispatcher` 下发携带多态 `DispatchPayload` 的 `ServerEnvelope` 时被 Dubbo 3 `STRICT` 序列化安全检查拦截，导致集群模式所有 `SEQ_NUDGE` 静默失败；在 `common-api` 新增 `security/serialize.allowlist` 后，二轮 T6-1000 与 T6-5000 均实现 100% 成员触达。
+2. **热点会话批锁与群扇出开销可控**：全程 28,275 批 `history_persist` 均耗 **`5.44 ms/批`**（max `484 ms`），4,099 批 `group_fanout` 均耗 **`12.78 ms/批`**（max `75.8 ms`），54,010 批 `route_and_direct_push` 均耗 **`6.13 ms/批`**（max `82.9 ms`）；6 个微服务稳态合计 RSS 为 **`6.41 GB`**。
+3. **单 IP 共享外置 Consul 限流观测**：6 个 JVM 同机共用单 IP 访问外置 Consul 时触发 Consul `429 Too Many Requests` 并发连接限流，导致压测尾段 `postbook -> postmaster` 服务发现短暂清空；生产多机独立 Pod 部署或本地 Agent 转发可消除该瓶颈。
