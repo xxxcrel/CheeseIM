@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 /**
@@ -23,6 +24,7 @@ import java.util.function.Supplier;
 public final class ImMetrics {
 
     private static final Map<String, AtomicLong> GAUGES = new ConcurrentHashMap<>();
+    private static final Map<String, AtomicReference<Supplier<Number>>> SUPPLIER_GAUGES = new ConcurrentHashMap<>();
     private static final Duration[] STAGE_SLO_BUCKETS = new Duration[]{
             Duration.ofMillis(5),
             Duration.ofMillis(10),
@@ -233,12 +235,8 @@ public final class ImMetrics {
      * 绑定 Netty PooledByteBufAllocator 堆外与堆内内存水位。
      */
     public static void registerNettyMemoryGauges(Supplier<Number> usedDirectBytes, Supplier<Number> usedHeapBytes) {
-        Gauge.builder("cheeseim.netty.memory.used.bytes", usedDirectBytes, s -> s.get().doubleValue())
-                .tags("area", "direct")
-                .register(Metrics.globalRegistry);
-        Gauge.builder("cheeseim.netty.memory.used.bytes", usedHeapBytes, s -> s.get().doubleValue())
-                .tags("area", "heap")
-                .register(Metrics.globalRegistry);
+        registerSupplierGauge("netty:mem:direct", "cheeseim.netty.memory.used.bytes", usedDirectBytes, "area", "direct");
+        registerSupplierGauge("netty:mem:heap", "cheeseim.netty.memory.used.bytes", usedHeapBytes, "area", "heap");
     }
 
     /**
@@ -248,15 +246,27 @@ public final class ImMetrics {
             Supplier<Number> totalQueued,
             Supplier<Number> maxShardQueued,
             Supplier<Number> totalCapacity) {
-        Gauge.builder("cheeseim.gateway.business_executor.queue", totalQueued, s -> s.get().doubleValue())
-                .tags("stat", "total")
-                .register(Metrics.globalRegistry);
-        Gauge.builder("cheeseim.gateway.business_executor.queue", maxShardQueued, s -> s.get().doubleValue())
-                .tags("stat", "max_shard")
-                .register(Metrics.globalRegistry);
-        Gauge.builder("cheeseim.gateway.business_executor.queue", totalCapacity, s -> s.get().doubleValue())
-                .tags("stat", "capacity")
-                .register(Metrics.globalRegistry);
+        registerSupplierGauge("gateway:biz:total", "cheeseim.gateway.business_executor.queue", totalQueued, "stat", "total");
+        registerSupplierGauge("gateway:biz:max_shard", "cheeseim.gateway.business_executor.queue", maxShardQueued, "stat", "max_shard");
+        registerSupplierGauge("gateway:biz:capacity", "cheeseim.gateway.business_executor.queue", totalCapacity, "stat", "capacity");
+    }
+
+    /**
+     * 绑定网关分片业务执行器及状态池、认证池的队列深度与容量水位。
+     */
+    public static void registerBusinessExecutorGauges(
+            Supplier<Number> totalQueued,
+            Supplier<Number> maxShardQueued,
+            Supplier<Number> totalCapacity,
+            Supplier<Number> statusQueued,
+            Supplier<Number> statusCapacity,
+            Supplier<Number> authQueued,
+            Supplier<Number> authCapacity) {
+        registerBusinessExecutorGauges(totalQueued, maxShardQueued, totalCapacity);
+        registerSupplierGauge("gateway:biz:status_queued", "cheeseim.gateway.business_executor.queue", statusQueued, "stat", "status_queued");
+        registerSupplierGauge("gateway:biz:status_capacity", "cheeseim.gateway.business_executor.queue", statusCapacity, "stat", "status_capacity");
+        registerSupplierGauge("gateway:biz:auth_queued", "cheeseim.gateway.business_executor.queue", authQueued, "stat", "auth_queued");
+        registerSupplierGauge("gateway:biz:auth_capacity", "cheeseim.gateway.business_executor.queue", authCapacity, "stat", "auth_capacity");
     }
 
     /**
@@ -266,12 +276,10 @@ public final class ImMetrics {
             String transportMode,
             Supplier<Number> workerThreads,
             Supplier<Number> pendingTasks) {
-        Gauge.builder("cheeseim.gateway.eventloop.workers", workerThreads, s -> s.get().doubleValue())
-                .tags("transport", transportMode)
-                .register(Metrics.globalRegistry);
-        Gauge.builder("cheeseim.gateway.eventloop.pending_tasks", pendingTasks, s -> s.get().doubleValue())
-                .tags("transport", transportMode)
-                .register(Metrics.globalRegistry);
+        registerSupplierGauge("gateway:eventloop:workers:" + transportMode,
+                "cheeseim.gateway.eventloop.workers", workerThreads, "transport", transportMode);
+        registerSupplierGauge("gateway:eventloop:pending:" + transportMode,
+                "cheeseim.gateway.eventloop.pending_tasks", pendingTasks, "transport", transportMode);
     }
 
     /**
@@ -425,5 +433,25 @@ public final class ImMetrics {
             return gauge;
         });
         holder.set(value);
+    }
+
+    private static void registerSupplierGauge(
+            String key,
+            String name,
+            Supplier<Number> supplier,
+            String... tags) {
+        AtomicReference<Supplier<Number>> holder = SUPPLIER_GAUGES.computeIfAbsent(key, ignored -> {
+            AtomicReference<Supplier<Number>> ref = new AtomicReference<>(supplier);
+            Gauge.builder(name, ref, current -> {
+                        Supplier<Number> active = current.get();
+                        Number number = active == null ? null : active.get();
+                        return number == null ? 0D : number.doubleValue();
+                    })
+                    .strongReference(true)
+                    .tags(tags)
+                    .register(Metrics.globalRegistry);
+            return ref;
+        });
+        holder.set(supplier);
     }
 }

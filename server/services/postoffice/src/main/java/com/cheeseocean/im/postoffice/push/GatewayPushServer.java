@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
+import com.cheeseocean.im.postoffice.delivery.AsyncOnlineDispatcher;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -22,6 +23,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -69,7 +71,20 @@ public class GatewayPushServer {
     private volatile int boundPort = -1;
     private volatile String advertisedEndpoint;
 
+    @Autowired
     public GatewayPushServer(
+            GatewayPushServerProperties properties,
+            NettyTransportSupport transportSupport,
+            AsyncOnlineDispatcher asyncOnlineDispatcher,
+            ConnectionManager connectionManager,
+            NodeIdentityProvider nodeIdentityProvider,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
+        this(properties, transportSupport, (OnlineDispatcher) asyncOnlineDispatcher,
+                connectionManager, nodeIdentityProvider, redisTemplateProvider, lifecycleStateProvider);
+    }
+
+    GatewayPushServer(
             GatewayPushServerProperties properties,
             NettyTransportSupport transportSupport,
             OnlineDispatcher onlineDispatcher,

@@ -3,7 +3,6 @@ package com.cheeseocean.im.postoffice.push;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.gateway.GatewayPushClientProperties;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
@@ -37,7 +36,7 @@ public class PostOfficeGatewayPushConfiguration {
     @ConditionalOnMissingBean(LocalGatewayDeliveryHandler.class)
     public LocalGatewayDeliveryHandler postOfficeLocalGatewayDeliveryHandler(
             NodeIdentityProvider nodeIdentityProvider,
-            OnlineDispatcher onlineDispatcher,
+            AsyncOnlineDispatcher asyncOnlineDispatcher,
             ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
         LifecycleStateProvider lifecycle = lifecycleStateProvider.getIfAvailable();
         return new LocalGatewayDeliveryHandler() {
@@ -48,19 +47,14 @@ public class PostOfficeGatewayPushConfiguration {
 
             @Override
             public CompletableFuture<GatewayPushResult> dispatchLocalAsync(DispatchMessageReq req) {
-                if (onlineDispatcher instanceof AsyncOnlineDispatcher asyncDispatcher) {
-                    return asyncDispatcher.dispatchMessageAsync(req)
+                try {
+                    return asyncOnlineDispatcher.dispatchMessageAsync(req)
                             .handle((resp, throwable) -> {
                                 if (throwable != null) {
                                     return GatewayPushResult.failed(throwable.getMessage());
                                 }
                                 return toPushResult(classifyWithDrain(resp, lifecycle));
                             });
-                }
-                try {
-                    DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-                    return CompletableFuture.completedFuture(
-                            toPushResult(classifyWithDrain(resp, lifecycle)));
                 } catch (RuntimeException ex) {
                     return CompletableFuture.completedFuture(GatewayPushResult.failed(ex.getMessage()));
                 }

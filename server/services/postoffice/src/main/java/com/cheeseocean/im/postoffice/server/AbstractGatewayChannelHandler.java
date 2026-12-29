@@ -120,16 +120,20 @@ public abstract class AbstractGatewayChannelHandler<T> extends SimpleChannelInbo
             final MessageHandler resolvedHandler = preloadedHandler;
             Runnable task = () -> handleMessage(ctx, connection, envelope, resolvedHandler);
             boolean accepted;
+            String queueFullEvent;
             if (envelope.getCommand() == CommandType.AUTH) {
                 accepted = businessMessageExecutor.submitAuth(ctx.channel(), task);
+                queueFullEvent = "auth_queue_full";
             } else if (isAuxiliaryStatusCommand(envelope.getCommand())) {
                 accepted = businessMessageExecutor.submitAuxiliary(ctx.channel(), task);
+                queueFullEvent = "status_queue_full";
             } else {
                 accepted = businessMessageExecutor.submit(ctx.channel(), task);
+                queueFullEvent = "business_queue_full";
             }
             if (!accepted) {
-                log.warn("event=business_queue_full protocol={} connectionId={} command={}",
-                        protocolName(), connection.getConnectionId(), envelope.getCommand());
+                log.warn("event={} protocol={} connectionId={} command={}",
+                        queueFullEvent, protocolName(), connection.getConnectionId(), envelope.getCommand());
                 sendErrorResponse(ctx, requestId, ErrorCode.SERVICE_UNAVAILABLE);
             }
         } catch (Exception e) {

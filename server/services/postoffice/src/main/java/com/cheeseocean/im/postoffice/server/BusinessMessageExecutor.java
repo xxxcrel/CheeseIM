@@ -75,7 +75,14 @@ public class BusinessMessageExecutor {
                 new DaemonThreadFactory("postoffice-auth-"),
                 new ThreadPoolExecutor.AbortPolicy()
         );
-        ImMetrics.registerBusinessExecutorGauges(this::totalQueued, this::maxShardQueued, () -> totalCapacity);
+        ImMetrics.registerBusinessExecutorGauges(
+                this::totalQueued,
+                this::maxShardQueued,
+                this::totalCapacity,
+                this::statusQueued,
+                this::statusCapacity,
+                this::authQueued,
+                this::authCapacity);
     }
 
     public int totalQueued() {
@@ -98,8 +105,20 @@ public class BusinessMessageExecutor {
         return totalCapacity;
     }
 
+    public int statusQueued() {
+        return statusExecutor.getQueue().size();
+    }
+
     public int statusCapacity() {
         return statusCapacity;
+    }
+
+    public int authQueued() {
+        return authExecutor.getQueue().size();
+    }
+
+    public int authCapacity() {
+        return authCapacity;
     }
 
     /**

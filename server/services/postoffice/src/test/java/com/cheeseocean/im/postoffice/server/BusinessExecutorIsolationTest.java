@@ -1,16 +1,26 @@
 package com.cheeseocean.im.postoffice.server;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatDeliveryAckCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoChatReadCommand;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
+import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -21,8 +31,11 @@ import org.junit.jupiter.api.Test;
 import java.net.InetSocketAddress;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -137,6 +150,157 @@ class BusinessExecutorIsolationTest {
         verify(executor, never()).submit(any(Channel.class), any(Runnable.class));
         verify(deliveryHandler, times(1)).handle(any(UserConnection.class), any(ClientEnvelope.class));
         verify(readHandler, times(1)).handle(any(UserConnection.class), any(ClientEnvelope.class));
+    }
+
+    @Test
+    void businessExecutorShouldExposeStatusAndAuthQueueGauges() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        Metrics.addRegistry(registry);
+
+        ServerProperties props = new ServerProperties();
+        props.getBusiness().setThreads(2);
+        props.getBusiness().setQueueCapacity(10);
+        props.getBusiness().setStatusThreads(1);
+        props.getBusiness().setStatusQueueCapacity(4);
+        props.getBusiness().setAuthThreads(1);
+        props.getBusiness().setAuthQueueCapacity(3);
+
+        BusinessMessageExecutor executor = new BusinessMessageExecutor(props);
+        CountDownLatch statusStarted = new CountDownLatch(1);
+        CountDownLatch authStarted = new CountDownLatch(1);
+        CountDownLatch releaseWorkers = new CountDownLatch(1);
+        try {
+            Channel channel = mock(Channel.class);
+            when(channel.id()).thenReturn(DefaultChannelId.newInstance());
+
+            assertTrue(executor.submitAuxiliary(channel, () -> {
+                statusStarted.countDown();
+                try {
+                    releaseWorkers.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertTrue(statusStarted.await(2, TimeUnit.SECONDS));
+            assertTrue(executor.submitAuxiliary(channel, () -> {}));
+
+            assertTrue(executor.submitAuth(channel, () -> {
+                authStarted.countDown();
+                try {
+                    releaseWorkers.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertTrue(authStarted.await(2, TimeUnit.SECONDS));
+            assertTrue(executor.submitAuth(channel, () -> {}));
+            assertTrue(executor.submitAuth(channel, () -> {}));
+
+            assertEquals(1, executor.statusQueued());
+            assertEquals(4, executor.statusCapacity());
+            assertEquals(2, executor.authQueued());
+            assertEquals(3, executor.authCapacity());
+
+            assertEquals(1.0, registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "status_queued").gauge().value());
+            assertEquals(4.0, registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "status_capacity").gauge().value());
+            assertEquals(2.0, registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "auth_queued").gauge().value());
+            assertEquals(3.0, registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "auth_capacity").gauge().value());
+            assertEquals(10.0, registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "capacity").gauge().value());
+
+            AtomicInteger directMem = new AtomicInteger(1024);
+            AtomicInteger heapMem = new AtomicInteger(2048);
+            registerEphemeralNettyGauges(directMem, heapMem);
+            for (int i = 0; i < 3; i++) {
+                System.gc();
+            }
+            assertFalse(Double.isNaN(registry.get("cheeseim.gateway.business_executor.queue")
+                    .tag("stat", "status_queued").gauge().value()));
+            assertEquals(1024.0, registry.get("cheeseim.netty.memory.used.bytes")
+                    .tag("area", "direct").gauge().value());
+            assertEquals(2048.0, registry.get("cheeseim.netty.memory.used.bytes")
+                    .tag("area", "heap").gauge().value());
+        } finally {
+            releaseWorkers.countDown();
+            executor.shutdown();
+            Metrics.removeRegistry(registry);
+            registry.close();
+        }
+    }
+
+    private static void registerEphemeralNettyGauges(AtomicInteger directMem, AtomicInteger heapMem) {
+        ImMetrics.registerNettyMemoryGauges(directMem::get, heapMem::get);
+    }
+
+    @Test
+    void gatewayHandlerShouldLogDistinctQueueFullEventsByExecutorPool() throws Exception {
+        Logger logger = (Logger) CommonLoggers.POSTOFFICE;
+        Level originalLevel = logger.getLevel();
+        logger.setLevel(Level.WARN);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+
+        try {
+            ConnectionManager manager = mock(ConnectionManager.class);
+            MessageHandlerRegistry registry = mock(MessageHandlerRegistry.class);
+            BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
+            when(executor.submitAuth(any(Channel.class), any(Runnable.class))).thenReturn(false);
+            when(executor.submitAuxiliary(any(Channel.class), any(Runnable.class))).thenReturn(false);
+            when(executor.submit(any(Channel.class), any(Runnable.class))).thenReturn(false);
+
+            Channel channel = mock(Channel.class);
+            ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+            when(ctx.channel()).thenReturn(channel);
+            when(channel.isActive()).thenReturn(true);
+            when(channel.isWritable()).thenReturn(true);
+            when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
+            when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
+
+            WsServerHandler wsHandler = new WsServerHandler(manager, registry, executor, new ServerProperties());
+
+            byte[] authBytes = ProtoClientEnvelope.newBuilder()
+                    .setCommand(CommandType.AUTH.getCode())
+                    .setRequestId("auth-full-1")
+                    .setAuth(ProtoAuthRequest.newBuilder().setToken("t"))
+                    .build().toByteArray();
+            byte[] deliveryBytes = ProtoClientEnvelope.newBuilder()
+                    .setCommand(CommandType.CHAT_DELIVERY.getCode())
+                    .setRequestId("status-full-1")
+                    .setChatDeliveryAck(ProtoChatDeliveryAckCommand.newBuilder()
+                            .setConversationId("s:u1:u2")
+                            .setMaxDeliveredSeq(1))
+                    .build().toByteArray();
+            byte[] sendBytes = ProtoClientEnvelope.newBuilder()
+                    .setCommand(CommandType.CHAT_SEND.getCode())
+                    .setRequestId("biz-full-1")
+                    .setChatMessage(ProtoMessage.newBuilder().setClientMsgId("c1"))
+                    .build().toByteArray();
+
+            wsHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(authBytes)));
+            wsHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(deliveryBytes)));
+            wsHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(sendBytes)));
+
+            assertTrue(appender.list.stream().anyMatch(e ->
+                    e.getFormattedMessage().contains("event=auth_queue_full")
+                            && e.getFormattedMessage().contains("command=AUTH")));
+            assertTrue(appender.list.stream().anyMatch(e ->
+                    e.getFormattedMessage().contains("event=status_queue_full")
+                            && e.getFormattedMessage().contains("command=CHAT_DELIVERY")));
+            assertTrue(appender.list.stream().anyMatch(e ->
+                    e.getFormattedMessage().contains("event=business_queue_full")
+                            && e.getFormattedMessage().contains("command=CHAT_SEND")));
+            assertFalse(appender.list.stream().anyMatch(e ->
+                    e.getFormattedMessage().contains("event=business_queue_full")
+                            && e.getFormattedMessage().contains("command=CHAT_DELIVERY")));
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(originalLevel);
+        }
     }
 
     private static UserConnection authenticatedConnection() {
