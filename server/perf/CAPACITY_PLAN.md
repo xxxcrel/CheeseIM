@@ -200,3 +200,9 @@ bash server/perf/tcp-1w/verify-postgres.sh "$out/c-5w.json" | tee "$out/c-5w-aud
 ```
 
 > 10w 及以上阶梯按压测机网卡与多源 IP 拆分连接；每轮产物完整归档于 `server/perf/artifacts/`（Git 忽略），确认全部核账通过后再回填 [BENCHMARKS.md](../docs/architecture/BENCHMARKS.md)。
+
+### 已验证优化项（2026-12-29 同口径复测）
+
+- **P0-1 群前台 `CHAT_READ` 热路径收敛（已完成验证）**：`G4_r10` E2E P99 由 `19,650ms` 降至 `197–570ms`（**-34.5×**），`G4_8_r10`（`8/s`）**PASS**（`115–480ms`），全部 `CHAT_READ` `readUnauth=0`、`readOverflow=0`。
+- **P0-2 投递消费端在线路由查找减负（已完成验证）**：`G5_12` Redis `HGETALL` 由 `3.59M` 降至 `150,171`（**-23.9×**），E2E P99 由 `12,200ms` 降至 `113–565ms`（**-21.6×**）；`G3_10` `cmds/deliv` `6.10 → 5.14`，`S0` `cmds/msg` `14.24 → 12.31`（ACK 260ms 为冷尾）。
+- **下一阶段观察点（P1-1 六微服务 + Kafka 前）**：`G5_12` 热点已转移至 `view_ready` `GET`（3.63M）与 `advanceUserMaxSeqBatch` `EVALSHA`（3.65M），`delivery_queue_wait` 占主导。

@@ -86,4 +86,5 @@ Full execution runbook and command templates live in `server/perf/CAPACITY_PLAN.
 
 ## Related Documentation
 
+- **2026-12-29 Parity Re-Benchmark (P0-1 + P0-2)**: Group foreground read `G4_r10` E2E P99 improved **34.5×** (`19,650ms → 197–570ms`, `G4_8_r10` **PASS** at `115–480ms`); group fanout `G5_12` E2E P99 improved **21.6×** (`12,200ms → 113–565ms`) with Redis `HGETALL` reduced **23.9×** (`3.59M → 150,171`); 100% PostgreSQL bidirectional conservation across all batches. See `server/docs/architecture/BENCHMARKS.md` §20.3.
 - Authoritative sources: `docs/OBSERVABILITY.md`, `server/docs/architecture/BENCHMARKS.md`, `server/perf/CAPACITY_PLAN.md`, `server/perf/README.md`

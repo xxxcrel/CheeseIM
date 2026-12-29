@@ -76,3 +76,27 @@
    - 超级群（1,000–5,000+ 人读扩散）：零写扩散帧、零设备送达，验证 `SEQ_NUDGE` 全覆盖 + 分页补拉 + 授权已读。
 4. **控制面与状态跃迁叠加**：压测期间并发穿插消息撤回（`im_control_event` 必达 Outbox）、加群/退群/踢人（`membership_version` 递增、已踢成员 fail-closed 及 L1 缓存窗内 ACK 后群拒收 `7004` 收敛）、媒体附件预签名元数据链路（`postdepot`）、历史深分页补拉与局部（5%–10%）断线重连扰动。
 5. **统一验收红线**：发送达成率 ≥ 99%、AUTH ≥ 99.9%、Broker ACK P99 ≤ 200ms、在线 E2E P99 ≤ 500ms、PostgreSQL 历史与映射 100% 双向守恒、`dup_seq=0`、`groupDeliveryAckAttempted=0`、`pg_group_delivery_rows=0`、越权/重复可见/未知响应均为 `0`、Redis 零淘汰且满足热路径命令预算。
+
+---
+
+### 20.3 P0-1 / P0-2 优化后同口径复测（2026-12-29）
+
+在隔离本地 PostgreSQL 17.4 + Redis 7.4.2 + `bootstrap-all-1.0.0.jar`（`-Xms2g -Xmx4g -XX:MaxDirectMemorySize=1g -XX:+UseG1GC -XX:MaxGCPauseMillis=50`、Chronicle 8 分区、64B 载荷）下，对 **P0-1**（群前台 `CHAT_READ` 单次 Redis RTT `advanceReadWithinHotMax` + 实时 open-epoch 授权跳过 `im:conv:detail`）与 **P0-2**（`RedisOnlineRouteService.findByUsers` 2s 有界正向 L0 路由缓存 + `DeliveryEventListener` 失效自愈）执行同口径回归复测：
+
+| 批次 | 状态 | 送达 / 预期 | ACK P99 (ms) | E2E P99 (ms) | 最差 5s E2E P99 | Redis `cmds/deliv` | Redis `HGETALL` | PG 守恒 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `warmup` (2k direct, 4k/s) | FAIL (冷启动) | 59,520 / 59,520 | 1,460 | 2,650 | 2,800 | 12.46 | 12,686 | PASS |
+| `S0` (2k direct, 10k/s) | FAIL (ACK 260ms) | 219,900 / 219,900 | 260 | 470 | 605 | 12.31 *(原 14.24)* | 22,008 | PASS |
+| `G3_10` (10×500 @ 10/s) | **PASS** | 2,989,010 / 2,989,010 | 22–36 | 108–330 | 480 | 5.14 *(原 6.10)* | 149,331 | PASS |
+| `G4_r10` (10×500 @ 10/s, r=0.10) | FAIL (4/10 >500ms) | 2,989,010 / 2,989,010 | 40–48 | **197–570** *(原 19,650，-34.5×)* | 610 | 5.37 | 151,125 | PASS (`read=500`, `[599,599]`, unauth=0, overflow=0) |
+| `G4_8_r10` (10×500 @ 8/s, r=0.10) | **PASS** | 2,390,210 / 2,390,210 | 27–42 | 115–480 | 590 | 5.43 | 146,109 | PASS (`read=500`, `[479,479]`, unauth=0, overflow=0) |
+| `G5_12` (10×500 @ 12/s) | FAIL (5/10 >500ms) | 3,590,804 / 3,590,804 | 35–39 | **113–565** *(原 12,200，-21.6×)* | 658.96 | 5.13 | **150,171** *(原 3.59M，-23.9×)* | PASS |
+| `G5_rampdown` (12:30s,4:120s) | FAIL (stage 1 尖峰) | 4,186,111 / 4,186,111 | 27–34 | 104–2,149.58 | 2,149.58 | 5.18 | 356,545 | PASS |
+| `G7_2k` (2k mixed, 500/s) | **PASS** | 84,961 / 84,961 | 24 | 186 | 345 | 10.39 | — | PASS (`superGroup` 1000/1000 nudged, 20/20 pullOK) |
+| `reconnect_100` (100 conns, 1 round) | **PASS** | — | — | — | — | — | — | PASS |
+
+**核心结论**：
+- **P0-1 (`G4_r10`)**：群前台已读 E2E P99 下降 **34.5×**（`19,650ms → 197–570ms`）；98,978 条 `CHAT_READ` 全部收敛且 `readUnauth=0`、`readOverflow=0`；当前 500ms 门禁下稳定已读档位为 `G4_8_r10`（`8/s`，**PASS**）。
+- **P0-2 (`G5_12`)**：Redis `HGETALL` 下降 **23.9×**（`3.59M → 150,171`），E2E P99 下降 **21.6×**（`12,200ms → 113–565ms`）。
+- **新暴露瓶颈**：`G5_12` 中 `delivery_queue_wait` 占主导，Redis 热点已从 `HGETALL` 转移至逐投递状态操作（`evalsha` 3.65M、`expire` 3.64M、`hset` 3.64M、`get` `view_ready` 3.63M、`hmget` 3.60M）。
+- **守恒与稳定性**：全部批次 PostgreSQL 100% 双向守恒、零 `1902` 错误、零丢消息、Redis 零淘汰。

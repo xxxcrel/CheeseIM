@@ -36,4 +36,4 @@
   - `getOrLoad(key, loader)` 内置进程内 `ConcurrentHashMap<String, CompletableFuture<T>>` single-flight，合并热 key 失效时的并发回源；
   - `put` / `putAll` 对 ≥ 10s 的 TTL 自动施加 ±10% 随机抖动，打散批量同时过期尖峰。
 - **集群漏配 Fail-Fast 守卫**：`RedisConfigurationConditions.ClusterModeWithoutRedis` 校验 `isClusterRedisEndpointConfigured`——仅认显式配置的远端地址（`host` / `url` / `sentinel.nodes` / `cluster.nodes`），忽略各模块默认存在的 `spring.data.redis.database=0`，确保集群部署漏配 Redis 地址时启动即失败，绝不静默回退 `localhost:6379`。
-- **读路径异步清理**：`RedisOnlineRouteService.findByUsers` 批查读到过期路由时，交由有界守护池 `staleCleanupExecutor` 异步执行直删（利用已知 `RouteSnapshot` 省去多余 `HGET`），绝不阻塞批量投递主线程。
+- **读路径异步清理与短 TTL 正向路由缓存**：`RedisOnlineRouteService.findByUsers` 内置有界 L0 正向路由缓存（默认 `2s` TTL、`200,000` 上限，仅缓存非空路由列表，绝不缓存空/离线结果），批查仅对未命中用户访问 Redis，读到过期路由时交由有界守护池 `staleCleanupExecutor` 异步直删，绝不阻塞投递主线程；`register` / `unregister` / `invalidateLocalRoutes` 立即驱逐本地条目，`findByUsersFresh` 绕过本地缓存直读并刷新/失效 Redis 最新态；`DeliveryEventListener` 在全节点返回陈旧未命中（`NO_CONN` / `USER_OFFLINE`）或可重试节点故障时主动失效本地缓存并回源一次自愈。
