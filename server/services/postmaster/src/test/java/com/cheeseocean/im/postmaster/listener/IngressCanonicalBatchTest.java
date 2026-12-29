@@ -677,6 +677,18 @@ class IngressCanonicalBatchTest {
                         .toList());
                 return result;
             });
+            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(call -> {
+                GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
+                result.setGroupId(call.getArgument(0));
+                result.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+                result.setMembershipVersion(7L);
+                List<String> members = call.getArgument(2);
+                result.setDecisions(members.stream()
+                        .map(member -> GroupMessageSendPermissionDecision.of(
+                                member, GroupSendPermissionCode.ALLOWED, 0L))
+                        .toList());
+                return result;
+            });
             doAnswer(call -> {
                 String topic = call.getArgument(0);
                 byte[] payload = call.getArgument(2);

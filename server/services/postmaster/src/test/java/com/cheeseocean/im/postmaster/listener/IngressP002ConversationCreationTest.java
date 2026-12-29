@@ -936,6 +936,18 @@ class IngressP002ConversationCreationTest {
                         .toList());
                 return result;
             });
+            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(inv -> {
+                String groupId = inv.getArgument(0);
+                List<String> members = inv.getArgument(2);
+                GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
+                result.setGroupId(groupId);
+                result.setGroupType(groupTypes.getOrDefault(groupId, GroupTypeEnum.NORMAL_GROUP));
+                result.setMembershipVersion(1L);
+                result.setDecisions(members.stream()
+                        .map(m -> GroupMessageSendPermissionDecision.of(m, GroupSendPermissionCode.ALLOWED, 0L))
+                        .toList());
+                return result;
+            });
             when(membership.loadGroupMembersPage(anyString(), anyLong(), anyLong(), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> {
                         String groupId = inv.getArgument(0);

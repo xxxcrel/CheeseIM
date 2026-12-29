@@ -54,6 +54,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -372,7 +373,7 @@ class P007GroupPermissionConvergenceTest {
                 GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L),
                 GroupMessageSendPermissionDecision.of("B", GroupSendPermissionCode.MEMBER_MUTED, 999999L),
                 GroupMessageSendPermissionDecision.of("C", GroupSendPermissionCode.NOT_MEMBER, 0L)));
-        when(membership.checkSendPermissions("crew", List.of("A", "B", "C"))).thenReturn(v11Auth);
+        when(membership.checkFanoutReceivePermissions("crew", 10L, List.of("A", "B", "C"))).thenReturn(v11Auth);
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
@@ -393,6 +394,61 @@ class P007GroupPermissionConvergenceTest {
         worker.handle(event);
 
         // C 已退群不再投递；D 不在 V10 快照中不扩投；仅 A 与 B（含禁言在群成员）收到投递。
+        assertEquals(List.of("A", "B"),
+                deliveries.stream().map(d -> d.payload().getReceiverId()).toList());
+        verify(membership).checkFanoutReceivePermissions("crew", 10L, List.of("A", "B", "C"));
+        verify(membership, never()).checkSendPermissions(anyString(), anyList());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void groupFanoutListenerPassesEventMembershipVersionToReceiveFastPath() throws Exception {
+        QueueAdapter queue = mock(QueueAdapter.class);
+        List<KeyedMessage<Message>> deliveries = new ArrayList<>();
+        doAnswer(inv -> {
+            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
+            for (KeyedMessage<byte[]> item : batch) {
+                deliveries.add(new KeyedMessage<>(item.key(), QueueMessageMapper.parse(item.payload())));
+            }
+            return null;
+        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+
+        GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
+        GroupMemberPage v12Page = new GroupMemberPage();
+        v12Page.setUserIds(List.of("A", "B"));
+        v12Page.setHasMore(false);
+        when(membership.loadGroupMembersPage(eq("crew"), eq(12L), anyLong(), anyString(), anyString(), anyInt()))
+                .thenReturn(v12Page);
+
+        GroupMessageSendPermissionResult fastAllowed = new GroupMessageSendPermissionResult();
+        fastAllowed.setGroupId("crew");
+        fastAllowed.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+        fastAllowed.setMembershipVersion(12L);
+        fastAllowed.setDecisions(List.of(
+                GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L),
+                GroupMessageSendPermissionDecision.of("B", GroupSendPermissionCode.ALLOWED, 0L)));
+        when(membership.checkFanoutReceivePermissions("crew", 12L, List.of("A", "B"))).thenReturn(fastAllowed);
+
+        GroupFanoutEventListener worker = new GroupFanoutEventListener(
+                new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
+                new MessageProducer(queue, new ObjectMapper(), 786432),
+                mock(ConversationStateStore.class), mock(UserMaxSeqPersistenceWriter.class),
+                mock(GroupFanoutJobStore.class), 200, 60);
+
+        Message msg = groupMsg("srv-v12", "A", "crew");
+        msg.setSeq(9L);
+        msg.setMembershipVersion(12L);
+        GroupFanoutEvent event = new GroupFanoutEvent();
+        event.setJobId("job-v12");
+        event.setGroupId("crew");
+        event.setConversationId("g:crew");
+        event.setMembershipVersion(12L);
+        event.setMessages(List.of(msg));
+
+        worker.handle(event);
+
+        verify(membership).checkFanoutReceivePermissions("crew", 12L, List.of("A", "B"));
+        verify(membership, never()).checkSendPermissions(anyString(), anyList());
         assertEquals(List.of("A", "B"),
                 deliveries.stream().map(d -> d.payload().getReceiverId()).toList());
     }

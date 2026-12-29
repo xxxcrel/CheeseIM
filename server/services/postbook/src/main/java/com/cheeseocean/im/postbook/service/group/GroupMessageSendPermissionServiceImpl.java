@@ -83,6 +83,14 @@ public class GroupMessageSendPermissionServiceImpl implements GroupMessageSendPe
             result.setDecisions(decisions(senderIds, groupDenial, 0L));
             return result;
         }
+        // 群扩散页快照版本与当前权威成员版本一致时，群处于正常状态且未发生任何成员增删，页内成员全员允许接收，无需逐成员查询权限缓存。
+        long snapshotVersion = request.getSnapshotMembershipVersion();
+        if (snapshotVersion > 0L && metadata.getMembershipVersion() == snapshotVersion) {
+            result.setGroupType(metadata.getGroupType());
+            result.setMembershipVersion(metadata.getMembershipVersion());
+            result.setDecisions(decisions(senderIds, GroupSendPermissionCode.ALLOWED, 0L));
+            return result;
+        }
 
         String groupTag = groupHashTag(groupId);
         Map<String, String> cacheKeys = new LinkedHashMap<>(senderIds.size());

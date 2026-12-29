@@ -263,8 +263,8 @@ class IngressDurabilityAndUnreadTest {
         page.setUserIds(List.of("A", "B", "C", "D"));
         when(membership.loadGroupMembersPage(eq("crew"), eq(1L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
-        when(membership.checkSendPermissions(eq("crew"), anyList())).thenAnswer(inv -> {
-            List<String> members = inv.getArgument(1);
+        when(membership.checkFanoutReceivePermissions(eq("crew"), eq(1L), anyList())).thenAnswer(inv -> {
+            List<String> members = inv.getArgument(2);
             GroupMessageSendPermissionResult res = new GroupMessageSendPermissionResult();
             res.setGroupId("crew");
             res.setGroupType(GroupTypeEnum.NORMAL_GROUP);

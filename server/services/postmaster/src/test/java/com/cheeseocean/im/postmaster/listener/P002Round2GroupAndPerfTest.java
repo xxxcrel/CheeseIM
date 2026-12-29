@@ -509,6 +509,18 @@ class P002Round2GroupAndPerfTest {
                         .toList());
                 return res;
             });
+            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(inv -> {
+                String groupId = inv.getArgument(0);
+                List<String> members = inv.getArgument(2);
+                GroupMessageSendPermissionResult res = new GroupMessageSendPermissionResult();
+                res.setGroupId(groupId);
+                res.setGroupType(currentGroupType.get());
+                res.setMembershipVersion(currentGroupVersion.get());
+                res.setDecisions(members.stream()
+                        .map(m -> GroupMessageSendPermissionDecision.of(m, GroupSendPermissionCode.ALLOWED, 0L))
+                        .toList());
+                return res;
+            });
 
             when(membership.loadGroupMembersPage(anyString(), anyLong(), anyLong(), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> {

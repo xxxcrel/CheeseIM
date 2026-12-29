@@ -300,7 +300,8 @@ public class GroupFanoutEventListener {
         }
         // 取消息原成员版本页与当前群成员授权的交集：剔除已退群/解散成员，严禁扩大到后续新入群成员。
         GroupMessageSendPermissionResult permissionResult =
-                groupMembershipFacade.checkSendPermissions(event.getGroupId(), members);
+                groupMembershipFacade.checkFanoutReceivePermissions(
+                        event.getGroupId(), event.getMembershipVersion(), members);
         if (permissionResult == null || permissionResult.getDecisions() == null) {
             throw new IllegalStateException(
                     "Group authorization provider returned incomplete result: groupId=" + event.getGroupId());

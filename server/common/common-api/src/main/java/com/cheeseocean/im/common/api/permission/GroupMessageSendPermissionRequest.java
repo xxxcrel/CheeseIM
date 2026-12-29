@@ -17,4 +17,9 @@ public class GroupMessageSendPermissionRequest implements Serializable {
 
     private String groupId;
     private List<String> senderIds;
+    /**
+     * 仅由 {@code GroupFanoutEventListener} 在针对不可变 {@code membershipVersion} 成员页快照做接收者权限交集时设置；
+     * 发送侧权限校验必须保持默认 {@code 0L}，确保禁言与发送者资格检查永不短路。
+     */
+    private long snapshotMembershipVersion;
 }
