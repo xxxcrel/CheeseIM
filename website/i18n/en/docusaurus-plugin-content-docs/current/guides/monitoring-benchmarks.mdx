@@ -88,6 +88,19 @@ Environment: single host (20 cores / 32 GB RAM) + local PostgreSQL 17.4 + local 
 | Direct chat Redis commands (with `CHAT_DELIVERY`) | `≤ 20 cmds/msg` | `17.92 cmds/msg` |
 | `CHAT_DELIVERY` rows written to `im_control_event` | `0` rows | `0` rows |
 
+### Live 3-Case Fault-Injection Verification (HEAD `6b98d05a`, Single-Host `bootstrap-all` + PG 17.4 + Redis 7.4.2)
+
+- **Offline sender `peerDeliveredSeq` recovery without Outbox**: After sending 5 direct messages and disconnecting TCP, the receiver sent `CHAT_DELIVERY(maxDeliveredSeq=5)`. PostgreSQL recorded `im_control_event(type=5)=0`, and offline calls to `/read-snapshots` and `/read-snapshots/page` both returned `peerDeliveredSeq=5`.
+- **Cold unread recomputation after Redis `FLUSHALL`**: After 10 unread direct messages, `FLUSHALL` cleared Redis and an 11th message was sent. Before sync, Redis `uc:s:...` held only `m=11` (no `u` field); `/read-snapshots` cold-loaded from PostgreSQL, returned `unreadCount=11`, and warmed Redis to `m=11, u=11`.
+- **100× duplicate `clientMsgId` idempotency**: Sending the same `clientMsgId` 100 times returned `100/100` `CHAT_SEND_ACK`s converging to 1 `serverMsgId`, delivered `1` frame (`seq=1`), and kept exactly `1` row in history/mapping tables with `max_seq=1` and `dup_seq=0`.
+
+### Post-Debloat T5 500-Member Normal Group Retest (Single-JVM `bootstrap-all` + 250ms Batched `CHAT_DELIVERY`)
+
+| Tier | Expected / Unique Delivered | Effective Throughput | Steady ACK P99 | Steady E2E P50 / P99 | Redis Overhead | PG / JVM Notes |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| **T5-20 (20/s × 30s)** | `298,901 / 298,901` (**100%**) | **`9,963.10 delivery/s`** | `7.5–14 ms` | `36–39 / 63–79 ms` | `6.74 cmds/delivery`, RSS `8 MB` | `im_control_event(type=5)=0` |
+| **T5-40 (40/s × 30s)** | `598,301 / 598,301` (**100%**) | **`19,940.42 delivery/s`** | `11–13 ms` | `44 / 72–82 ms` | `130,990 ops/s` (`5.86 cmds/delivery`, CPU `8.9%–13.1%`, RSS `8 MB`) | Single JVM `6.9/20` cores / RSS `2,453 MB`; PG `1,199/1,199` conserved, HOT `99.94%–100%`, `im_control_event(type=5)=0` |
+
 ## P1 Hotspot, Normal Group, and Supergroup Benchmarks (6 Microservices, PostgreSQL + Kafka, 2026-12-28)
 
 Same Linux x86_64 host (Intel Core i5-14600KF 10C/20T, 21 GiB RAM, Epoll, JDK 25) with per-service Hikari pool caps (`postmaster=20`, `postbook=16`, `postman=12`, total 48 connections):

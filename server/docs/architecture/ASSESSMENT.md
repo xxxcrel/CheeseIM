@@ -123,7 +123,7 @@ flowchart LR
 | Redis Cluster | 约 12–18 GB 活跃内存（`uc:s:<userId>:<conversationId>` 单 HASH 合并 `r`/`m`/`u` + 送达/路由；单消息零临时 `idem:*` 键） | 建议 32–64 GB 级 Redis Cluster（全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 
-**实测边界**：当前已完成单机 **100,000 TCP** `bootstrap-all` 摸底压测（1,000/s E2E P99 `79–172ms`）、**50,000 TCP** 全本地 6 微服务（2,000/s E2E P99 `187ms`）、架构减负后 **2,000→5,000 msg/s 含完整 `CHAT_DELIVERY` 阶梯**（`419,980 / 419,980` 100% 守恒，5,000/s 稳态 E2E P99 `50–62ms`，Redis 峰值 `75,676 ops/s` / RSS `13 MB`）、10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T5 普通群（500 人 `9,963 delivery/s`）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+**实测边界**：当前已完成单机 **100,000 TCP** `bootstrap-all` 摸底压测（1,000/s E2E P99 `79–172ms`）、**50,000 TCP** 全本地 6 微服务（2,000/s E2E P99 `187ms`）、架构减负后 **2,000→5,000 msg/s 含完整 `CHAT_DELIVERY` 阶梯**（`419,980 / 419,980` 100% 守恒，5,000/s 稳态 E2E P99 `50–62ms`，Redis 峰值 `75,676 ops/s` / RSS `13 MB`）、减负后单 JVM **T5 500 人普通群 `19,940 delivery/s`**（`598,301 / 598,301` 100% 守恒，稳态 E2E P99 `72–82ms`，`im_control_event(type=5)=0`）、**3 项真机故障注入验收**（离线 `peerDeliveredSeq` 无 Outbox 恢复、Redis `FLUSHALL` 冷未读精确重算、同 `clientMsgId` 100 次重发单行幂等）、10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
 
 ### 热路径资源预算基线
 

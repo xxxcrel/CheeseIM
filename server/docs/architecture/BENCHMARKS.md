@@ -455,3 +455,34 @@ T2、T3 均通过。T3 停发时差 595 条，排空期收齐，送达回执处�
 | 单聊纯收发 Redis 命令 | **`≤ 14 cmds/msg`** | **`12.34 cmds/msg`** |
 | 含 `CHAT_DELIVERY` Redis 命令 | **`≤ 20 cmds/msg`** | **`17.92 cmds/msg`** |
 | `CHAT_DELIVERY` 写入 `im_control_event` 行数 | **`0` 行** | **`0` 行** |
+
+---
+
+<a id="route1-fault-and-t5-retest-20261229"></a>
+
+## 十七、真机 3 项故障注入与减负后 T5 500 人普通群复测（2026-12-29）
+
+- **测试环境**：单机 `bootstrap-all` JVM（HEAD `6b98d05a`，JDK 25）+ 本地 PostgreSQL 17.4 + 本地 Redis 7.4.2；全程仅使用本机 `127.0.0.1`。
+
+### 17.1 真机 3 项故障注入验收（`ALL_PASSED=true`）
+
+| 场景 | 操作与故障注入 | 核验结果 |
+| --- | --- | --- |
+| **离线发件人 `peerDeliveredSeq` 无 Outbox 闭环** | 发送 5 条单聊（`seq 1..5`）获 `CHAT_SEND_ACK` 后断开 TCP；收件端收齐后发送 `CHAT_DELIVERY(maxDeliveredSeq=5)` | PG `im_control_event(type=5)=0`、`im_device_conversation_delivery.delivered_seq=5`；离线调用 `/read-snapshots` 与 `/read-snapshots/page` 均精确返回 `peerDeliveredSeq=5` |
+| **Redis `FLUSHALL` 后冷未读精确恢复** | 写入 10 条未读单聊后执行 `redis-cli FLUSHALL`（`DBSIZE=0`），补发第 11 条消息 | 同步前 Redis `uc:s:...` 仅写 `m=11`（无 `u` 字段）；调用 `/read-snapshots` 冷回源精确返回 `maxSeq=11`、`readSeq=0`、`unreadCount=11`（`unreadPendingCalibration=false`），并回暖为 `m=11, u=11` |
+| **同 `clientMsgId` 连续重发 100 次幂等收敛** | 连续发送 100 次相同 `(clientMsgId="fault-retry-100", content="hello-100")` | 网关返回 `100/100` `CHAT_SEND_ACK`（收敛为 1 个 `serverMsgId`），收件端仅收 `1` 帧（`seq=1`）；PG `im_message_history=1`、`im_message_id_mapping=1`、`max_seq=1`、`dup_seq=0` |
+
+### 17.2 减负后 T5 500 人普通群复测（含 250ms 批量 `CHAT_DELIVERY`）
+
+| 指标 | T5-20（20 msg/s × 30s） | T5-40（40 msg/s × 30s） |
+| --- | ---: | ---: |
+| **综合判定** | **`passed=true`**（0 错 0 断连 0 重复 0 乱序） | **`passed=true`**（0 错 0 断连 0 重复 0 乱序） |
+| **上行受理 / 自同步** | `599 / 599`（100%），自同步 `599` | `1,199 / 1,199`（100%），自同步 `1,199` |
+| **写扩散应收 / 唯一实收** | **`298,901 / 298,901`（100%）** | **`598,301 / 598,301`（100%）** |
+| **有效投递吞吐** | **`9,963.10 delivery/s`** | **`19,940.42 delivery/s`**（单 JVM 较减负前 6 微服务基线翻倍） |
+| **批量送达水位 ACK** | `52,957 / 52,957`（100%） | `56,125 / 56,125`（100%） |
+| **稳态窗 ACK P99** | **`7.5–14 ms`** | **`11–13 ms`** |
+| **稳态窗 E2E P50 / P99** | **`36–39 ms` / `63–79 ms`** | **`44 ms` / `72–82 ms`** |
+| **Redis 开销** | 稳态 `~69,300 ops/s`，`6.74 cmds/delivery`（`EVALSHA 1.16/delivery`），RSS **`8 MB`** | 峰值 **`130,990 ops/s`**，**`5.86 cmds/delivery`**（`EVALSHA 1.01/delivery`），CPU `8.9%–13.1%`，RSS **`8 MB`** |
+| **JVM / PG 资源** | 单 JVM `497%–645%` CPU / RSS `2,376 MB`；PG CPU `~95%` | 单 JVM **`6.9/20` 核** / RSS **`2,453 MB`**；PG CPU `~114%` |
+| **PG 守恒与 Outbox** | `599/599` 守恒，`dup_seq=0`，HOT `99.87%–100%`，`im_control_event(type=5)=0` | **`1,199/1,199`** 守恒，`dup_seq=0`，HOT **`99.94%–100%`**，**`im_control_event(type=5)=0`** |
