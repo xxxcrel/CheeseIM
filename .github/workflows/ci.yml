@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - '1.0.0'
+  pull_request:
+    branches:
+      - main
+      - '1.0.0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-gates-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify error gates
+        run: node scripts/verify-error-gates.mjs
+
+      - name: Run Gradle architecture, convention, and error gates
+        working-directory: server
+        run: >-
+          ./gradlew
+          verifyHistoryArchitectureBoundary
+          verifyQueueArchitectureBoundary
+          verifyBusinessStorageArchitectureBoundary
+          verifyObjectStorageArchitectureBoundary
+          verifyStateArchitectureBoundary
+          verifyCodeConventions
+          verifyModuleDependencyGraphBoundary
+          verifyPackageOwnershipBoundary
+          verifyErrorHandlingGates
+
+      - name: Run server unit tests and bootstrap compile
+        working-directory: server
+        run: >-
+          ./gradlew
+          :common-api:test
+          :common-core:test
+          :infra-state:test
+          :storage-jdbc:test
+          :storage-postgres:test
+          :storage-mysql:test
+          :storage-mongo:test
+          :postoffice:test
+          :postbook:test
+          :postdesk:test
+          :postmaster:test
+          :postman:test
+          :postbox:test
+          :postdepot:test
+          :bootstrap-all:compileJava
+          :bootstrap-all:compileTestJava
+
+  sdk-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sdks/ts/package-lock.json
+
+      - name: Install, typecheck, test, and build TS SDK
+        working-directory: sdks/ts
+        run: npm ci && npm run typecheck && npm test && npm run build
+
+  sdk-go:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: sdks/go/go.sum
+
+      - name: Test and build Go SDK
+        working-directory: sdks/go
+        run: go test -count=1 ./... && go build ./...
+
+  apps-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: |
+            apps/CheeseBox/go.sum
+            apps/CheeseDesk/go.sum
+
+      - name: Test CheeseBox
+        working-directory: apps/CheeseBox
+        run: go test ./...
+
+      - name: Test CheeseDesk headless internal packages
+        working-directory: apps/CheeseDesk
+        run: go test ./internal/appicon ./internal/bizauth ./internal/config ./internal/core ./internal/ipc ./internal/store
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            sdks/ts/package-lock.json
+            apps/package-lock.json
+
+      - name: Build TS SDK for CheeseWeb workspace dependency
+        working-directory: sdks/ts
+        run: npm ci && npm run build
+
+      - name: Install apps workspace dependencies
+        working-directory: apps
+        run: npm ci
+
+      - name: Test and build CheeseWeb
+        working-directory: apps/CheeseWeb
+        run: npm test && npm run build
+
+      - name: Build CheeseDesk frontend
+        working-directory: apps/CheeseDesk/frontend
+        run: npm run build
+
+  website-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Check translations, typecheck, and build website
+        working-directory: website
+        run: npm ci && node scripts/check-translations.mjs && npm run typecheck && npm run build

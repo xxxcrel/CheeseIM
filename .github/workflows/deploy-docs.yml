@@ -46,6 +46,10 @@ jobs:
         working-directory: website
         run: npm ci
 
+      - name: Check translations
+        working-directory: website
+        run: node scripts/check-translations.mjs
+
       - name: Type check
         working-directory: website
         run: npm run typecheck
