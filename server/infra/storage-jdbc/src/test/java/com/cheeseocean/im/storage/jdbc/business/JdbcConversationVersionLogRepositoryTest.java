@@ -9,6 +9,7 @@ import org.jooq.DSLContext;
 import org.jooq.Record2;
 import org.jooq.Result;
 import org.jooq.SQLDialect;
+import org.jooq.exception.DataAccessException;
 import org.jooq.impl.DSL;
 import org.jooq.tools.jdbc.MockConnection;
 import org.jooq.tools.jdbc.MockDataProvider;
@@ -22,6 +23,7 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,6 +36,8 @@ import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VERSIO
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@link JdbcConversationVersionLogRepository} 批量幂等写入单元测试。
@@ -56,13 +60,8 @@ class JdbcConversationVersionLogRepositoryTest {
 
     @Test
     void appendBatchShouldInsertAllNewRowsInOneBatchAndDeduplicateAcrossBatchAndRetries() {
-        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider();
-        DSLContext dsl = DSL.using(
-                new MockConnection(provider),
-                SQLDialect.POSTGRES,
-                StorageJdbcDataSourceFactory.createJooqSettings(10));
-        JdbcConversationVersionLogRepository repo =
-                new JdbcConversationVersionLogRepository(dsl, new TransactionTemplate(new NoOpTransactionManager()));
+        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.POSTGRES);
+        JdbcConversationVersionLogRepository repo = repository(provider);
 
         // 首轮批量：含同批重复键 (u1, k1)、多用户与不同幂等键，应合并为 1 次游标更新批与 1 次日志插入批。
         repo.appendBatch(List.of(
@@ -93,13 +92,8 @@ class JdbcConversationVersionLogRepositoryTest {
 
     @Test
     void appendBatchShouldMixNullBlankAndIdempotentKeysCleanlyAndPreserveSingleFastPath() {
-        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider();
-        DSLContext dsl = DSL.using(
-                new MockConnection(provider),
-                SQLDialect.POSTGRES,
-                StorageJdbcDataSourceFactory.createJooqSettings(10));
-        JdbcConversationVersionLogRepository repo =
-                new JdbcConversationVersionLogRepository(dsl, new TransactionTemplate(new NoOpTransactionManager()));
+        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.POSTGRES);
+        JdbcConversationVersionLogRepository repo = repository(provider);
 
         // 单条快路径（通过 appendBatch 传入 1 条带幂等键记录）应直接写入并支持幂等重放。
         repo.appendBatch(List.of(
@@ -144,6 +138,63 @@ class JdbcConversationVersionLogRepositoryTest {
         assertEquals(4L, singleCheck.getVersion());
     }
 
+    @Test
+    void mysqlCollationConflictRollsBackBatchAndAllowsSingleEntryFallback() {
+        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.MYSQL);
+        JdbcConversationVersionLogRepository repo = repository(provider);
+        ConversationVersionLog existing = repo.appendIdempotent(
+                "u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "Café");
+        VersionLogEntry healthy = new VersionLogEntry(
+                "u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "new");
+        VersionLogEntry equivalent = new VersionLogEntry(
+                "u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "cafe");
+
+        // 数据库按排序规则命中 Café，批量查重保留的数据库原值与入参 cafe 不同。
+        DataAccessException conflict = assertThrows(
+                DataAccessException.class, () -> repo.appendBatch(List.of(healthy, equivalent)));
+
+        assertTrue(JdbcSqlSupport.isDuplicateKey(conflict));
+        assertTrue(repo.findAnchor("u1").isEmpty());
+        assertEquals(1L, repo.findAnchor("u2").orElseThrow().version());
+        assertEquals(1, provider.logs.size());
+
+        ConversationVersionLog duplicate = repo.appendIdempotent(
+                equivalent.ownerUserId(), equivalent.conversationId(), equivalent.operation(), equivalent.idempotencyKey());
+        ConversationVersionLog inserted = repo.appendIdempotent(
+                healthy.ownerUserId(), healthy.conversationId(), healthy.operation(), healthy.idempotencyKey());
+
+        assertEquals(existing.getId(), duplicate.getId());
+        assertEquals(1L, duplicate.getVersion());
+        assertEquals(1L, inserted.getVersion());
+        assertEquals(2, provider.logs.size());
+    }
+
+    @Test
+    void singleAppendRejectsOccupiedVersionAndRollsBackCursor() {
+        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.POSTGRES);
+        JdbcConversationVersionLogRepository repo = repository(provider);
+        ConversationVersionLog existing = repo.append("u1", "s:u1:u2", ConversationVersionOperation.INSERT);
+        // 模拟游标版本落后于同一序列已存在日志的状态。
+        provider.cursors.get("u1").version = 0L;
+
+        DataAccessException conflict = assertThrows(
+                DataAccessException.class, () -> repo.append("u1", "s:u1:u3", ConversationVersionOperation.INSERT));
+
+        assertTrue(JdbcSqlSupport.isDuplicateKey(conflict));
+        assertEquals(0L, repo.findAnchor("u1").orElseThrow().version());
+        assertEquals(1, provider.logs.size());
+        assertEquals(existing.getId(), provider.logs.getFirst().logId());
+    }
+
+    private static JdbcConversationVersionLogRepository repository(InMemoryVersionLogProvider provider) {
+        DSLContext dsl = DSL.using(
+                new MockConnection(provider),
+                provider.dialect,
+                StorageJdbcDataSourceFactory.createJooqSettings(10));
+        return new JdbcConversationVersionLogRepository(
+                dsl, new TransactionTemplate(new InMemoryTransactionManager(provider)));
+    }
+
     private static final class CursorRow {
         final String ownerUserId;
         final String versionId;
@@ -171,11 +222,23 @@ class JdbcConversationVersionLogRepositoryTest {
 
     private static final class InMemoryVersionLogProvider implements MockDataProvider {
 
+        private final SQLDialect dialect;
+        private final Collator keyCollation;
         private final DSLContext factory = DSL.using(SQLDialect.POSTGRES);
         private final Map<String, CursorRow> cursors = new LinkedHashMap<>();
         private final List<StoredLog> logs = new ArrayList<>();
         private final AtomicInteger cursorUpdateBatchCalls = new AtomicInteger();
         private final AtomicInteger logInsertBatchCalls = new AtomicInteger();
+
+        InMemoryVersionLogProvider(SQLDialect dialect) {
+            this.dialect = dialect;
+            if (dialect == SQLDialect.MYSQL) {
+                keyCollation = Collator.getInstance(Locale.ROOT);
+                keyCollation.setStrength(Collator.PRIMARY);
+            } else {
+                keyCollation = null;
+            }
+        }
 
         void resetCounters() {
             cursorUpdateBatchCalls.set(0);
@@ -240,7 +303,7 @@ class JdbcConversationVersionLogRepositoryTest {
             }
             if (sql.startsWith("insert into im_conversation_version_log")) {
                 StoredLog candidate = toStoredLog(bindings);
-                int inserted = insertLog(candidate) ? 1 : 0;
+                int inserted = insertLog(sql, candidate) ? 1 : 0;
                 return new MockResult[] { new MockResult(inserted) };
             }
             if (sql.contains("from im_conversation_version_log") && sql.contains("idempotency_key in")) {
@@ -259,7 +322,7 @@ class JdbcConversationVersionLogRepositoryTest {
                 for (StoredLog log : logs) {
                     if (log.idempotencyKey != null
                             && owners.contains(log.ownerUserId)
-                            && keys.contains(log.idempotencyKey)) {
+                            && keys.stream().anyMatch(key -> idempotencyKeysEqual(key, log.idempotencyKey))) {
                         Record2<String, String> rec = factory.newRecord(
                                 IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
                                 IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY);
@@ -275,7 +338,7 @@ class JdbcConversationVersionLogRepositoryTest {
                 String key = (String) bindings[1];
                 var result = factory.newResult(IM_CONVERSATION_VERSION_LOG);
                 for (StoredLog log : logs) {
-                    if (owner.equals(log.ownerUserId) && key.equals(log.idempotencyKey)) {
+                    if (owner.equals(log.ownerUserId) && idempotencyKeysEqual(key, log.idempotencyKey)) {
                         var rec = factory.newRecord(IM_CONVERSATION_VERSION_LOG);
                         rec.setLogId(log.logId);
                         rec.setOwnerUserId(log.ownerUserId);
@@ -326,31 +389,39 @@ class JdbcConversationVersionLogRepositoryTest {
                 logInsertBatchCalls.incrementAndGet();
                 for (int i = 0; i < batchBindings.length; i++) {
                     StoredLog candidate = toStoredLog(batchBindings[i]);
-                    results[i] = new MockResult(insertLog(candidate) ? 1 : 0);
+                    results[i] = new MockResult(insertLog(sql, candidate) ? 1 : 0);
                 }
                 return results;
             }
             throw new UnsupportedOperationException("Unexpected batch SQL in test provider: " + sql);
         }
 
-        private boolean insertLog(StoredLog candidate) throws SQLException {
+        private boolean insertLog(String sql, StoredLog candidate) throws SQLException {
             for (StoredLog existing : logs) {
-                if (existing.logId.equals(candidate.logId)) {
-                    return false;
-                }
-                if (candidate.idempotencyKey != null
-                        && existing.ownerUserId.equals(candidate.ownerUserId)
-                        && candidate.idempotencyKey.equals(existing.idempotencyKey)) {
-                    throw new SQLException("duplicate uk_im_conv_ver_log_idem", "23505");
-                }
-                if (existing.ownerUserId.equals(candidate.ownerUserId)
+                boolean sameOwner = existing.ownerUserId.equals(candidate.ownerUserId);
+                boolean sameKey = sameOwner && idempotencyKeysEqual(candidate.idempotencyKey, existing.idempotencyKey);
+                boolean sameVersion = sameOwner
                         && existing.versionId.equals(candidate.versionId)
-                        && existing.version == candidate.version) {
-                    throw new SQLException("duplicate uk_im_conv_ver_log_owner_vid_ver", "23505");
+                        && existing.version == candidate.version;
+                if (existing.logId.equals(candidate.logId) || sameKey || sameVersion) {
+                    if (sql.contains("on duplicate key update") || sql.contains("on conflict do nothing")) {
+                        return false;
+                    }
+                    if (dialect == SQLDialect.MYSQL) {
+                        throw new SQLException("duplicate version log", "23000", 1062);
+                    }
+                    throw new SQLException("duplicate version log", "23505");
                 }
             }
             logs.add(candidate);
             return true;
+        }
+
+        private boolean idempotencyKeysEqual(String left, String right) {
+            if (left == null || right == null) {
+                return false;
+            }
+            return keyCollation == null ? left.equals(right) : keyCollation.compare(left, right) == 0;
         }
 
         private static StoredLog toStoredLog(Object[] bindings) {
@@ -379,11 +450,20 @@ class JdbcConversationVersionLogRepositoryTest {
         }
     }
 
-    private static final class NoOpTransactionManager extends AbstractPlatformTransactionManager {
+    private static final class InMemoryTransactionManager extends AbstractPlatformTransactionManager {
+
+        private final InMemoryVersionLogProvider provider;
+
+        InMemoryTransactionManager(InMemoryVersionLogProvider provider) {
+            this.provider = provider;
+        }
 
         @Override
         protected Object doGetTransaction() throws TransactionException {
-            return new Object();
+            Map<String, CursorRow> cursors = new LinkedHashMap<>();
+            provider.cursors.forEach((owner, row) -> cursors.put(
+                    owner, new CursorRow(row.ownerUserId, row.versionId, row.version, row.updatedAt)));
+            return new Snapshot(cursors, List.copyOf(provider.logs));
         }
 
         @Override
@@ -396,6 +476,14 @@ class JdbcConversationVersionLogRepositoryTest {
 
         @Override
         protected void doRollback(DefaultTransactionStatus status) throws TransactionException {
+            Snapshot snapshot = (Snapshot) status.getTransaction();
+            provider.cursors.clear();
+            provider.cursors.putAll(snapshot.cursors());
+            provider.logs.clear();
+            provider.logs.addAll(snapshot.logs());
+        }
+
+        private record Snapshot(Map<String, CursorRow> cursors, List<StoredLog> logs) {
         }
     }
 }

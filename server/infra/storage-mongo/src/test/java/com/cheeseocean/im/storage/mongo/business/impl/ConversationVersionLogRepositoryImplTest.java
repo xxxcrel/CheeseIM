@@ -2,16 +2,25 @@ package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionCursorDoc;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.ConversationVersionAnchor;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.VersionLogEntry;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionCursorDoc;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
+import com.cheeseocean.im.storage.mongo.business.transaction.MongoPersistenceTransactionExecutor;
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.MongoException;
+import com.mongodb.ServerAddress;
+import com.mongodb.bulk.BulkWriteError;
 import com.mongodb.bulk.BulkWriteResult;
+import com.mongodb.bulk.WriteConcernError;
 import com.mongodb.client.result.UpdateResult;
+import org.bson.BsonDocument;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.BulkOperationException;
+import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -19,6 +28,8 @@ import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -28,15 +39,21 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -124,7 +141,8 @@ class ConversationVersionLogRepositoryImplTest {
             return doc;
         });
 
-        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         ConversationVersionLog first = repository.append("u1", "s:u1:u2", ConversationVersionOperation.INSERT);
         ConversationVersionLog second = repository.append("u1", "s:u1:u2", ConversationVersionOperation.UPDATE);
 
@@ -164,7 +182,8 @@ class ConversationVersionLogRepositoryImplTest {
 
         // 场景 1：已存在幂等键时直接返回，不调用 findAndModify 递增 cursor。
         when(mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class))).thenReturn(existing);
-        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
 
         ConversationVersionLog reused = repository.appendIdempotent(
                 "u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:10");
@@ -210,7 +229,8 @@ class ConversationVersionLogRepositoryImplTest {
             return doc;
         });
 
-        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         Optional<ConversationVersionLog> latest = repository.findLatest("u1");
         assertTrue(latest.isPresent());
         assertEquals("epoch-2", latest.get().getVersionId());
@@ -259,7 +279,8 @@ class ConversationVersionLogRepositoryImplTest {
         });
         when(bulk.execute()).thenReturn(mock(BulkWriteResult.class));
 
-        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         repository.appendBatch(List.of(
                 new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:5"),
                 new VersionLogEntry("u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "read:u2:s:u2:u3:8"),
@@ -290,7 +311,8 @@ class ConversationVersionLogRepositoryImplTest {
 
         // 1. 单条快路径直接走 appendIdempotent，命中已有键时不递增 cursor。
         when(mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class))).thenReturn(existing);
-        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         repository.appendBatch(List.of(
                 new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:1")));
         verify(mongo, never()).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
@@ -334,6 +356,215 @@ class ConversationVersionLogRepositoryImplTest {
                 new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:1"),
                 new VersionLogEntry("u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "read:u2:s:u2:u3:2")));
         verify(bulk, times(1)).execute();
+    }
+
+    @Test
+    void batchDuplicateRechecksInFreshTransactionAndPreservesCursorContinuity() {
+        TransactionalLogStore store = new TransactionalLogStore();
+        VersionLogEntry first = keyedEntry("one");
+        VersionLogEntry second = keyedEntry("two");
+        ConversationVersionLogDoc winner = logDoc(first, 1L);
+        when(store.mongo.find(any(Query.class), eq(ConversationVersionLogDoc.class))).thenAnswer(invocation -> {
+            assertTrue(store.inTransaction);
+            return List.copyOf(store.committedLogs);
+        });
+        when(store.bulk.execute()).thenAnswer(invocation -> {
+            if (store.committedLogs.isEmpty()) {
+                store.committedVersion = 1L;
+                store.committedLogs.add(winner);
+                throw bulkFailure(null, error(11000, 0));
+            }
+            return mock(BulkWriteResult.class);
+        });
+
+        store.repository.appendBatch(List.of(first, second));
+
+        assertEquals(1, store.rollbacks);
+        assertEquals(2L, store.committedVersion);
+        assertEquals(List.of(1L, 2L), store.committedLogs.stream().map(ConversationVersionLogDoc::getVersion).toList());
+        assertEquals(List.of("one", "two"),
+                store.committedLogs.stream().map(ConversationVersionLogDoc::getIdempotencyKey).toList());
+        verify(store.bulk, times(2)).execute();
+    }
+
+    @Test
+    void singleDuplicateReadsWinnerAfterCursorRollback() {
+        TransactionalLogStore store = new TransactionalLogStore();
+        VersionLogEntry entry = keyedEntry("one");
+        ConversationVersionLogDoc winner = logDoc(entry, 1L);
+        when(store.mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class))).thenAnswer(invocation -> {
+            if (store.inTransaction) {
+                assertEquals(0, store.rollbacks);
+                return null;
+            }
+            assertEquals(1, store.rollbacks);
+            return winner;
+        });
+        when(store.mongo.insert(any(ConversationVersionLogDoc.class))).thenAnswer(invocation -> {
+            assertTrue(store.inTransaction);
+            store.committedVersion = 1L;
+            store.committedLogs.add(winner);
+            throw new DuplicateKeyException("concurrent idempotency key");
+        });
+
+        ConversationVersionLog recovered = store.repository.appendIdempotent(
+                entry.ownerUserId(), entry.conversationId(), entry.operation(), entry.idempotencyKey());
+
+        assertEquals(1L, recovered.getVersion());
+        assertEquals(1L, store.committedVersion);
+        assertEquals(List.of(winner), store.committedLogs);
+        verify(store.mongo, times(1)).findAndModify(
+                any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(ConversationVersionCursorDoc.class));
+    }
+
+    @Test
+    void duplicateDoesNotReplayBatchWithUnkeyedEntry() {
+        TransactionalLogStore store = new TransactionalLogStore();
+        BulkOperationException duplicate = bulkFailure(null, error(11000, 0));
+        when(store.bulk.execute()).thenThrow(duplicate);
+
+        assertSame(duplicate, assertThrows(BulkOperationException.class, () -> store.repository.appendBatch(List.of(
+                keyedEntry("one"), new VersionLogEntry("u1", "other", ConversationVersionOperation.INSERT)))));
+        assertEquals(1, store.rollbacks);
+        assertEquals(0L, store.committedVersion);
+        verify(store.bulk, times(1)).execute();
+    }
+
+    @Test
+    void bulkWriteWithAnotherErrorDoesNotRecoverAsDuplicate() {
+        List<BulkOperationException> failures = List.of(
+                bulkFailure(null, error(11000, 0), error(121, 1)),
+                bulkFailure(new WriteConcernError(64, "WriteConcernFailed", "write concern", new BsonDocument()),
+                        error(11000, 0)));
+        for (BulkOperationException failure : failures) {
+            TransactionalLogStore store = new TransactionalLogStore();
+            when(store.bulk.execute()).thenThrow(failure);
+
+            assertSame(failure, assertThrows(BulkOperationException.class,
+                    () -> store.repository.appendBatch(List.of(keyedEntry("one"), keyedEntry("two")))));
+            assertEquals(1, store.rollbacks);
+            assertEquals(0L, store.committedVersion);
+            verify(store.bulk, times(1)).execute();
+        }
+    }
+
+    @Test
+    void duplicateInOuterMongoTransactionIsPropagatedWithoutLocalRecovery() {
+        TransactionalLogStore store = new TransactionalLogStore();
+        MongoDatabaseFactory factory = mock(MongoDatabaseFactory.class);
+        when(store.mongo.getMongoDatabaseFactory()).thenReturn(factory);
+        when(factory.isTransactionActive()).thenReturn(true);
+        store.inTransaction = true;
+        BulkOperationException duplicate = bulkFailure(null, error(11000, 0));
+        when(store.bulk.execute()).thenThrow(duplicate);
+
+        assertSame(duplicate, assertThrows(BulkOperationException.class,
+                () -> store.repository.appendBatch(List.of(keyedEntry("one"), keyedEntry("two")))));
+        DuplicateKeyException singleDuplicate = new DuplicateKeyException("concurrent idempotency key");
+        when(store.mongo.insert(any(ConversationVersionLogDoc.class))).thenThrow(singleDuplicate);
+
+        assertSame(singleDuplicate, assertThrows(DuplicateKeyException.class, () -> store.repository.appendIdempotent(
+                "u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "one")));
+        verify(store.template, never()).executeWithoutResult(any());
+        verify(store.mongo, times(1)).find(any(Query.class), eq(ConversationVersionLogDoc.class));
+        verify(store.mongo, times(1)).findOne(any(Query.class), eq(ConversationVersionLogDoc.class));
+        verify(store.bulk, times(1)).execute();
+    }
+
+    @Test
+    void uncertainCommitDoesNotReexecuteUnkeyedWrites() {
+        TransactionalLogStore store = new TransactionalLogStore();
+        store.commitUncertain = true;
+
+        assertThrows(IllegalStateException.class, () -> store.repository.appendBatch(List.of(
+                keyedEntry("one"), new VersionLogEntry("u1", "other", ConversationVersionOperation.INSERT))));
+
+        assertEquals(2L, store.committedVersion);
+        assertEquals(2, store.committedLogs.size());
+        verify(store.bulk, times(1)).execute();
+    }
+
+    private static VersionLogEntry keyedEntry(String key) {
+        return new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, key);
+    }
+
+    private static ConversationVersionLogDoc logDoc(VersionLogEntry entry, long version) {
+        ConversationVersionLogDoc doc = new ConversationVersionLogDoc();
+        doc.setOwnerUserId(entry.ownerUserId());
+        doc.setConversationId(entry.conversationId());
+        doc.setOperation(entry.operation());
+        doc.setIdempotencyKey(entry.idempotencyKey());
+        doc.setVersion(version);
+        doc.setVersionId("epoch");
+        return doc;
+    }
+
+    private static BulkWriteError error(int code, int index) {
+        return new BulkWriteError(code, "Mongo write error", new BsonDocument(), index);
+    }
+
+    private static BulkOperationException bulkFailure(WriteConcernError writeConcern, BulkWriteError... errors) {
+        MongoBulkWriteException cause = new MongoBulkWriteException(
+                mock(BulkWriteResult.class), List.of(errors), writeConcern, new ServerAddress(), Set.of());
+        return new BulkOperationException(cause.getMessage(), cause);
+    }
+
+    private static final class TransactionalLogStore {
+        private final MongoTemplate mongo = mock(MongoTemplate.class);
+        private final TransactionTemplate template = mock(TransactionTemplate.class);
+        private final BulkOperations bulk = mock(BulkOperations.class);
+        private final List<ConversationVersionLogDoc> committedLogs = new ArrayList<>();
+        private final List<ConversationVersionLogDoc> stagedLogs = new ArrayList<>();
+        private final ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(template, true));
+        private long committedVersion;
+        private long stagedVersion;
+        private int rollbacks;
+        private boolean inTransaction;
+        private boolean commitUncertain;
+
+        private TransactionalLogStore() {
+            doAnswer(invocation -> {
+                assertFalse(inTransaction);
+                inTransaction = true;
+                stagedVersion = committedVersion;
+                stagedLogs.clear();
+                try {
+                    Consumer<TransactionStatus> action = invocation.getArgument(0);
+                    action.accept(mock(TransactionStatus.class));
+                } catch (RuntimeException failure) {
+                    rollbacks++;
+                    throw failure;
+                } finally {
+                    inTransaction = false;
+                }
+                committedVersion = stagedVersion;
+                committedLogs.addAll(stagedLogs);
+                if (commitUncertain) {
+                    MongoException failure = new MongoException("commit result unknown");
+                    failure.addLabel(MongoException.UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL);
+                    throw failure;
+                }
+                return null;
+            }).when(template).executeWithoutResult(any());
+            when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                    eq(ConversationVersionCursorDoc.class))).thenAnswer(invocation -> {
+                assertTrue(inTransaction);
+                Update update = invocation.getArgument(1);
+                Document inc = (Document) update.getUpdateObject().get("$inc");
+                stagedVersion += ((Number) inc.get("version")).longValue();
+                ConversationVersionCursorDoc cursor = new ConversationVersionCursorDoc();
+                cursor.setVersionId("epoch");
+                cursor.setVersion(stagedVersion);
+                return cursor;
+            });
+            when(mongo.bulkOps(BulkOperations.BulkMode.ORDERED, ConversationVersionLogDoc.class)).thenReturn(bulk);
+            when(bulk.insert(any(Object.class))).thenAnswer(invocation -> {
+                assertTrue(inTransaction);
+                stagedLogs.add(invocation.getArgument(0));
+                return bulk;
+            });
+        }
     }
 
     private static void assertMethod(Class<?> type, Class<?> returnType, String name, Class<?>... parameterTypes)

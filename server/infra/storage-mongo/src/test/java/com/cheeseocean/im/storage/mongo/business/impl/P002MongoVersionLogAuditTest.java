@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.VersionLogEntry;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionCursorDoc;
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
+import com.cheeseocean.im.storage.mongo.business.transaction.MongoPersistenceTransactionExecutor;
 import com.mongodb.bulk.BulkWriteResult;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
@@ -127,7 +128,8 @@ class P002MongoVersionLogAuditTest {
                     return bulk;
                 });
 
-        ConversationVersionLogRepositoryImpl repo = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repo = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> f1 = pool.submit(() -> repo.appendBatch(List.of(
@@ -234,7 +236,8 @@ class P002MongoVersionLogAuditTest {
                     return bulk;
                 });
 
-        ConversationVersionLogRepositoryImpl repo = new ConversationVersionLogRepositoryImpl(mongo);
+        ConversationVersionLogRepositoryImpl repo = new ConversationVersionLogRepositoryImpl(
+                mongo, new MongoPersistenceTransactionExecutor(null, false));
         // 乱序传入 u2(1条) 与 u1(3条)：按升序 owner 原子申请区间，u1 经历并发初始化 E11000 后成功恢复并分配连续 1,2,3。
         repo.appendBatch(List.of(
                 new VersionLogEntry("u2", "s:u2:a", ConversationVersionOperation.INSERT),

@@ -2,18 +2,26 @@ package com.cheeseocean.im.storage.mongo.business.impl;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
-import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionCursorDoc;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
+import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionCursorDoc;
+import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
+import com.mongodb.ClientBulkWriteException;
+import com.mongodb.ErrorCategory;
+import com.mongodb.MongoBulkWriteException;
+import com.mongodb.bulk.BulkWriteError;
+import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.BulkOperationException;
+import org.springframework.data.mongodb.MongoDatabaseFactory;
+import org.springframework.data.mongodb.MongoDatabaseUtils;
 import org.springframework.data.mongodb.core.BulkOperations;
-import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
-import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
@@ -23,18 +31,18 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * {@link ConversationVersionLogRepository} 的 MongoDB 实现。
  *
- * <p>批量追加通过按 {@code ownerUserId} 升序执行单文档原子 {@code findAndModify($inc, returnNew=true)}
- * 申请互不重叠的版本区间，再一次性批量插入版本日志；彻底消除先 bulk {@code $inc} 后独立 {@code find}
- * 导致的同 owner 并发覆盖与版本空洞。日志完整性依赖外层多文档事务（{@code cluster} 副本集开启）。</p>
+ * <p>副本集事务内查询幂等键、按 owner 升序递增游标并插入版本日志。
+ * 非事务模式仅保证每个游标分配的区间不重叠，写入失败时可能保留版本空洞或部分日志。</p>
  *
  * @author xxxcrel
  */
@@ -43,10 +51,11 @@ import java.util.stream.Collectors;
 public class ConversationVersionLogRepositoryImpl implements ConversationVersionLogRepository {
 
     private final MongoTemplate mongoTemplate;
+    private final PersistenceTransactionExecutor transactionExecutor;
 
     @Override
     public ConversationVersionLog append(String ownerUserId, String conversationId, ConversationVersionOperation operation) {
-        return appendInternal(ownerUserId, conversationId, operation, null);
+        return appendIdempotent(ownerUserId, conversationId, operation, null);
     }
 
     @Override
@@ -58,6 +67,7 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         Set<String> seenBatchKeys = new HashSet<>();
         Set<String> ownersWithKeys = new LinkedHashSet<>();
         Set<String> batchIdempotencyKeys = new LinkedHashSet<>();
+        boolean allKeyed = true;
         for (VersionLogEntry entry : entries) {
             if (entry == null
                     || isBlank(entry.ownerUserId())
@@ -65,19 +75,17 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                     || entry.operation() == null) {
                 continue;
             }
-            String normalizedKey = isBlank(entry.idempotencyKey()) ? null : entry.idempotencyKey();
-            if (normalizedKey != null
-                    && !seenBatchKeys.add(ownerIdempotencyPair(entry.ownerUserId(), normalizedKey))) {
-                continue;
-            }
-            VersionLogEntry normalizedEntry = Objects.equals(normalizedKey, entry.idempotencyKey())
-                    ? entry
-                    : new VersionLogEntry(entry.ownerUserId(), entry.conversationId(), entry.operation(), normalizedKey);
-            if (normalizedKey != null) {
+            String key = entry.idempotencyKey();
+            if (key == null) {
+                allKeyed = false;
+            } else {
+                if (!seenBatchKeys.add(ownerIdempotencyPair(entry.ownerUserId(), key))) {
+                    continue;
+                }
                 ownersWithKeys.add(entry.ownerUserId());
-                batchIdempotencyKeys.add(normalizedKey);
+                batchIdempotencyKeys.add(key);
             }
-            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(normalizedEntry);
+            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(entry);
         }
         if (byOwner.isEmpty()) {
             return;
@@ -94,25 +102,46 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                 return;
             }
         }
-        Set<String> existingPairs = new HashSet<>();
-        if (!batchIdempotencyKeys.isEmpty()) {
-            Query existingQuery = Query.query(Criteria.where("ownerUserId").in(ownersWithKeys)
-                    .and("idempotencyKey").in(batchIdempotencyKeys));
-            existingQuery.fields().include("ownerUserId").include("idempotencyKey");
-            for (ConversationVersionLogDoc existingDoc :
-                    mongoTemplate.find(existingQuery, ConversationVersionLogDoc.class)) {
-                if (!isBlank(existingDoc.getOwnerUserId()) && !isBlank(existingDoc.getIdempotencyKey())) {
-                    existingPairs.add(ownerIdempotencyPair(
-                            existingDoc.getOwnerUserId(), existingDoc.getIdempotencyKey()));
+        if (hasActiveMongoTransaction()) {
+            appendBatchOnce(byOwner, ownersWithKeys, batchIdempotencyKeys, true);
+            return;
+        }
+        boolean transactional = transactionExecutor.isTransactionsEnabled();
+        Supplier<Boolean> write = () -> {
+            appendBatchOnce(byOwner, ownersWithKeys, batchIdempotencyKeys, transactional);
+            return true;
+        };
+        try {
+            executeWrite(transactional, allKeyed, write);
+        } catch (BulkOperationException | DuplicateKeyException exception) {
+            if (!allKeyed || !isOnlyDuplicateKey(exception)) {
+                throw exception;
+            }
+            if (transactional) {
+                // 首次事务已回滚，重新查重后只给仍缺失的日志分配版本。
+                executeWrite(true, true, write);
+                return;
+            }
+            // 单节点有序批插可能已提交前缀，仅逐条按幂等键恢复。
+            for (List<VersionLogEntry> ownerEntries : byOwner.values()) {
+                for (VersionLogEntry entry : ownerEntries) {
+                    appendIdempotent(
+                            entry.ownerUserId(), entry.conversationId(), entry.operation(), entry.idempotencyKey());
                 }
             }
         }
+    }
+
+    private void appendBatchOnce(
+            Map<String, List<VersionLogEntry>> byOwner,
+            Set<String> ownersWithKeys,
+            Set<String> batchIdempotencyKeys,
+            boolean transactional) {
+        Set<String> existingPairs = findExistingPairs(ownersWithKeys, batchIdempotencyKeys);
         List<String> sortedOwners = new ArrayList<>(byOwner.keySet());
         sortedOwners.sort(String::compareTo);
         Instant now = Instant.now();
-        List<ConversationVersionLogDoc> logs = new ArrayList<>(entries.size());
-        List<VersionLogEntry> pendingEntries = new ArrayList<>(entries.size());
-        boolean allHaveIdempotencyKey = true;
+        List<ConversationVersionLogDoc> logs = new ArrayList<>();
         for (String ownerId : sortedOwners) {
             List<VersionLogEntry> ownerEntries = byOwner.get(ownerId);
             List<VersionLogEntry> newEntries = existingPairs.isEmpty()
@@ -121,7 +150,7 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             if (newEntries.isEmpty()) {
                 continue;
             }
-            ConversationVersionCursorDoc cursor = allocateVersionRange(ownerId, newEntries.size(), now);
+            ConversationVersionCursorDoc cursor = allocateVersionRange(ownerId, newEntries.size(), now, transactional);
             long endVersion = cursor.getVersion();
             long startVersion = endVersion - newEntries.size() + 1L;
             for (int i = 0; i < newEntries.size(); i++) {
@@ -136,12 +165,9 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                 doc.setOperation(item.operation());
                 if (item.idempotencyKey() != null) {
                     doc.setIdempotencyKey(item.idempotencyKey());
-                } else {
-                    allHaveIdempotencyKey = false;
                 }
                 doc.setCreatedAt(now);
                 logs.add(doc);
-                pendingEntries.add(item);
             }
         }
         if (!logs.isEmpty()) {
@@ -150,22 +176,24 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             for (ConversationVersionLogDoc logDoc : logs) {
                 logBulk.insert(logDoc);
             }
-            try {
-                logBulk.execute();
-            } catch (DuplicateKeyException ex) {
-                // 仅当批内全部具备幂等键时逐条幂等回查收敛，避免无幂等键条目在部分插入后重放重复记录。
-                if (!allHaveIdempotencyKey) {
-                    throw ex;
-                }
-                for (VersionLogEntry entry : pendingEntries) {
-                    appendIdempotent(
-                            entry.ownerUserId(),
-                            entry.conversationId(),
-                            entry.operation(),
-                            entry.idempotencyKey());
-                }
+            logBulk.execute();
+        }
+    }
+
+    private Set<String> findExistingPairs(Set<String> ownersWithKeys, Set<String> batchIdempotencyKeys) {
+        if (batchIdempotencyKeys.isEmpty()) {
+            return Set.of();
+        }
+        Query existingQuery = Query.query(Criteria.where("ownerUserId").in(ownersWithKeys)
+                .and("idempotencyKey").in(batchIdempotencyKeys));
+        existingQuery.fields().include("ownerUserId").include("idempotencyKey");
+        Set<String> existingPairs = new HashSet<>();
+        for (ConversationVersionLogDoc existingDoc : mongoTemplate.find(existingQuery, ConversationVersionLogDoc.class)) {
+            if (!isBlank(existingDoc.getOwnerUserId()) && !isBlank(existingDoc.getIdempotencyKey())) {
+                existingPairs.add(ownerIdempotencyPair(existingDoc.getOwnerUserId(), existingDoc.getIdempotencyKey()));
             }
         }
+        return existingPairs;
     }
 
     @Override
@@ -177,26 +205,36 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         if (isBlank(ownerUserId) || isBlank(conversationId) || operation == null) {
             return null;
         }
-        if (isBlank(idempotencyKey)) {
-            return appendInternal(ownerUserId, conversationId, operation, null);
+        String key = isBlank(idempotencyKey) ? null : idempotencyKey;
+        if (hasActiveMongoTransaction()) {
+            return appendSingle(ownerUserId, conversationId, operation, key, true);
         }
-        Optional<ConversationVersionLog> existing = findByIdempotencyKey(ownerUserId, idempotencyKey);
-        if (existing.isPresent()) {
-            return existing.get();
+        boolean transactional = transactionExecutor.isTransactionsEnabled();
+        try {
+            return executeWrite(transactional, key != null,
+                    () -> appendSingle(ownerUserId, conversationId, operation, key, transactional));
+        } catch (DuplicateKeyException exception) {
+            if (key == null || !isOnlyDuplicateKey(exception)) {
+                throw exception;
+            }
+            return findByIdempotencyKey(ownerUserId, key).orElseThrow(() -> exception);
         }
-        return appendInternal(ownerUserId, conversationId, operation, idempotencyKey);
     }
 
-    private ConversationVersionLog appendInternal(
+    private ConversationVersionLog appendSingle(
             String ownerUserId,
             String conversationId,
             ConversationVersionOperation operation,
-            String idempotencyKey) {
-        if (isBlank(ownerUserId) || isBlank(conversationId) || operation == null) {
-            return null;
+            String idempotencyKey,
+            boolean transactional) {
+        if (idempotencyKey != null) {
+            Optional<ConversationVersionLog> existing = findByIdempotencyKey(ownerUserId, idempotencyKey);
+            if (existing.isPresent()) {
+                return existing.get();
+            }
         }
         Instant now = Instant.now();
-        ConversationVersionCursorDoc cursor = allocateVersionRange(ownerUserId, 1L, now);
+        ConversationVersionCursorDoc cursor = allocateVersionRange(ownerUserId, 1L, now, transactional);
         String versionId = cursor.getVersionId();
         long nextVersion = cursor.getVersion();
 
@@ -207,25 +245,56 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         doc.setVersionId(versionId);
         doc.setVersion(nextVersion);
         doc.setOperation(operation);
-        if (!isBlank(idempotencyKey)) {
+        if (idempotencyKey != null) {
             doc.setIdempotencyKey(idempotencyKey);
         }
         doc.setCreatedAt(now);
-        try {
-            mongoTemplate.insert(doc);
-            return toDomain(doc);
-        } catch (DuplicateKeyException ex) {
-            if (!isBlank(idempotencyKey)) {
-                Optional<ConversationVersionLog> winner = findByIdempotencyKey(ownerUserId, idempotencyKey);
-                if (winner.isPresent()) {
-                    return winner.get();
-                }
-            }
-            throw ex;
-        }
+        mongoTemplate.insert(doc);
+        return toDomain(doc);
     }
 
-    private ConversationVersionCursorDoc allocateVersionRange(String ownerUserId, long delta, Instant now) {
+    private boolean hasActiveMongoTransaction() {
+        MongoDatabaseFactory factory = mongoTemplate.getMongoDatabaseFactory();
+        return factory != null && MongoDatabaseUtils.isTransactionActive(factory);
+    }
+
+    private <T> T executeWrite(boolean transactional, boolean replayableAfterCommitAttempt, Supplier<T> write) {
+        if (!transactional) {
+            return write.get();
+        }
+        AtomicReference<T> result = new AtomicReference<>();
+        transactionExecutor.execute(() -> {
+            if (!replayableAfterCommitAttempt && result.get() != null) {
+                // 事务体已执行完成，提交结果未知时无幂等键写入无法安全重试。
+                throw new IllegalStateException("Cannot retry conversation version log write after an uncertain commit");
+            }
+            result.set(write.get());
+        });
+        return result.get();
+    }
+
+    private static boolean isOnlyDuplicateKey(RuntimeException exception) {
+        Throwable cause = exception.getCause();
+        if (cause instanceof MongoBulkWriteException bulkFailure) {
+            return bulkFailure.getWriteConcernError() == null && duplicateErrors(bulkFailure.getWriteErrors());
+        }
+        if (cause instanceof ClientBulkWriteException bulkFailure
+                && (!bulkFailure.getWriteConcernErrors().isEmpty() || bulkFailure.getCause() != null)) {
+            return false;
+        }
+        if (exception instanceof BulkOperationException bulkFailure) {
+            return duplicateErrors(bulkFailure.getErrors());
+        }
+        return exception instanceof DuplicateKeyException;
+    }
+
+    private static boolean duplicateErrors(List<BulkWriteError> errors) {
+        return !errors.isEmpty() && errors.stream()
+                .allMatch(error -> ErrorCategory.fromErrorCode(error.getCode()) == ErrorCategory.DUPLICATE_KEY);
+    }
+
+    private ConversationVersionCursorDoc allocateVersionRange(
+            String ownerUserId, long delta, Instant now, boolean transactional) {
         // 热路径单次原子 findAndModify 递增区间，仅首次缺失时初始化游标后再原子申请，确保并发区间互不重叠。
         ConversationVersionCursorDoc cursor = mongoTemplate.findAndModify(
                 Query.query(Criteria.where("_id").is(ownerUserId)),
@@ -235,7 +304,7 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                 FindAndModifyOptions.options().returnNew(true),
                 ConversationVersionCursorDoc.class);
         if (cursor == null) {
-            ensureVersionCursor(ownerUserId);
+            ensureVersionCursor(ownerUserId, transactional);
             cursor = mongoTemplate.findAndModify(
                     Query.query(Criteria.where("_id").is(ownerUserId)),
                     new Update()
@@ -250,7 +319,7 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         return cursor;
     }
 
-    private void ensureVersionCursor(String ownerUserId) {
+    private void ensureVersionCursor(String ownerUserId, boolean transactional) {
         if (mongoTemplate.findById(ownerUserId, ConversationVersionCursorDoc.class) != null) {
             return;
         }
@@ -263,8 +332,11 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                             .setOnInsert("version", 0L)
                             .setOnInsert("updatedAt", Instant.now()),
                     ConversationVersionCursorDoc.class);
-        } catch (DuplicateKeyException ignored) {
-            // 并发首次初始化已由另一写者完成。
+        } catch (DuplicateKeyException exception) {
+            if (transactional) {
+                throw exception;
+            }
+            // 单节点并发初始化由另一写者完成，后续查询重用其游标。
         }
     }
 

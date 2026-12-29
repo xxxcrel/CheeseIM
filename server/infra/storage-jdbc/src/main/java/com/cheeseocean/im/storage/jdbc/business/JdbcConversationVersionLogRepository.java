@@ -115,22 +115,20 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                 .set(IM_CONVERSATION_VERSION_CURSOR.VERSION, (Long) null)
                 .set(IM_CONVERSATION_VERSION_CURSOR.UPDATED_AT, (Long) null)
                 .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq((String) null));
-        Query insertLogTemplate = JooqSupport.insertIgnore(
-                dsl,
-                dsl.insertInto(
-                                IM_CONVERSATION_VERSION_LOG,
-                                IM_CONVERSATION_VERSION_LOG.LOG_ID,
-                                IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
-                                IM_CONVERSATION_VERSION_LOG.VERSION_ID,
-                                IM_CONVERSATION_VERSION_LOG.VERSION,
-                                IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
-                                IM_CONVERSATION_VERSION_LOG.OPERATION,
-                                IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
-                                IM_CONVERSATION_VERSION_LOG.CREATED_AT)
-                        .values(
-                                (String) null, (String) null, (String) null, (Long) null,
-                                (String) null, (String) null, (String) null, (Long) null),
-                IM_CONVERSATION_VERSION_LOG.LOG_ID);
+        // 持有游标锁时已查重。若插入仍触发唯一冲突，日志与游标必须一同回滚。
+        Query insertLogTemplate = dsl.insertInto(
+                        IM_CONVERSATION_VERSION_LOG,
+                        IM_CONVERSATION_VERSION_LOG.LOG_ID,
+                        IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
+                        IM_CONVERSATION_VERSION_LOG.VERSION_ID,
+                        IM_CONVERSATION_VERSION_LOG.VERSION,
+                        IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
+                        IM_CONVERSATION_VERSION_LOG.OPERATION,
+                        IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
+                        IM_CONVERSATION_VERSION_LOG.CREATED_AT)
+                .values(
+                        (String) null, (String) null, (String) null, (Long) null,
+                        (String) null, (String) null, (String) null, (Long) null);
         long now = System.currentTimeMillis();
         // 全部分片收口至同一可重试事务边界：跨分片失败整批回滚，死锁与并发首次游标初始化冲突仅在顶层完整回滚后重跑。
         JdbcSqlSupport.executeWithUpsertRetry(() ->
@@ -257,36 +255,26 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                             .execute();
 
                     String logId = ownerUserId + ":" + cursor.getVersionId() + ":" + nextVersion;
-                    int inserted = JooqSupport.insertIgnore(
-                                    dsl,
-                                    dsl.insertInto(
-                                                    IM_CONVERSATION_VERSION_LOG,
-                                                    IM_CONVERSATION_VERSION_LOG.LOG_ID,
-                                                    IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
-                                                    IM_CONVERSATION_VERSION_LOG.VERSION_ID,
-                                                    IM_CONVERSATION_VERSION_LOG.VERSION,
-                                                    IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
-                                                    IM_CONVERSATION_VERSION_LOG.OPERATION,
-                                                    IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
-                                                    IM_CONVERSATION_VERSION_LOG.CREATED_AT)
-                                            .values(
-                                                    logId,
-                                                    ownerUserId,
-                                                    cursor.getVersionId(),
-                                                    nextVersion,
-                                                    conversationId,
-                                                    operation.name(),
-                                                    normalizedKey,
-                                                    now),
-                                    IM_CONVERSATION_VERSION_LOG.LOG_ID)
+                    dsl.insertInto(
+                                    IM_CONVERSATION_VERSION_LOG,
+                                    IM_CONVERSATION_VERSION_LOG.LOG_ID,
+                                    IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
+                                    IM_CONVERSATION_VERSION_LOG.VERSION_ID,
+                                    IM_CONVERSATION_VERSION_LOG.VERSION,
+                                    IM_CONVERSATION_VERSION_LOG.CONVERSATION_ID,
+                                    IM_CONVERSATION_VERSION_LOG.OPERATION,
+                                    IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY,
+                                    IM_CONVERSATION_VERSION_LOG.CREATED_AT)
+                            .values(
+                                    logId,
+                                    ownerUserId,
+                                    cursor.getVersionId(),
+                                    nextVersion,
+                                    conversationId,
+                                    operation.name(),
+                                    normalizedKey,
+                                    now)
                             .execute();
-                    if (inserted == 0 && normalizedKey != null) {
-                        Optional<ConversationVersionLog> winner =
-                                findByIdempotencyKeyCurrentRead(ownerUserId, normalizedKey);
-                        if (winner.isPresent()) {
-                            return winner.get();
-                        }
-                    }
                     ConversationVersionLog log = new ConversationVersionLog();
                     log.setId(logId);
                     log.setOwnerUserId(ownerUserId);
@@ -323,6 +311,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
         }
         ImConversationVersionCursorRecord rec = dsl.selectFrom(IM_CONVERSATION_VERSION_CURSOR)
                 .where(IM_CONVERSATION_VERSION_CURSOR.OWNER_USER_ID.eq(ownerUserId))
+                .forUpdate()
                 .fetchOne();
         if (rec == null) {
             throw new IllegalStateException("Conversation version cursor allocation failed: " + ownerUserId);
