@@ -5,57 +5,60 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.util.Iterator;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 
 /**
- * 进程内有界原子 claim/commit/abort 在线投递去重状态机（零 Redis 访问）。
+ * 进程内原子 claim/commit/abort 在线投递去重状态机（零 Redis 访问、零全局全表扫描）。
  *
- * <p>{@code connectionId} 为单连接 UUID，仅存活于本网关 JVM 进程生命周期内。
- * 采用进程内有界并发状态表维护 {@code IN_PROGRESS -> DELIVERED} 原子转换，通过惰性过期与
- * 单飞超限分批淘汰避免无界增长。</p>
+ * <p>两类状态生命周期彻底分离：</p>
+ * <ul>
+ *   <li>{@code inFlight}：仅存放正在写 socket 的条目，永不按容量淘汰；{@code commit}/{@code abort} 即时移除，
+ *   碰撞时惰性检查 {@code expiresAtMillis <= now} 覆盖过期孤儿。</li>
+ *   <li>{@code deliveredByConn}：按 {@code connectionId} 维护固定容量 O(1) 有界环形队列与哈希索引，
+ *   满环时 O(1) 淘汰该连接最老已投递记录，连接关闭时经 {@link #evictConnection(String)} O(1) 即时释放。</li>
+ * </ul>
  *
  * @author xxxcrel
  */
 @Service
 public class LocalDeliveryDedupStore implements DeliveryDedupStore {
 
-    private static final int DEFAULT_MAX_ENTRIES = 200_000;
-    private static final int EVICTION_FRACTION_DIVISOR = 5;
-    private static final long PERIODIC_SWEEP_INTERVAL_OPS = 4_096L;
+    private static final int DEFAULT_PER_CONNECTION_MAX_ENTRIES = 256;
+    private static final String WILDCARD_CONNECTION_ID = "*";
+    private static final char KEY_SEPARATOR = '\0';
 
-    private final ConcurrentHashMap<String, Entry> store = new ConcurrentHashMap<>();
-    private final AtomicBoolean evicting = new AtomicBoolean(false);
-    private final AtomicLong opCounter = new AtomicLong(0L);
+    private final ConcurrentHashMap<String, InFlightEntry> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ConnectionDeliveredRing> deliveredByConn = new ConcurrentHashMap<>();
     private final long deliveredTtlMs;
     private final long claimTtlMs;
-    private final int maxEntries;
+    private final int perConnectionMaxEntries;
     private final LongSupplier clockMillis;
 
     @Autowired
     public LocalDeliveryDedupStore(
             @Value("${cheeseim.delivery.dedup.ttl-seconds:600}") long deliveredTtlSeconds,
             @Value("${cheeseim.delivery.dedup.claim-ttl-seconds:30}") long claimTtlSeconds,
-            @Value("${cheeseim.delivery.dedup.max-entries:" + DEFAULT_MAX_ENTRIES + "}") int maxEntries) {
-        this(deliveredTtlSeconds, claimTtlSeconds, maxEntries, System::currentTimeMillis);
+            @Value("${cheeseim.delivery.dedup.per-connection-max-entries:" + DEFAULT_PER_CONNECTION_MAX_ENTRIES + "}")
+            int perConnectionMaxEntries) {
+        this(deliveredTtlSeconds, claimTtlSeconds, perConnectionMaxEntries, System::currentTimeMillis);
     }
 
     LocalDeliveryDedupStore(
             long deliveredTtlSeconds,
             long claimTtlSeconds,
-            int maxEntries,
+            int perConnectionMaxEntries,
             LongSupplier clockMillis) {
         this.deliveredTtlMs = Math.max(1L, deliveredTtlSeconds) * 1_000L;
         this.claimTtlMs = Math.max(1L, claimTtlSeconds) * 1_000L;
-        this.maxEntries = Math.max(1, maxEntries);
+        this.perConnectionMaxEntries = Math.max(1, perConnectionMaxEntries);
         this.clockMillis = Objects.requireNonNull(clockMillis, "clockMillis");
     }
 
@@ -66,22 +69,27 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
             return Claim.status(ClaimStatus.UNAVAILABLE);
         }
         long now = clockMillis.getAsLong();
-        evictIfNeeded(now);
+        String normalizedConnId = normalizeConnectionId(connectionId);
+        String key = buildKey(deliveryId, userId, normalizedConnId);
 
-        String key = buildKey(deliveryId, userId, connectionId);
+        if (isDelivered(normalizedConnId, key, now)) {
+            ImMetrics.dedup("delivered");
+            return Claim.status(ClaimStatus.DELIVERED);
+        }
+
         AtomicReference<Claim> outcome = new AtomicReference<>();
-        store.compute(key, (k, existing) -> {
-            if (existing == null || existing.expiresAtMillis() <= now) {
-                String token = UUID.randomUUID().toString();
-                outcome.set(Claim.acquired(k, token));
-                return new Entry(ClaimStatus.IN_PROGRESS, token, now + claimTtlMs);
-            }
-            if (existing.status() == ClaimStatus.DELIVERED) {
+        inFlight.compute(key, (k, existing) -> {
+            if (isDelivered(normalizedConnId, k, now)) {
                 outcome.set(Claim.status(ClaimStatus.DELIVERED));
+                return existing != null && existing.expiresAtMillis() > now ? existing : null;
+            }
+            if (existing != null && existing.expiresAtMillis() > now) {
+                outcome.set(Claim.status(ClaimStatus.IN_PROGRESS));
                 return existing;
             }
-            outcome.set(Claim.status(ClaimStatus.IN_PROGRESS));
-            return existing;
+            String token = UUID.randomUUID().toString();
+            outcome.set(Claim.acquired(k, token));
+            return new InFlightEntry(normalizedConnId, token, now + claimTtlMs);
         });
 
         Claim claim = outcome.get();
@@ -97,11 +105,12 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         }
         long now = clockMillis.getAsLong();
         AtomicBoolean committed = new AtomicBoolean(false);
-        store.computeIfPresent(claim.key(), (k, existing) -> {
-            if (existing.status() == ClaimStatus.IN_PROGRESS
-                    && claim.token().equals(existing.token())) {
+        inFlight.computeIfPresent(claim.key(), (k, existing) -> {
+            if (claim.token().equals(existing.token())) {
+                // 先写入 deliveredByConn 再移除 inFlight，消除 commit 窗口内并发 claim 漏重。
+                recordDelivered(existing.connectionId(), k, now + deliveredTtlMs);
                 committed.set(true);
-                return new Entry(ClaimStatus.DELIVERED, null, now + deliveredTtlMs);
+                return null;
             }
             return existing;
         });
@@ -115,15 +124,22 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
             return false;
         }
         AtomicBoolean aborted = new AtomicBoolean(false);
-        store.computeIfPresent(claim.key(), (k, existing) -> {
-            if (existing.status() == ClaimStatus.IN_PROGRESS
-                    && claim.token().equals(existing.token())) {
+        inFlight.computeIfPresent(claim.key(), (k, existing) -> {
+            if (claim.token().equals(existing.token())) {
                 aborted.set(true);
                 return null;
             }
             return existing;
         });
         return aborted.get();
+    }
+
+    @Override
+    public void evictConnection(String connectionId) {
+        if (connectionId == null || connectionId.isEmpty()) {
+            return;
+        }
+        deliveredByConn.remove(connectionId);
     }
 
     @Override
@@ -141,49 +157,97 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         return CompletableFuture.completedFuture(abort(claim));
     }
 
-    int size() {
-        return store.size();
+    int inFlightSize() {
+        return inFlight.size();
     }
 
-    private static String buildKey(String deliveryId, String userId, String connectionId) {
-        return deliveryId + "\0" + userId + "\0" + (connectionId == null ? "*" : connectionId);
+    int deliveredConnectionCount() {
+        return deliveredByConn.size();
     }
 
-    private void evictIfNeeded(long nowMillis) {
-        long ops = opCounter.incrementAndGet();
-        boolean nearCapacity = store.size() >= maxEntries;
-        boolean periodicSweepDue = (ops & (PERIODIC_SWEEP_INTERVAL_OPS - 1L)) == 0L && !store.isEmpty();
-        if ((!nearCapacity && !periodicSweepDue) || !evicting.compareAndSet(false, true)) {
-            return;
+    int deliveredCount(String connectionId) {
+        ConnectionDeliveredRing ring = deliveredByConn.get(normalizeConnectionId(connectionId));
+        return ring == null ? 0 : ring.size();
+    }
+
+    private boolean isDelivered(String normalizedConnId, String dedupKey, long nowMillis) {
+        ConnectionDeliveredRing ring = deliveredByConn.get(normalizedConnId);
+        return ring != null && ring.containsValid(dedupKey, nowMillis);
+    }
+
+    private void recordDelivered(String normalizedConnId, String dedupKey, long expiresAtMillis) {
+        deliveredByConn.compute(normalizedConnId, (connId, existing) -> {
+            ConnectionDeliveredRing ring = existing != null
+                    ? existing
+                    : new ConnectionDeliveredRing(perConnectionMaxEntries);
+            ring.put(dedupKey, expiresAtMillis);
+            return ring;
+        });
+    }
+
+    private static String normalizeConnectionId(String connectionId) {
+        return (connectionId == null || connectionId.isEmpty()) ? WILDCARD_CONNECTION_ID : connectionId;
+    }
+
+    private static String buildKey(String deliveryId, String userId, String normalizedConnId) {
+        return deliveryId + KEY_SEPARATOR + userId + KEY_SEPARATOR + normalizedConnId;
+    }
+
+    private record InFlightEntry(String connectionId, String token, long expiresAtMillis) {
+    }
+
+    private record DeliveredSlot(String dedupKey, long expiresAtMillis) {
+    }
+
+    /**
+     * 单连接固定容量 O(1) 有界已投递环形缓冲区 + O(1) 哈希索引。
+     *
+     * <p>每个连接的操作数低，内部以对象监视器同步即可保证环形槽位与哈希索引严格一致。</p>
+     */
+    private static final class ConnectionDeliveredRing {
+
+        private final DeliveredSlot[] ring;
+        private final Map<String, DeliveredSlot> index;
+        private int head;
+        private int count;
+
+        private ConnectionDeliveredRing(int capacity) {
+            this.ring = new DeliveredSlot[capacity];
+            this.index = new HashMap<>(Math.min(capacity * 2, 512));
         }
-        try {
-            store.entrySet().removeIf(entry -> entry.getValue().expiresAtMillis() <= nowMillis);
-            if (store.size() >= maxEntries) {
-                int targetRemove = Math.max(1, maxEntries / EVICTION_FRACTION_DIVISOR);
-                int removed = removeUpTo(ClaimStatus.DELIVERED, targetRemove);
-                if (removed < targetRemove && store.size() >= maxEntries) {
-                    removeUpTo(null, targetRemove - removed);
-                }
+
+        synchronized boolean containsValid(String dedupKey, long nowMillis) {
+            DeliveredSlot slot = index.get(dedupKey);
+            if (slot == null) {
+                return false;
             }
-        } finally {
-            evicting.set(false);
-        }
-    }
-
-    private int removeUpTo(ClaimStatus preferredStatus, int limit) {
-        int removed = 0;
-        Iterator<Map.Entry<String, Entry>> iterator = store.entrySet().iterator();
-        while (iterator.hasNext() && removed < limit) {
-            Map.Entry<String, Entry> entry = iterator.next();
-            if (preferredStatus == null || entry.getValue().status() == preferredStatus) {
-                if (store.remove(entry.getKey(), entry.getValue())) {
-                    removed++;
-                }
+            if (slot.expiresAtMillis() <= nowMillis) {
+                index.remove(dedupKey, slot);
+                return false;
             }
+            return true;
         }
-        return removed;
-    }
 
-    private record Entry(ClaimStatus status, String token, long expiresAtMillis) {
+        synchronized void put(String dedupKey, long expiresAtMillis) {
+            DeliveredSlot fresh = new DeliveredSlot(dedupKey, expiresAtMillis);
+            if (count < ring.length) {
+                int writeIdx = (head + count) % ring.length;
+                ring[writeIdx] = fresh;
+                count++;
+            } else {
+                DeliveredSlot evicted = ring[head];
+                if (evicted != null) {
+                    // 仅当哈希索引仍指向该最老槽位时移除，避免误删同键较新覆写记录。
+                    index.remove(evicted.dedupKey(), evicted);
+                }
+                ring[head] = fresh;
+                head = (head + 1) % ring.length;
+            }
+            index.put(dedupKey, fresh);
+        }
+
+        synchronized int size() {
+            return index.size();
+        }
     }
 }

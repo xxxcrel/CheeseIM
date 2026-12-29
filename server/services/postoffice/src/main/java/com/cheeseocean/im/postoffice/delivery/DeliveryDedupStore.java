@@ -30,6 +30,10 @@ public interface DeliveryDedupStore {
         return CompletableFuture.completedFuture(abort(claim));
     }
 
+    /** 连接关闭时即时释放该连接对应的本地已投递去重状态。 */
+    default void evictConnection(String connectionId) {
+    }
+
     /** 投递去重抢占结果状态（本地状态枚举，不作为持久化或 wire code）。 */
     enum ClaimStatus {
         ACQUIRED,

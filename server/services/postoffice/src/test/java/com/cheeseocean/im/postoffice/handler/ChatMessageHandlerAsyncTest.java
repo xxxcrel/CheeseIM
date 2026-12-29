@@ -12,20 +12,23 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
-import org.mockito.ArgumentCaptor;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -35,12 +38,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
+ * {@link ChatSendMessageHandler} 与 {@link GatewayMessageSender} 异步发送管线单元测试。
+ *
  * @author xxxcrel
  */
 class ChatMessageHandlerAsyncTest {
@@ -168,43 +172,63 @@ class ChatMessageHandlerAsyncTest {
     }
 
     @Test
-    void completionPoolBackpressureShouldRejectBeforeTouchingQueue() {
+    void delayedBrokerAckBurstReleaseShouldCompleteAll2000MessagesWithoutRejectionOrInflightLeak() throws Exception {
+        int burstSize = 2_000;
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        List<CompletableFuture<Void>> pendingBrokerAcks = new CopyOnWriteArrayList<>();
+        CountDownLatch allPublished = new CountDownLatch(burstSize);
+
+        when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenAnswer(invocation -> {
+            CompletableFuture<Void> ack = new CompletableFuture<>();
+            pendingBrokerAcks.add(ack);
+            allPublished.countDown();
+            return ack;
+        });
+
         ServerProperties properties = new ServerProperties();
-        properties.getBusiness().setSendCompletionQueueCapacity(1000);
+        // 解除单连接 16 条上限以测试单连接/多连接累计 2000 条并发在途突发释放，同时设置极小的历史 completion 配置验证已无影响
+        properties.getMessageLimits().setMaxInflightSendsPerConn(burstSize);
+        properties.getBusiness().setSendCompletionThreads(1);
+        properties.getBusiness().setSendCompletionQueueCapacity(1);
+
         GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, properties);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
         ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
-        ThreadPoolExecutor completionPool =
-                (ThreadPoolExecutor) ReflectionTestUtils.getField(localSend, "completionExecutor");
-        BlockingQueue<Runnable> queue = completionPool.getQueue();
+
         try {
-            // 填充至 90% 高水位（capacity=1000, reserve=100），触发入口反压保护。
-            for (int i = 0; i < 900; i++) {
-                queue.add(() -> {
-                });
+            List<CompletableFuture<MessageHandler.HandleResult>> responseFutures = new ArrayList<>(burstSize);
+            for (int i = 0; i < burstSize; i++) {
+                responseFutures.add(handler.handleAsync(conn, envelope(message("user-2", "c-burst-" + i))));
             }
-            assertTrue(localSend.isCompletionPoolBackpressured());
 
-            MessageHandler.HandleResult rejected =
-                    handler.handleAsync(conn, envelope(message("user-2", "c-bp-1"))).join();
-            assertFalse(rejected.isSuccess());
-            assertFalse(rejected.isShouldClose());
-            assertEquals(CommandType.ERROR, rejected.getResponseEnvelope().getCommand());
-            assertEquals(
-                    ErrorCode.SERVICE_UNAVAILABLE.getCode(),
-                    ((Number) ((Map<?, ?>) rejected.getResponseEnvelope().getBody()).get("code")).intValue());
+            assertTrue(allPublished.await(10, TimeUnit.SECONDS), "all 2000 messages should reach publishAsync");
+            assertEquals(burstSize, pendingBrokerAcks.size());
+            assertEquals(burstSize, conn.getInflightSendCount());
+            for (CompletableFuture<MessageHandler.HandleResult> future : responseFutures) {
+                assertFalse(future.isDone());
+            }
+
+            // 一次性集中释放全部 2,000 个延迟 broker ACK
+            for (CompletableFuture<Void> brokerAck : pendingBrokerAcks) {
+                brokerAck.complete(null);
+            }
+
+            CompletableFuture.allOf(responseFutures.toArray(new CompletableFuture<?>[0]))
+                    .get(10, TimeUnit.SECONDS);
+
+            for (int i = 0; i < burstSize; i++) {
+                MessageHandler.HandleResult result = responseFutures.get(i).join();
+                assertTrue(result.isSuccess(), "message index " + i + " should be accepted");
+                assertEquals(CommandType.CHAT_SEND_ACK, result.getResponseEnvelope().getCommand());
+                Map<?, ?> body = (Map<?, ?>) result.getResponseEnvelope().getBody();
+                assertEquals("c-burst-" + i, body.get("clientMsgID"));
+                assertNotNull(body.get("serverMsgID"));
+            }
             assertEquals(0, conn.getInflightSendCount());
-            verify(queueAdapter, never()).sendAsync(anyString(), anyString(), any(byte[].class));
-
-            // 排空后恢复正常接收。
-            queue.clear();
-            assertFalse(localSend.isCompletionPoolBackpressured());
         } finally {
-            queue.clear();
             localSend.shutdown();
         }
     }

@@ -504,6 +504,9 @@ public class ConnectionManager {
      * 防止 Redis 抖动放大为同分片所有连接的锁排队雪崩。
      */
     public boolean removeConnection(String connectionId) {
+        if (deliveryDedupStore != null) {
+            deliveryDedupStore.evictConnection(connectionId);
+        }
         UserConnection removed = removeConnectionLocal(connectionId);
         if (removed == null) {
             return false;
@@ -516,6 +519,9 @@ public class ConnectionManager {
         try {
             UserConnection removed = registry.detachLocal(connectionId);
             if (removed != null) {
+                if (deliveryDedupStore != null) {
+                    deliveryDedupStore.evictConnection(connectionId);
+                }
                 log.debug("event=connection_removed userId={} connectionId={} platform={} totalConnections={}",
                         removed.getUserId(), connectionId, removed.getPlatformName(),
                         registry.getTotalConnectionCount());
@@ -578,6 +584,9 @@ public class ConnectionManager {
         }
         if (detach.status() == LocalConnectionRegistry.LocalDetachStatus.REMOVED) {
             UserConnection removed = detach.connection();
+            if (deliveryDedupStore != null) {
+                deliveryDedupStore.evictConnection(connectionId);
+            }
             log.debug("event=connection_removed userId={} connectionId={} platform={} totalConnections={}",
                     removed.getUserId(), connectionId, removed.getPlatformName(), registry.getTotalConnectionCount());
             if (removed.getUserId() == null && removed.getLoginLeaseGeneration() == null) {

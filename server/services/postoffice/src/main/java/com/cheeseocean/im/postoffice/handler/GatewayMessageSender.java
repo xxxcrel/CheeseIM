@@ -2,7 +2,6 @@ package com.cheeseocean.im.postoffice.handler;
 
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
-import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
@@ -14,8 +13,6 @@ import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
-import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
@@ -42,8 +39,9 @@ import java.util.function.Supplier;
 /**
  * 网关上行消息发送器，基于 {@link MessageSendPipeline} 执行异步发送编排。
  *
- * <p>前置内容过滤/权限校验、确定性 {@code serverMsgId} 生成与非阻塞入队，以及后置 broker ACK 返回
- * 均运行在独立有界线程池，避免阻塞网关命令分片线程与队列 producer 回调线程；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
+ * <p>前置内容过滤/权限校验、确定性 {@code serverMsgId} 生成与非阻塞入队运行在独立有界线程池，
+ * 避免阻塞网关命令分片线程；取得 broker ACK 后仅执行纯内存指标打点与响应构造（零阻塞 I/O），
+ * 直接在回调中完成并交 Netty {@code writeAndFlush} 异步写回；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
  *
  * @author xxxcrel
  */
@@ -52,8 +50,6 @@ public class GatewayMessageSender {
 
     private final MessageSendPipeline pipeline;
     private final ThreadPoolExecutor prepareExecutor;
-    private final ThreadPoolExecutor completionExecutor;
-    private final int completionBackpressureReserve;
 
     @DubboReference(check = false, retries = 0)
     private MessageSendPermissionService messageSendPermissionService;
@@ -82,39 +78,19 @@ public class GatewayMessageSender {
                 messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
                 emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
         this.prepareExecutor = createPreparePool(serverProperties);
-        this.completionExecutor = createCompletionPool(serverProperties);
-        int completionCapacity = Math.max(
-                1000,
-                (serverProperties == null ? new ServerProperties.BusinessConfig() : serverProperties.getBusiness())
-                        .getSendCompletionQueueCapacity());
-        this.completionBackpressureReserve = Math.max(100, completionCapacity / 10);
     }
 
     /**
-     * 全链路异步发送消息：将前置内容过滤/权限校验、确定性 {@code serverMsgId} 生成、非阻塞入队与后置 broker ACK 返回卸载出命令分片线程。
-     *
-     * <p>当后置 {@code send-completion} 队列逼近饱和（剩余容量低于预留水位）时，在进入前置准备与写队列前
-     * 即刻返回 {@link ErrorCode#SERVICE_UNAVAILABLE}，为已在途的 broker ACK 回调留出排空余量，避免消息已写入
-     * 队列后才在回调池被拒。</p>
+     * 全链路异步发送消息：将前置内容过滤/权限校验、确定性 {@code serverMsgId} 生成与非阻塞入队卸载出命令分片线程，
+     * broker ACK 返回后直接内联完成纯内存响应构造。
      */
     public CompletableFuture<SendMessageResp> sendMessageAsync(SendMessageReq req) {
-        if (isCompletionPoolBackpressured()) {
-            ImMetrics.chatSend(OpsConstants.RESULT_SERVICE_UNAVAILABLE);
-            String clientMsgId = (req == null || req.getMsg() == null) ? null : req.getMsg().getClientMsgId();
-            return CompletableFuture.completedFuture(
-                    SendMessageResp.rejected(ErrorCode.SERVICE_UNAVAILABLE, clientMsgId));
-        }
-        return pipeline.sendMessageAsync(req, prepareExecutor, completionExecutor);
-    }
-
-    boolean isCompletionPoolBackpressured() {
-        return completionExecutor.getQueue().remainingCapacity() <= completionBackpressureReserve;
+        return pipeline.sendMessageAsync(req, prepareExecutor, null);
     }
 
     @PreDestroy
     public void shutdown() {
         prepareExecutor.shutdown();
-        completionExecutor.shutdown();
     }
 
     private static ThreadPoolExecutor createPreparePool(ServerProperties serverProperties) {
@@ -130,22 +106,6 @@ public class GatewayMessageSender {
                 TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(capacity),
                 new DaemonThreadFactory("postoffice-send-prepare-"),
-                new ThreadPoolExecutor.AbortPolicy());
-    }
-
-    private static ThreadPoolExecutor createCompletionPool(ServerProperties serverProperties) {
-        ServerProperties.BusinessConfig business = serverProperties == null
-                ? new ServerProperties.BusinessConfig()
-                : serverProperties.getBusiness();
-        int threads = business.getActualSendCompletionThreads();
-        int capacity = Math.max(1000, business.getSendCompletionQueueCapacity());
-        return new ThreadPoolExecutor(
-                threads,
-                threads,
-                0L,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(capacity),
-                new DaemonThreadFactory("postoffice-send-completion-"),
                 new ThreadPoolExecutor.AbortPolicy());
     }
 
