@@ -106,6 +106,9 @@
 | `distro/mysql/schema-history.sql` | MySQL 8.0+ 扩展消息历史与索引脚本 |
 | `distro/mysql/schema-history-partitioned.sql` | MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
 | `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
+| `server/perf/CAPACITY_PLAN.md` | [本机极限、故障恢复与多机验收执行单](../server/perf/CAPACITY_PLAN.md)（T11～T20、准入、回落与停止条件）及[回执瓶颈定位](../server/perf/CAPACITY_PLAN.md#ack-plan)与[对照结果](../server/docs/architecture/BENCHMARKS.md#ack-diagnosis-52032257) |
+| `server/perf/tcp-loadgen/ledger.go`、`ledger_test.go` | 分片落盘、设备身份对账、分档速率与 P99 门禁及回归 |
+| `server/perf/tcp-1w/verify-postgres.sh` | TCP 正常持久发送的 PostgreSQL 历史与映射双向核对 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/k6/verify-summary.test.mjs` | WS 设备集合对账与异常样本回归 |
 | `server/perf/tcp-1w/README.md` | 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |

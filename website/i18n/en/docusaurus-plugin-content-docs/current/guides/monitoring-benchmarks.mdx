@@ -118,6 +118,19 @@ Same Linux x86_64 host (Intel Core i5-14600KF 10C/20T, 21 GiB RAM, Epoll, JDK 25
 | **T8 (Mixed Business)** | 3,000 conns: 1:1 + dual-platform multi-device + 200-member normal group + 1,000-member supergroup + `CHAT_READ` (90s) | **244,090 / 244,090 (100%)**; supergroup 1,000/1,000 nudged (20/20 pull) | Steady ACK **`12 / 46 ms`** | Steady E2E **`81 / 183 ms`**; `CHAT_DELIVERY` **121,847/121,847 (100%)** | Zero `1902`/protocol errors after status-ACK & group-watermark fixes; 44,909 PG rows conserved, 0 FGC, Redis peak `248 MB` |
 | **T4 (30-Min Sustained Load)** | 10,000 conns @ 2,000 msg/s × 30 min (single-host local stack) | First 18 min (2.16M msgs) **0 errors**; 3,334,770 PG rows conserved (`dup_seq=0`) | Steady ACK **`15 / 174 ms`** | Steady E2E **`68 / 335 ms`**; **0 disconnects / 0 Full GC** across 30 min | Tightened per-message Redis TTLs stabilized Redis at **`~1.00 GB`** (0 OOM); min 19+ `send-completion` overflow under single-host RAM contention |
 
+### 4. Direct-Chat Delivery Convergence & Single-JVM Group Fanout Screening (2026-12-29, 20 vCPU / 21 GiB RAM, PG 17.4 + Redis 7.4.2)
+
+After restricting `CHAT_DELIVERY` strictly to canonical direct chats (`s:<min>:<max>`) with 1-RTT single-slot `uc:s` (`d:<deviceId>`) merging and injecting `AsyncOnlineDispatcher` directly for local delivery, all 17 serial single-host tiers maintained `100%` PostgreSQL conservation, `0` `1902` rejections, `0` `pg_group_delivery_rows`, and `0` Redis evictions (full tier tables and thread-dump evidence in `server/docs/architecture/BENCHMARKS.md` §20):
+
+| Tier | Workload | Measured Throughput & Verdict | ACK P99 | E2E P99 | Key Findings |
+| --- | --- | --- | ---: | ---: | --- |
+| **S0 (10k/s direct)** | 2,000 conns, 10,000/s × 22s, per-msg delivery ACK | **220,000 / 220,000 (100%), PASS** | **`113 ms`** | **`265 ms`** | `1902` rejections dropped `54,968 → 0`; E2E P99 `-93.6%`; Redis **`14.24 cmds/msg`** |
+| **G1 / G2 (1×500 group)** | 40/s PASS; 60/s FAIL; 40/s + 4,500 idle conns PASS | `19,960 d/s` PASS / `29,940 d/s` FAIL | `6.7 ms` / `15 ms` | **`54 ms`** / `515 ms` | `40/s + 4,500` idle conns passed at `146 ms` E2E P99, isolating single-group limit to single-partition serialization |
+| **G3 / G5 (10×500 groups)** | No read ACK: 4/6/8/10/s PASS; 12/s FAIL; ramp-down 4/s | **`49,900 d/s` PASS** / `59,880 d/s` FAIL | `35–45 ms` | **`133–300 ms`** / `12.2 s` | `G5_12` bottlenecked on delivery consumer `RedisOnlineRouteService.findByUsers` & shared Lettuce connection; recovered in **`+30s`** (3 consecutive passing 5s windows) |
+| **G4 (10% foreground read)** | 10×500 @ 10/s + 10% active readers (`250ms`) | `87,681/87,681` read ACKs, **FAIL** | `51–60 ms` | `360–19,650 ms` | All `80/80` `postoffice-status-*` threads saturated inside `ReadStateServiceImpl.acknowledge` (duplicate group auth/epoch lookup & Redis contention) |
+| **G6 (5,000 supergroup)** | 50 msg/s × 20s, 100 sampled pulls + post-pull read | nudge `5,000/5,000`, pull `100/100`, **PASS** | **`5 ms`** | pull P99 **`20 ms`** | Zero write-fanout frames; `100/100` authorized reads persisted with zero unauthorized/overflow rows |
+| **G7 (2k / 10k mixed)** | Direct (single & multi-device) + normal + supergroup | 2k `84,961` / 10k `99,116` (100%), **PASS** | `15 ms` / **`18 ms`** | `129 ms` / **`55 ms`** | Zero group delivery ACKs; direct delivery watermarks and supergroup pulls all passed independently |
+
 ## Distributed Chaos & T10 Pipeline Fault-Injection Baselines
 
 ### 1. PostgreSQL + Kafka 6-Microservice T10 Fault Injection & P0-2 Convergence (2026-12-28)

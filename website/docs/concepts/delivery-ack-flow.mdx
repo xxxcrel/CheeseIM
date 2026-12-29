@@ -6,18 +6,19 @@ description: 基于设备维度的单调送达高水位 ACK 链路，以及与�
 # 设备送达水位设计（CHAT_DELIVERY） <StatusBadge status="validated" />
 
 <Intro>
-在多端同时在线的 IM 系统中，**“消息送达了哪台设备”** 与 **“用户是否已经阅读”** 是两个完全正交的维度。`CHAT_DELIVERY` 负责按 `(userId, deviceId, conversationId)` 单调推进**设备级送达高水位**。
+在多端同时在线的 IM 系统中，**“消息送达了哪台设备”** 与 **“用户是否已经阅读”** 是两个完全正交的维度。`CHAT_DELIVERY` **仅适用于规范单聊（`s:<min>:<max>`）**，按 `(userId, deviceId, conversationId)` 单调推进**设备级送达高水位**；普通群、超级群与通知会话不上报设备送达，依赖 TCP 传输、授权历史补拉与前台 `CHAT_READ` 保证收敛。
 </Intro>
 
 ---
 
 ## 1. 与 `CHAT_READ` 的边界对比
 
-| 维度 | `CHAT_DELIVERY`（设备送达水位） | `CHAT_READ`（已读回执） |
+| 维度 | `CHAT_DELIVERY`（单聊设备送达水位） | `CHAT_READ`（已读回执） |
 | --- | --- | --- |
+| **适用会话范围** | 仅规范单聊 `s:<min>:<max>`（非单聊网关直接返回 `INVALID_PARAM`） | 单聊与群聊（仅前台活跃阅读时上报） |
 | **状态归属粒度** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
 | **业务语义** | 某台具体设备已成功落库/接收到的最高 `seq` | 用户已打开会话阅读的最高 `seq`（驱动未读数清零与多端已读同步） |
-| **单调性约束** | 同一设备只能单调递增（`GREATEST` / `$max`），不同设备互不覆盖 | 同一账号跨设备单调递增 |
+| **热态存储与同步恢复** | Redis 单槽 `uc:s:<uid>:<cid>` 字段 `d:<deviceId>` + 异步批落库 `im_device_conversation_delivery`；在线 50ms 微批直推发件人，离线经 `/read-snapshots` 返回 `peerDeliveredSeq` 收敛（不写 Outbox） | Redis `uc:s` 字段 `r` + 异步批落库 + `conversation_control_event` Outbox 补偿 |
 | **网关接入执行域** | `statusExecutor`（独立并发池，不阻塞 `CHAT_SEND`） | `statusExecutor` |
 | **权威裁决服务** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
 
@@ -27,12 +28,12 @@ description: 基于设备维度的单调送达高水位 ACK 链路，以及与�
 
 ```mermaid
 flowchart LR
-    Client["客户端收到下行消息并本地落库"] -->|"发送 CHAT_DELIVERY (conversationId, deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
-    Gateway --> Validate{"deviceId == connection.deviceId ?\n且参数非空、seq > 0"}
-    Validate -->|"否"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM"]
+    Client["客户端收到单聊下行消息并本地落库"] -->|"发送 CHAT_DELIVERY (s:..., deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
+    Gateway --> Validate{"规范单聊 s: 参与者\n且 deviceId == connection.deviceId、seq > 0 ?"}
+    Validate -->|"否"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM (零 RPC)"]
     Validate -->|"是 (切至 statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
-    RPC --> Postbook["postbook: 单调推进设备送达水位\n(GREATEST / opId 幂等)"]
-    Postbook --> Ack["回写 CHAT_DELIVERY ACK (deliveredSeq)"]
+    RPC --> Postbook["postbook: L1 视图缓存 + uc:s 1-RTT Lua 单调推进\n(im_device_conversation_delivery 批落库)"]
+    Postbook --> Ack["回写 CHAT_DELIVERY ACK + 50ms 微批尽力直推发件人"]
 ```
 
 ---

@@ -33,7 +33,7 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 | `chat_read` | 已读高水位控制命令。服务端校验会话成员与 `maxSeq` 后单调推进 readSeq。 |
 | `chat_revoke` | 消息撤回控制命令。服务端校验发送者与两分钟窗口后写入 mutation overlay。 |
 | `chat_typing` | 输入中瞬时控制命令。仅通知当前在线目标，服务端 TTL 固定在 3-5 秒，不写入普通消息链路。 |
-| `chat_delivery_ack` | 设备按会话批量确认 `max_delivered_seq`；必须携带当前连接 device_id 与幂等 op_id。 |
+| `chat_delivery_ack` | 仅限规范单聊（`s:<min>:<max>`）设备按会话批量确认 `max_delivered_seq`；必须携带当前连接 `device_id` 与幂等 `op_id`。群聊（`g:`）与通知（`n:`/`ng:`）不上报设备送达，网关直接返回 `INVALID_PARAM`。 |
 
 服务端下行使用 `ProtoServerEnvelope`：
 
@@ -121,10 +121,10 @@ TCP 与 WebSocket 网关统一通过 `GatewayErrorMapper` 输出公共业务数�
 
 - 客户端不能自增或信任本地 seq，最终 seq 由 `postmaster` 分配。
 - 客户端发送消息后应以 `chat_send_ack.accepted_state` 判断 broker 接入结果；该 ACK 不能冒充设备送达。
-- 客户端成功解析并写入本地消息后，按 `(userId, deviceId, conversationId)` 合并最大 seq，再发送 `chat_delivery_ack`；服务端用 Redis Lua 单调推进并批量异步持久化，禁止逐消息 ACK/逐消息 Mongo 写。
-- 网关 `Channel.write` 成功仅表示传输层接受写请求，不更新 deliveredSeq；只有客户端显式 `chat_delivery_ack` 才能推进设备送达状态。
+- 客户端成功解析并写入本地单聊消息（规范 `s:<min>:<max>`）后，按 `(userId, deviceId, conversationId)` 合并最大 seq，再发送 `chat_delivery_ack`；服务端在单槽 `uc:s`（字段 `d:<deviceId>`）经 Redis Lua 单调推进并批量异步持久化。群聊（`g:`）与通知（`n:`/`ng:`）不上报 `chat_delivery_ack`，网关收到非单聊送达请求时直接返回 `INVALID_PARAM`。
+- 网关 `Channel.write` 成功仅表示传输层接受写请求，不更新 deliveredSeq；只有客户端显式 `chat_delivery_ack` 才能推进单聊设备送达状态。
 - 历史同步通过 HTTP 会话同步接口按 seq range 拉取，不通过长连接补偿全部历史。
 - `chat_read` / `chat_revoke` / `chat_typing` 均为已上线的类型化控制命令；客户端必须使用对应 oneof，不得伪装成 `chat_message` 或 JSON 命令体；`chat_read` 是唯一已读入口。
-- 已读、送达、撤回与 ACK 后群发送拒绝（`ControlEventType = 7` / 在线 `CHAT_RECV content_type = 7004`）均追加 `conversation_control_event`，离线端可经 HTTP control-events cursor 补齐；输入中仅使用 Redis 短 TTL 状态并尽力通知在线端，不进入可靠补偿。
+- 已读、撤回与 ACK 后群发送拒绝（`ControlEventType = 7` / 在线 `CHAT_RECV content_type = 7004`）均追加 `conversation_control_event`，离线端可经 HTTP control-events cursor 补齐；单聊送达（`chat_delivery_notify`）不写入 `conversation_control_event` outbox，改为 50ms 微批尽力在线直推，离线发件人通过 `/read-snapshots` 聚合返回的 `peerDeliveredSeq` 收敛最新水位；输入中仅使用 Redis 短 TTL 状态并尽力通知在线端，不进入可靠补偿。
 - TCP 与 WebSocket frame 默认最大 64 KiB；`CHAT_SEND` envelope body 同样默认 64 KiB。文本默认最大 16 KiB，自定义内容 64 KiB，富媒体 metadata 与其他内容 32 KiB，均可通过 `CHEESEIM_POSTOFFICE_*_MAX_FRAME_LENGTH` 和 `CHEESEIM_MESSAGE_MAX_*` 环境变量调整。
 - 已废弃 JSON 命令体和旧回执枚举等历史协议概念。

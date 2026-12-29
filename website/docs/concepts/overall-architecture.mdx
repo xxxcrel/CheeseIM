@@ -133,7 +133,7 @@ flowchart LR
 
 1. **四层状态归属模型（L0–L3）**：
    - **L0 进程内瞬态**：仅存活于单进程/单连接生命周期的状态（如 `postoffice` `LocalDeliveryDedupStore`、连接会话撤销缓存）严禁写入 Redis。
-   - **L1 Redis 热态 / 跨节点协调**：在线路由、登录 Lease、会话单槽单 HASH `uc:s:<userId>:<conversationId>`（字段 `r`/`m`/`u`，原三键合并后百万 DAU Redis 活跃内存约 **12–18 GB**，不含副本）与 `uc:delivered:*` 水位缓存。
+   - **L1 Redis 热态 / 跨节点协调**：在线路由、登录 Lease 与会话单槽单 HASH `uc:s:<userId>:<conversationId>`（合并 `r`/`m`/`u` 及单聊设备送达字段 `d:<deviceId>`，百万 DAU Redis 活跃内存约 **12–18 GB**，不含副本）。
    - **L2 队列传输态**：`INGRESS` / `GROUP_FANOUT` / `DELIVERY` / `OFFLINE_PUSH` 仅承担异步解耦与削峰，不作为持久化真相源。
    - **L3 数据库持久权威**：历史消息、`im_message_idempotency`、`im_user_conversation_delivery_state` 与 `conversation_control_event` 构成唯一最终裁决基准。
 2. **唯一幂等裁决点**：每条业务事实只保留一个权威幂等裁决点。消息发送与入站幂等统一由确定性 `serverMsgId` + `payloadFingerprint` 在 `postmaster` 历史事务 `commitBatch`（`im_message_idempotency`）内唯一裁决，禁止在网关（`send-inbox`）或消费端（`ingress-inbox`）叠加按消息 Redis 两阶段抢占租约；S2S `forDurableRecovery` 仅保留纯 DB 远期映射检查。

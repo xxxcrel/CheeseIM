@@ -20,9 +20,8 @@
 | --- | --- | --- | --- | --- |
 | `online:user:v2:{userId}` / `online:session:v1:{sid}` | HASH | `600s` | `RedisOnlineRouteService` | ~1.5–3 GB |
 | `online:lease:v3:{tag}:active` / `:meta` | ZSET + HASH | `180s` | `RedisLoginLeaseStore` | < 1 GB |
-| `uc:s:{uid}:{cid}`（字段 `r`/`m`/`u`） | HASH | `7d` | `RedisConversationStateStore` | ~6–8 GB（主项） |
+| `uc:s:{uid}:{cid}`（字段 `r`/`m`/`u`/`d:{did}`） | HASH | `7d` | `RedisConversationStateStore` / `RedisDeliveryStateStore` | ~7–9 GB（主项，已合并原独立 `uc:delivered:*` 省去 ~5 GB Key 开销） |
 | `conv:maxSeq:{cid}` / `conv:pubState:{cid}` | STRING | `7d` | `RedisConversationStateStore` | < 1 GB |
-| `uc:delivered:{uid}:{did}:{cid}` | STRING | `7d` | `RedisDeliveryStateStore` | ~5 GB |
 | `cheese_im:auth:rev:{tag}` | HASH | `7d`（封禁 `PERSIST`） | `RedisTokenRevocationStore` | < 0.2 GB |
 | `cheese_im:push_state:{serverMsgId}` | HASH | `300s` | `RedisPushStateStore` | ~0.2 GB |
 | `cheese_im:user_device_token:{uid}` / `token_active_time:*` | HASH / STRING | `30d` / `37d` | `DeviceTokenServiceImpl` | ~1 GB |

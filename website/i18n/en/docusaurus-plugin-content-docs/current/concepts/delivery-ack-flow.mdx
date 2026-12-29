@@ -6,18 +6,19 @@ description: The device-scoped monotonic delivery-watermark ACK flow and its res
 # Device Delivery Watermark Design (CHAT_DELIVERY) <StatusBadge status="validated" />
 
 <Intro>
-In a multi-device IM system, **which device received a message** and **whether the user has read it** are fully independent dimensions. `CHAT_DELIVERY` monotonically advances the **device-level delivery watermark** for `(userId, deviceId, conversationId)`.
+In a multi-device IM system, **which device received a message** and **whether the user has read it** are fully independent dimensions. `CHAT_DELIVERY` applies **only to canonical direct chats (`s:<min>:<max>`)**, monotonically advancing the **device-level delivery watermark** for `(userId, deviceId, conversationId)`. Normal groups, super groups, and notification conversations do not report device delivery ACKs; they converge via TCP transport, authorized history catch-up, and foreground `CHAT_READ`.
 </Intro>
 
 ---
 
 ## 1. Boundary with `CHAT_READ`
 
-| Dimension | `CHAT_DELIVERY` (device delivery watermark) | `CHAT_READ` (read receipt) |
+| Dimension | `CHAT_DELIVERY` (direct-chat device delivery watermark) | `CHAT_READ` (read receipt) |
 | --- | --- | --- |
+| **Conversation scope** | Canonical direct chat `s:<min>:<max>` only (non-direct requests are rejected at the gateway with `INVALID_PARAM`) | Direct and group chats (reported only when actively viewed in foreground) |
 | **State ownership granularity** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
 | **Business semantics** | Highest `seq` successfully persisted/received by a specific device | Highest `seq` the user has read after opening the conversation (clears unread count and syncs read state across devices) |
-| **Monotonicity constraint** | A single device only advances monotonically (`GREATEST` / `$max`); devices do not overwrite each other | Monotonic across devices for the same account |
+| **Hot state & offline recovery** | Single-slot Redis HASH `uc:s:<uid>:<cid>` field `d:<deviceId>` + batched `im_device_conversation_delivery`; 50ms micro-batched best-effort direct push to online sender, offline recovery via `peerDeliveredSeq` in `/read-snapshots` (no outbox) | Redis `uc:s` field `r` + batched persistence + `conversation_control_event` outbox compensation |
 | **Gateway execution domain** | `statusExecutor` (isolated concurrency pool; does not block `CHAT_SEND`) | `statusExecutor` |
 | **Authoritative decision service** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
 
@@ -27,12 +28,12 @@ In a multi-device IM system, **which device received a message** and **whether t
 
 ```mermaid
 flowchart LR
-    Client["Client receives a downstream message and persists it locally"] -->|"Send CHAT_DELIVERY (conversationId, deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
-    Gateway --> Validate{"deviceId == connection.deviceId?\nAnd parameters are present, seq > 0"}
-    Validate -->|"No"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM"]
+    Client["Client receives a direct message and persists it locally"] -->|"Send CHAT_DELIVERY (s:..., deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
+    Gateway --> Validate{"Canonical s: participant\nand deviceId == connection.deviceId, seq > 0?"}
+    Validate -->|"No"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM (zero RPC)"]
     Validate -->|"Yes (switch to statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
-    RPC --> Postbook["postbook: monotonically advance device delivery watermark\n(GREATEST / opId idempotency)"]
-    Postbook --> Ack["Write CHAT_DELIVERY ACK (deliveredSeq)"]
+    RPC --> Postbook["postbook: L1 view cache + uc:s 1-RTT Lua monotonic advance\n(batched im_device_conversation_delivery)"]
+    Postbook --> Ack["Write CHAT_DELIVERY ACK + 50ms micro-batched best-effort sender push"]
 ```
 
 ---

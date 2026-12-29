@@ -88,7 +88,7 @@ flowchart LR
 | `postmaster` 无状态部署 | **保留** | 无本地权威状态，简化水平扩缩、重启与故障切换 |
 | 物理 Channel Leader / 内存权威 `seq` / 自研 Raft | **不采用** | 与历史事务定序模型重复，显著增加选主、脑裂与一致性维护成本 |
 | 跨会话微批、分级群扩散与历史库幂等 | **保留** | 移除按消息粒度的 Redis `send-inbox` / `ingress-inbox` / `delivery-dedup` 临时键；由 `postmaster` `commitBatch` + `im_message_idempotency` 唯一裁决幂等与冲突，`postoffice` 进程内 `LocalDeliveryDedupStore` 去重 |
-| `DELIVERY_ADVANCED` 微批直推 | **保留** | 退出 `im_control_event` Outbox，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；权威送达水位由 `uc:delivered:*` 与 `im_user_conversation_delivery_state` 保存，离线发件人通过会话同步收敛 |
+| `DELIVERY_ADVANCED` 微批直推 | **保留** | 仅适用于规范单聊 `s:`（群聊与通知不上报设备送达，网关直接以 `INVALID_PARAM` 拒绝）；退出 `im_control_event` Outbox，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；权威送达水位由 `uc:s:<uid>:<cid>`（字段 `d:<deviceId>`）与 `im_device_conversation_delivery` 保存，离线发件人通过 `/read-snapshots` 聚合的 `peerDeliveredSeq` 收敛 |
 | Transactional Outbox / 热点隔离 | **条件性** | 先实测提交后耗时、锁等待与 `INGRESS` lag；缺乏瓶颈证据前不提前引入 |
 | 物理历史分片 / 在线 Logical Slot 扩分区 | **按需演进** | 优先验证 PostgreSQL 单集群与分区/Citus 容量，再决定是否实施跨分片路由或在线迁移协议 |
 
@@ -138,7 +138,7 @@ flowchart LR
 
 ### 集群验收范围
 
-入站消费位点与会话跨页恢复已通过专项复验。跨页恢复依赖持久同步点、持续同步和有效访问权限。持久同步点缺失且热状态同时丢失的情况仍需单独验证。
+入站消费位点与会话跨页恢复已通过专项复验。跨页恢复依赖持久同步点、持续同步和有效访问权限。单机 PostgreSQL 下，保留授权单聊视图、同步点滞后或缺行且 Redis 热状态丢失时，新会话和旧游标均已通过[末条恢复专项](BENCHMARKS.md#local-52032257)。多页、群聊、真实集群和各端 SDK 自动同步仍待验。
 
 - **负载与长稳**　分别验证高在线和高扇出。按实际 TCP / WS 比例阶梯加压，记录目标稳态、峰值回落和 24 小时持续运行结果。将普通群规模和多设备数纳入投递量估算。
 - **故障恢复**　在隔离集群逐项演练 Kafka 多 Broker 切主与分区重平衡、Redis Cluster 切换、历史库降速和网关中断。恢复后核对消费位点、重复发布、积压消退与水位回写。
