@@ -135,14 +135,11 @@ public final class RedisKeys {
     }
 
     /**
-     * 用户会话热状态单 HASH key（字段约定：{@code r} = readSeq、{@code m} = maxSeq、{@code u} = unread）。
+     * 用户会话热状态单 HASH key（字段约定：{@code r} = readSeq、{@code m} = maxSeq、{@code u} = unread、
+     * {@code d:<deviceId>} = 设备送达高水位 deliveredSeq）。
      */
     public static String userConvState(String userId, String conversationId) {
         return "uc:s:" + userId + ":" + conversationId;
-    }
-
-    public static String deviceDeliveredSeq(String userId, String deviceId, String conversationId) {
-        return "uc:delivered:" + userId + ":" + deviceId + ":" + conversationId;
     }
 
     /**

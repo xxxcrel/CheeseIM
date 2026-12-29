@@ -215,6 +215,25 @@ class AckWatermarkResolverTest {
         verifyNoInteractions(deliveryState, syncPoints);
     }
 
+    @Test
+    void nonPrivateDeliveryAcknowledgeShouldReturnNullWithZeroStoreWriterNotificationAndDbCalls() {
+        ConversationService conversations = mock(ConversationService.class);
+        DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
+        DeliveryNotificationBatchDispatcher batchDispatcher = mock(DeliveryNotificationBatchDispatcher.class);
+
+        DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
+                conversations, deliveryState, writer, batchDispatcher, resolver, history);
+
+        assertNull(deliveryService.acknowledge("u1", "ios-1", "g:crew", 20L, "op-g"));
+        assertNull(deliveryService.acknowledge("u1", "ios-1", "g:sg", 33L, "op-sg"));
+        assertNull(deliveryService.acknowledge("u1", "ios-1", "n:u1", 10L, "op-n"));
+        assertNull(deliveryService.acknowledge("u1", "ios-1", "ng:sg", 15L, "op-ng"));
+
+        verifyNoInteractions(conversations, deliveryState, writer, batchDispatcher,
+                state, syncPoints, groups, members, epochs, history);
+    }
+
     private static Group group(String id, GroupTypeEnum type) {
         Group group = new Group();
         group.setGroupId(id);

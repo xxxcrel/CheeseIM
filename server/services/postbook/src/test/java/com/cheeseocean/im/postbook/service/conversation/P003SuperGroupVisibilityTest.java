@@ -128,10 +128,9 @@ class P003SuperGroupVisibilityTest {
                 stateStore, historyQuery, readService);
 
         DeliveryStateStore deliveryStore = mock(DeliveryStateStore.class);
-        when(deliveryStore.advance(userId, "dev-1", superConvId, 101L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(101L, true));
+        DeliverySeqPersistenceWriter deliveryWriter = mock(DeliverySeqPersistenceWriter.class);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
-                conversationService, deliveryStore, mock(DeliverySeqPersistenceWriter.class),
+                conversationService, deliveryStore, deliveryWriter,
                 null, resolver, historyQuery);
 
         // 1. 单查与批查均返回 101（不被旧 uc:max=100 / sync_point=100 截断）。
@@ -154,7 +153,7 @@ class P003SuperGroupVisibilityTest {
         assertEquals(1L, snapshots.get(superConvId).getUnreadCount());
         verify(stateStore, never()).warmUnreadState(eq(userId), eq(superConvId), anyLong(), anyLong(), anyInt());
 
-        // 4. 已读上限与送达上限均允许推进到 101，且超级群已读走 advanceReadSeqOnly 清理残留个人键。
+        // 4. 已读上限允许推进到 101，且超级群已读走 advanceReadSeqOnly 清理残留个人键；超级群送达回执返回 null 且零状态/写库调用。
         ReadSeqUpdate readUpdate = readService.acknowledge(userId, superConvId, 101L);
         assertNotNull(readUpdate);
         assertEquals(101L, readUpdate.getReadSeq());
@@ -162,8 +161,8 @@ class P003SuperGroupVisibilityTest {
         verify(stateStore).advanceReadSeqOnly(userId, superConvId, 101L, 100L, 101L);
 
         DeliverySeqUpdate deliveryUpdate = deliveryService.acknowledge(userId, "dev-1", superConvId, 101L, "op-101");
-        assertNotNull(deliveryUpdate);
-        assertEquals(101L, deliveryUpdate.getDeliveredSeq());
+        assertNull(deliveryUpdate);
+        verifyNoInteractions(deliveryStore, deliveryWriter);
     }
 
     @Test
