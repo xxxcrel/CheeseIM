@@ -85,13 +85,14 @@ public class ReadStateAsyncEventWriter {
             ConversationControlEventRepository controlEventRepository,
             ControlEventDeliveredBatchWriter deliveredBatchWriter,
             ObjectMapper objectMapper,
-            ControlNotificationDispatcher controlNotificationDispatcher) {
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            ShardedAsyncBatchWriter<String, ReadEventTask> writer) {
         this.versionLogRepository = versionLogRepository;
         this.controlEventRepository = controlEventRepository;
         this.deliveredBatchWriter = deliveredBatchWriter;
         this.objectMapper = objectMapper;
         this.controlNotificationDispatcher = controlNotificationDispatcher;
-        this.writer = null;
+        this.writer = writer;
     }
 
     /** 构造无后台线程的同步实例，供单测复用同一套已读事件组装与发布契约。 */
@@ -106,7 +107,41 @@ public class ReadStateAsyncEventWriter {
                 controlEventRepository,
                 deliveredBatchWriter,
                 objectMapper,
-                controlNotificationDispatcher);
+                controlNotificationDispatcher,
+                null);
+    }
+
+    /** 构造不启动后台线程的批量缓冲实例，供单测确定性验证批量版本日志与 outbox 写入。 */
+    static ReadStateAsyncEventWriter batchedForTest(
+            ConversationVersionLogRepository versionLogRepository,
+            ConversationControlEventRepository controlEventRepository,
+            ControlEventDeliveredBatchWriter deliveredBatchWriter,
+            ObjectMapper objectMapper,
+            ControlNotificationDispatcher controlNotificationDispatcher,
+            int workers,
+            int queueCapacityPerWorker,
+            int batchSize) {
+        ReadStateAsyncEventWriter[] holder = new ReadStateAsyncEventWriter[1];
+        ShardedAsyncBatchWriter<String, ReadEventTask> testWriter = new ShardedAsyncBatchWriter<>(
+                "read_state_event_writer_test",
+                "read-state-event-writer-test-",
+                log,
+                workers,
+                queueCapacityPerWorker,
+                batchSize,
+                false,
+                task -> task.readerUserId() + "|" + task.conversationId(),
+                (existing, incoming) -> incoming.readSeq() >= existing.readSeq() ? incoming : existing,
+                tasks -> holder[0].flushBatch(tasks),
+                task -> holder[0].flushSingle(task));
+        holder[0] = new ReadStateAsyncEventWriter(
+                versionLogRepository,
+                controlEventRepository,
+                deliveredBatchWriter,
+                objectMapper,
+                controlNotificationDispatcher,
+                testWriter);
+        return holder[0];
     }
 
     public void enqueue(
@@ -155,12 +190,32 @@ public class ReadStateAsyncEventWriter {
         RuntimeException lastDbFailure = null;
         int succeededCount = 0;
 
-        // 1. 优先尝试将本批小目标（<=200）已读控制事件合并为单次 appendBatch 事务，削减高并发已读回执的 DB 事务往返。
+        // 1. 多条合批时先尝试单事务批量幂等落盘版本日志，失败后降级逐条隔离以免毒记录连坐健康任务。
+        boolean versionLogPersistedInBatch = false;
+        if (versionLogRepository != null && tasks.size() > 1) {
+            List<ConversationVersionLogRepository.VersionLogEntry> versionEntries = new ArrayList<>(tasks.size());
+            for (ReadEventTask task : tasks) {
+                versionEntries.add(new ConversationVersionLogRepository.VersionLogEntry(
+                        task.readerUserId(),
+                        task.conversationId(),
+                        ConversationVersionOperation.READ_STATE_UPDATED,
+                        task.readEventId()));
+            }
+            try {
+                versionLogRepository.appendBatch(versionEntries);
+                versionLogPersistedInBatch = true;
+            } catch (RuntimeException ex) {
+                log.warn("event=read_version_log_batch_persist_failed batchSize={}",
+                        tasks.size(), SafeLogSanitizer.sanitizeThrowable(ex));
+            }
+        }
+
+        // 2. 优先尝试将本批小目标（<=200）已读控制事件合并为单次 appendBatch 事务，削减高并发已读回执的 DB 事务往返。
         List<PreparedReadEvent> batchOutboxCandidates = new ArrayList<>(tasks.size());
         List<PreparedReadEvent> singleOutboxTasks = new ArrayList<>();
         for (ReadEventTask task : tasks) {
             try {
-                if (versionLogRepository != null) {
+                if (versionLogRepository != null && !versionLogPersistedInBatch) {
                     versionLogRepository.appendIdempotent(
                             task.readerUserId(),
                             task.conversationId(),
@@ -277,6 +332,14 @@ public class ReadStateAsyncEventWriter {
                 }
             }
         }
+    }
+
+    void flushBatchForTest(List<ReadEventTask> tasks, boolean allowRequeue) {
+        flushBatchInternal(tasks, allowRequeue);
+    }
+
+    int queuedCountForTest() {
+        return writer == null ? 0 : (int) writer.totalQueuedCount();
     }
 
     private void flushSingle(ReadEventTask task) {
@@ -424,7 +487,7 @@ public class ReadStateAsyncEventWriter {
     private record PendingBatchEvent(String eventId, int startIdx, int endIdx) {
     }
 
-    private record ReadEventTask(
+    record ReadEventTask(
             String readerUserId,
             String conversationId,
             long readSeq,

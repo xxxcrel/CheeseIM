@@ -6,10 +6,13 @@ import com.cheeseocean.im.storage.mongo.business.document.conversation.Conversat
 import com.cheeseocean.im.storage.mongo.business.document.conversation.ConversationVersionLogDoc;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.ConversationVersionAnchor;
+import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository.VersionLogEntry;
+import com.mongodb.bulk.BulkWriteResult;
 import com.mongodb.client.result.UpdateResult;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.CompoundIndexes;
@@ -20,6 +23,7 @@ import org.springframework.data.mongodb.core.query.Update;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -215,6 +220,120 @@ class ConversationVersionLogRepositoryImplTest {
         assertTrue(repository.findAnchor("u-missing").isEmpty());
         assertTrue(repository.findLatest("u-missing").isEmpty());
         verify(mongo, times(1)).findOne(any(Query.class), eq(ConversationVersionLogDoc.class));
+    }
+
+    @Test
+    void appendBatchShouldDeduplicateAndSkipExistingIdempotencyKeysWithoutBumpingCursor() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        ConversationVersionCursorDoc u2Cursor = new ConversationVersionCursorDoc();
+        u2Cursor.setOwnerUserId("u2");
+        u2Cursor.setVersionId("vid-u2");
+        u2Cursor.setVersion(10L);
+        u2Cursor.setUpdatedAt(Instant.now());
+
+        ConversationVersionLogDoc existingU1 = new ConversationVersionLogDoc();
+        existingU1.setOwnerUserId("u1");
+        existingU1.setIdempotencyKey("read:u1:s:u1:u2:5");
+        when(mongo.find(any(Query.class), eq(ConversationVersionLogDoc.class)))
+                .thenReturn(List.of(existingU1));
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(ConversationVersionCursorDoc.class)))
+                .thenAnswer(inv -> {
+                    Query q = inv.getArgument(0);
+                    Update u = inv.getArgument(1);
+                    String owner = String.valueOf(q.getQueryObject().get("_id"));
+                    long delta = ((Number) ((Document) u.getUpdateObject().get("$inc")).get("version")).longValue();
+                    assertEquals("u2", owner);
+                    assertEquals(2L, delta);
+                    u2Cursor.setVersion(u2Cursor.getVersion() + delta);
+                    return u2Cursor;
+                });
+
+        List<ConversationVersionLogDoc> inserted = new ArrayList<>();
+        BulkOperations bulk = mock(BulkOperations.class);
+        when(mongo.bulkOps(eq(BulkOperations.BulkMode.ORDERED), eq(ConversationVersionLogDoc.class)))
+                .thenReturn(bulk);
+        when(bulk.insert(any(Object.class))).thenAnswer(inv -> {
+            inserted.add(inv.getArgument(0));
+            return bulk;
+        });
+        when(bulk.execute()).thenReturn(mock(BulkWriteResult.class));
+
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        repository.appendBatch(List.of(
+                new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:5"),
+                new VersionLogEntry("u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "read:u2:s:u2:u3:8"),
+                new VersionLogEntry("u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "read:u2:s:u2:u3:8"),
+                new VersionLogEntry("u2", "s:u2:u4", ConversationVersionOperation.INSERT, null)));
+
+        verify(mongo, times(1)).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(ConversationVersionCursorDoc.class));
+        assertEquals(12L, u2Cursor.getVersion());
+        assertEquals(2, inserted.size());
+        assertEquals(11L, inserted.get(0).getVersion());
+        assertEquals("read:u2:s:u2:u3:8", inserted.get(0).getIdempotencyKey());
+        assertEquals(12L, inserted.get(1).getVersion());
+        assertNull(inserted.get(1).getIdempotencyKey());
+    }
+
+    @Test
+    void appendBatchShouldRecoverOnConcurrentDuplicateKeyAndRespectSingleEntryFastPath() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        ConversationVersionLogDoc existing = new ConversationVersionLogDoc();
+        existing.setId("u1:vid-1:1");
+        existing.setOwnerUserId("u1");
+        existing.setVersionId("vid-1");
+        existing.setVersion(1L);
+        existing.setConversationId("s:u1:u2");
+        existing.setOperation(ConversationVersionOperation.READ_STATE_UPDATED);
+        existing.setIdempotencyKey("read:u1:s:u1:u2:1");
+
+        // 1. 单条快路径直接走 appendIdempotent，命中已有键时不递增 cursor。
+        when(mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class))).thenReturn(existing);
+        ConversationVersionLogRepositoryImpl repository = new ConversationVersionLogRepositoryImpl(mongo);
+        repository.appendBatch(List.of(
+                new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:1")));
+        verify(mongo, never()).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(ConversationVersionCursorDoc.class));
+
+        // 2. 批量插入触发并发 DuplicateKeyException 时回退逐条幂等回查，不向外抛 DuplicateKeyException。
+        ConversationVersionCursorDoc u1Cursor = new ConversationVersionCursorDoc();
+        u1Cursor.setOwnerUserId("u1");
+        u1Cursor.setVersionId("vid-1");
+        u1Cursor.setVersion(1L);
+        ConversationVersionCursorDoc u2Cursor = new ConversationVersionCursorDoc();
+        u2Cursor.setOwnerUserId("u2");
+        u2Cursor.setVersionId("vid-2");
+        u2Cursor.setVersion(1L);
+        when(mongo.find(any(Query.class), eq(ConversationVersionLogDoc.class))).thenReturn(List.of());
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class),
+                eq(ConversationVersionCursorDoc.class))).thenAnswer(inv -> {
+            Query q = inv.getArgument(0);
+            String owner = String.valueOf(q.getQueryObject().get("_id"));
+            return "u1".equals(owner) ? u1Cursor : u2Cursor;
+        });
+        BulkOperations bulk = mock(BulkOperations.class);
+        when(mongo.bulkOps(eq(BulkOperations.BulkMode.ORDERED), eq(ConversationVersionLogDoc.class)))
+                .thenReturn(bulk);
+        when(bulk.insert(any(Object.class))).thenReturn(bulk);
+        when(bulk.execute()).thenThrow(new DuplicateKeyException("concurrent owner_idempotency_key"));
+
+        ConversationVersionLogDoc existingU2 = new ConversationVersionLogDoc();
+        existingU2.setId("u2:vid-2:2");
+        existingU2.setOwnerUserId("u2");
+        existingU2.setVersionId("vid-2");
+        existingU2.setVersion(2L);
+        existingU2.setConversationId("s:u2:u3");
+        existingU2.setOperation(ConversationVersionOperation.READ_STATE_UPDATED);
+        existingU2.setIdempotencyKey("read:u2:s:u2:u3:2");
+        when(mongo.findOne(any(Query.class), eq(ConversationVersionLogDoc.class)))
+                .thenReturn(existing)
+                .thenReturn(existingU2);
+
+        repository.appendBatch(List.of(
+                new VersionLogEntry("u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:s:u1:u2:1"),
+                new VersionLogEntry("u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "read:u2:s:u2:u3:2")));
+        verify(bulk, times(1)).execute();
     }
 
     private static void assertMethod(Class<?> type, Class<?> returnType, String name, Class<?>... parameterTypes)

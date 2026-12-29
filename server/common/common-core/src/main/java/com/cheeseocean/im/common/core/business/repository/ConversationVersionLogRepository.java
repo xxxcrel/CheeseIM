@@ -26,7 +26,19 @@ public interface ConversationVersionLogRepository {
     record VersionLogEntry(
             String ownerUserId,
             String conversationId,
-            ConversationVersionOperation operation) {
+            ConversationVersionOperation operation,
+            String idempotencyKey) {
+
+        public VersionLogEntry {
+            idempotencyKey = (idempotencyKey == null || idempotencyKey.isBlank()) ? null : idempotencyKey;
+        }
+
+        public VersionLogEntry(
+                String ownerUserId,
+                String conversationId,
+                ConversationVersionOperation operation) {
+            this(ownerUserId, conversationId, operation, null);
+        }
     }
 
     /**

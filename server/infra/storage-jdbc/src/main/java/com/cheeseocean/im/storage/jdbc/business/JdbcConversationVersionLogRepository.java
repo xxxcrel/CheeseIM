@@ -8,14 +8,18 @@ import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImConversationVersion
 import org.jooq.BatchBindStep;
 import org.jooq.DSLContext;
 import org.jooq.Query;
+import org.jooq.Record2;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VERSION_CURSOR;
@@ -62,6 +66,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             return;
         }
         Map<String, List<VersionLogEntry>> byOwner = new LinkedHashMap<>();
+        Set<String> seenBatchKeys = new HashSet<>();
         for (VersionLogEntry entry : entries) {
             if (entry == null
                     || JdbcSqlSupport.isBlank(entry.ownerUserId())
@@ -69,7 +74,15 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                     || entry.operation() == null) {
                 continue;
             }
-            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(entry);
+            String normalizedKey = JdbcSqlSupport.isBlank(entry.idempotencyKey()) ? null : entry.idempotencyKey();
+            if (normalizedKey != null
+                    && !seenBatchKeys.add(ownerIdempotencyPair(entry.ownerUserId(), normalizedKey))) {
+                continue;
+            }
+            VersionLogEntry normalizedEntry = Objects.equals(normalizedKey, entry.idempotencyKey())
+                    ? entry
+                    : new VersionLogEntry(entry.ownerUserId(), entry.conversationId(), entry.operation(), normalizedKey);
+            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(normalizedEntry);
         }
         if (byOwner.isEmpty()) {
             return;
@@ -78,7 +91,11 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
             List<VersionLogEntry> singleOwnerEntries = byOwner.values().iterator().next();
             if (singleOwnerEntries.size() == 1) {
                 VersionLogEntry single = singleOwnerEntries.get(0);
-                append(single.ownerUserId(), single.conversationId(), single.operation());
+                appendIdempotent(
+                        single.ownerUserId(),
+                        single.conversationId(),
+                        single.operation(),
+                        single.idempotencyKey());
                 return;
             }
         }
@@ -134,6 +151,35 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                             cursors.put(rec.getOwnerUserId(), rec);
                         }
 
+                        // 锁齐游标后以当前读（FOR UPDATE）一次性批量校验同分片幂等键，规避 REPEATABLE READ 旧快照。
+                        Set<String> chunkIdempotencyKeys = new LinkedHashSet<>();
+                        for (String owner : chunk) {
+                            for (VersionLogEntry item : byOwner.get(owner)) {
+                                if (item.idempotencyKey() != null) {
+                                    chunkIdempotencyKeys.add(item.idempotencyKey());
+                                }
+                            }
+                        }
+                        Set<String> existingPairs = new HashSet<>();
+                        if (!chunkIdempotencyKeys.isEmpty()) {
+                            for (List<String> keyChunk : JdbcSqlSupport.chunked(chunkIdempotencyKeys)) {
+                                for (Record2<String, String> existing : dsl.select(
+                                                IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID,
+                                                IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY)
+                                        .from(IM_CONVERSATION_VERSION_LOG)
+                                        .where(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID.in(chunk))
+                                        .and(IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY.in(keyChunk))
+                                        .forUpdate()
+                                        .fetch()) {
+                                    String existingOwner = existing.get(IM_CONVERSATION_VERSION_LOG.OWNER_USER_ID);
+                                    String existingKey = existing.get(IM_CONVERSATION_VERSION_LOG.IDEMPOTENCY_KEY);
+                                    if (existingOwner != null && existingKey != null) {
+                                        existingPairs.add(ownerIdempotencyPair(existingOwner, existingKey));
+                                    }
+                                }
+                            }
+                        }
+
                         BatchBindStep cursorUpdates = dsl.batch(updateCursorTemplate);
                         BatchBindStep logBatch = dsl.batch(insertLogTemplate);
                         int updatedCount = 0;
@@ -145,12 +191,18 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                                         "Conversation version cursor missing after lock: " + owner);
                             }
                             List<VersionLogEntry> ownerEntries = byOwner.get(owner);
+                            List<VersionLogEntry> newEntries = existingPairs.isEmpty()
+                                    ? ownerEntries
+                                    : filterNewEntries(owner, ownerEntries, existingPairs);
+                            if (newEntries.isEmpty()) {
+                                continue;
+                            }
                             long baseVersion = JooqSupport.longOrZero(rec.getVersion());
-                            long endVersion = baseVersion + ownerEntries.size();
+                            long endVersion = baseVersion + newEntries.size();
                             cursorUpdates.bind(endVersion, now, owner);
                             updatedCount++;
-                            for (int i = 0; i < ownerEntries.size(); i++) {
-                                VersionLogEntry item = ownerEntries.get(i);
+                            for (int i = 0; i < newEntries.size(); i++) {
+                                VersionLogEntry item = newEntries.get(i);
                                 long nextVersion = baseVersion + i + 1L;
                                 String logId = owner + ":" + rec.getVersionId() + ":" + nextVersion;
                                 logBatch.bind(
@@ -160,7 +212,7 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                                         nextVersion,
                                         item.conversationId(),
                                         item.operation().name(),
-                                        null,
+                                        item.idempotencyKey(),
                                         now);
                                 boundLogs++;
                             }
@@ -390,6 +442,24 @@ public class JdbcConversationVersionLogRepository implements ConversationVersion
                 .forUpdate()
                 .fetchOne();
         return rec == null ? Optional.empty() : Optional.of(toDomain(rec));
+    }
+
+    private static List<VersionLogEntry> filterNewEntries(
+            String owner,
+            List<VersionLogEntry> ownerEntries,
+            Set<String> existingPairs) {
+        List<VersionLogEntry> newEntries = new ArrayList<>(ownerEntries.size());
+        for (VersionLogEntry item : ownerEntries) {
+            if (item.idempotencyKey() == null
+                    || !existingPairs.contains(ownerIdempotencyPair(owner, item.idempotencyKey()))) {
+                newEntries.add(item);
+            }
+        }
+        return newEntries;
+    }
+
+    private static String ownerIdempotencyPair(String ownerUserId, String idempotencyKey) {
+        return ownerUserId + '\0' + idempotencyKey;
     }
 
     private static ConversationVersionLog toDomain(ImConversationVersionLogRecord rec) {

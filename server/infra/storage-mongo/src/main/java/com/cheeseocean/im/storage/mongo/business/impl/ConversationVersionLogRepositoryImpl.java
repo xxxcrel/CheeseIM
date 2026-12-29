@@ -18,10 +18,14 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -51,6 +55,9 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             return;
         }
         Map<String, List<VersionLogEntry>> byOwner = new LinkedHashMap<>();
+        Set<String> seenBatchKeys = new HashSet<>();
+        Set<String> ownersWithKeys = new LinkedHashSet<>();
+        Set<String> batchIdempotencyKeys = new LinkedHashSet<>();
         for (VersionLogEntry entry : entries) {
             if (entry == null
                     || isBlank(entry.ownerUserId())
@@ -58,7 +65,19 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                     || entry.operation() == null) {
                 continue;
             }
-            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(entry);
+            String normalizedKey = isBlank(entry.idempotencyKey()) ? null : entry.idempotencyKey();
+            if (normalizedKey != null
+                    && !seenBatchKeys.add(ownerIdempotencyPair(entry.ownerUserId(), normalizedKey))) {
+                continue;
+            }
+            VersionLogEntry normalizedEntry = Objects.equals(normalizedKey, entry.idempotencyKey())
+                    ? entry
+                    : new VersionLogEntry(entry.ownerUserId(), entry.conversationId(), entry.operation(), normalizedKey);
+            if (normalizedKey != null) {
+                ownersWithKeys.add(entry.ownerUserId());
+                batchIdempotencyKeys.add(normalizedKey);
+            }
+            byOwner.computeIfAbsent(entry.ownerUserId(), ignored -> new ArrayList<>()).add(normalizedEntry);
         }
         if (byOwner.isEmpty()) {
             return;
@@ -67,21 +86,46 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             List<VersionLogEntry> singleOwner = byOwner.values().iterator().next();
             if (singleOwner.size() == 1) {
                 VersionLogEntry single = singleOwner.get(0);
-                appendInternal(single.ownerUserId(), single.conversationId(), single.operation(), null);
+                appendIdempotent(
+                        single.ownerUserId(),
+                        single.conversationId(),
+                        single.operation(),
+                        single.idempotencyKey());
                 return;
+            }
+        }
+        Set<String> existingPairs = new HashSet<>();
+        if (!batchIdempotencyKeys.isEmpty()) {
+            Query existingQuery = Query.query(Criteria.where("ownerUserId").in(ownersWithKeys)
+                    .and("idempotencyKey").in(batchIdempotencyKeys));
+            existingQuery.fields().include("ownerUserId").include("idempotencyKey");
+            for (ConversationVersionLogDoc existingDoc :
+                    mongoTemplate.find(existingQuery, ConversationVersionLogDoc.class)) {
+                if (!isBlank(existingDoc.getOwnerUserId()) && !isBlank(existingDoc.getIdempotencyKey())) {
+                    existingPairs.add(ownerIdempotencyPair(
+                            existingDoc.getOwnerUserId(), existingDoc.getIdempotencyKey()));
+                }
             }
         }
         List<String> sortedOwners = new ArrayList<>(byOwner.keySet());
         sortedOwners.sort(String::compareTo);
         Instant now = Instant.now();
         List<ConversationVersionLogDoc> logs = new ArrayList<>(entries.size());
+        List<VersionLogEntry> pendingEntries = new ArrayList<>(entries.size());
+        boolean allHaveIdempotencyKey = true;
         for (String ownerId : sortedOwners) {
             List<VersionLogEntry> ownerEntries = byOwner.get(ownerId);
-            ConversationVersionCursorDoc cursor = allocateVersionRange(ownerId, ownerEntries.size(), now);
+            List<VersionLogEntry> newEntries = existingPairs.isEmpty()
+                    ? ownerEntries
+                    : filterNewEntries(ownerId, ownerEntries, existingPairs);
+            if (newEntries.isEmpty()) {
+                continue;
+            }
+            ConversationVersionCursorDoc cursor = allocateVersionRange(ownerId, newEntries.size(), now);
             long endVersion = cursor.getVersion();
-            long startVersion = endVersion - ownerEntries.size() + 1L;
-            for (int i = 0; i < ownerEntries.size(); i++) {
-                VersionLogEntry item = ownerEntries.get(i);
+            long startVersion = endVersion - newEntries.size() + 1L;
+            for (int i = 0; i < newEntries.size(); i++) {
+                VersionLogEntry item = newEntries.get(i);
                 long version = startVersion + i;
                 ConversationVersionLogDoc doc = new ConversationVersionLogDoc();
                 doc.setId(ownerId + ":" + cursor.getVersionId() + ":" + version);
@@ -90,8 +134,14 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
                 doc.setVersionId(cursor.getVersionId());
                 doc.setVersion(version);
                 doc.setOperation(item.operation());
+                if (item.idempotencyKey() != null) {
+                    doc.setIdempotencyKey(item.idempotencyKey());
+                } else {
+                    allHaveIdempotencyKey = false;
+                }
                 doc.setCreatedAt(now);
                 logs.add(doc);
+                pendingEntries.add(item);
             }
         }
         if (!logs.isEmpty()) {
@@ -100,7 +150,21 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
             for (ConversationVersionLogDoc logDoc : logs) {
                 logBulk.insert(logDoc);
             }
-            logBulk.execute();
+            try {
+                logBulk.execute();
+            } catch (DuplicateKeyException ex) {
+                // 仅当批内全部具备幂等键时逐条幂等回查收敛，避免无幂等键条目在部分插入后重放重复记录。
+                if (!allHaveIdempotencyKey) {
+                    throw ex;
+                }
+                for (VersionLogEntry entry : pendingEntries) {
+                    appendIdempotent(
+                            entry.ownerUserId(),
+                            entry.conversationId(),
+                            entry.operation(),
+                            entry.idempotencyKey());
+                }
+            }
         }
     }
 
@@ -281,6 +345,24 @@ public class ConversationVersionLogRepositoryImpl implements ConversationVersion
         log.setOperation(doc.getOperation());
         log.setCreatedAt(doc.getCreatedAt() == null ? 0L : doc.getCreatedAt().toEpochMilli());
         return log;
+    }
+
+    private static List<VersionLogEntry> filterNewEntries(
+            String ownerId,
+            List<VersionLogEntry> ownerEntries,
+            Set<String> existingPairs) {
+        List<VersionLogEntry> newEntries = new ArrayList<>(ownerEntries.size());
+        for (VersionLogEntry item : ownerEntries) {
+            if (item.idempotencyKey() == null
+                    || !existingPairs.contains(ownerIdempotencyPair(ownerId, item.idempotencyKey()))) {
+                newEntries.add(item);
+            }
+        }
+        return newEntries;
+    }
+
+    private static String ownerIdempotencyPair(String ownerUserId, String idempotencyKey) {
+        return ownerUserId + '\0' + idempotencyKey;
     }
 
     private static boolean isBlank(String value) {
