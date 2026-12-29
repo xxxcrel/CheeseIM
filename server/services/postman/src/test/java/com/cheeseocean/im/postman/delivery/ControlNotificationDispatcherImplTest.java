@@ -20,14 +20,17 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -116,6 +119,120 @@ class ControlNotificationDispatcherImplTest {
         verify(routeReader).findByUsers(any());
         verify(directPush).pushDeliveryBatchAsync(eq("node-a"),
                 ArgumentMatchers.argThat(list -> list != null && list.size() == 2));
+    }
+
+    @Test
+    void dispatchAndSingleItemDispatchBatchShouldUseFindByUsersAndAsyncTransport() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        when(routeReader.findByUsers(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of(route("node-a", "conn-1"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true, false);
+        when(directPush.pushDeliveryBatchAsync(eq("node-a"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.delivered())));
+        when(directPush.pushDeliveryAsync(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenReturn(CompletableFuture.completedFuture(GatewayPushResult.delivered()));
+
+        ControlNotificationDispatcherImpl dispatcher = dispatcher(routeReader, directPush);
+
+        assertTrue(dispatcher.dispatch(request()));
+        assertEquals(List.of(true), dispatcher.dispatchBatch(List.of(request())));
+
+        verify(routeReader, times(2)).findByUsers(Set.of("user-1"));
+        verify(routeReader, never()).findByUser(any());
+        verify(routeReader, never()).invalidateLocalRoutes(any());
+        verify(routeReader, never()).findByUsersFresh(any());
+        verify(directPush, never()).pushDelivery(any(), any());
+        verify(directPush).pushDeliveryBatchAsync(eq("node-a"),
+                ArgumentMatchers.argThat(list -> list != null && list.size() == 1));
+        verify(directPush).pushDeliveryAsync(eq("node-a"), any(DispatchMessageReq.class));
+    }
+
+    @Test
+    void dispatchShouldInvalidateAndRetryWithFreshRouteWhenCachedRouteFails() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        when(routeReader.findByUsers(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of(route("node-stale", "conn-stale"))));
+        when(routeReader.findByUsersFresh(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of(route("node-fresh", "conn-fresh"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryBatchAsync(eq("node-stale"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.noConn())));
+        when(directPush.pushDeliveryBatchAsync(eq("node-fresh"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.delivered())));
+
+        ControlNotificationDispatcherImpl dispatcher = dispatcher(routeReader, directPush);
+
+        assertTrue(dispatcher.dispatch(request()));
+
+        verify(routeReader).findByUsers(Set.of("user-1"));
+        verify(routeReader, never()).findByUser(any());
+        verify(routeReader).invalidateLocalRoutes(Set.of("user-1"));
+        verify(routeReader).findByUsersFresh(Set.of("user-1"));
+        verify(directPush).pushDeliveryBatchAsync(eq("node-stale"), any());
+        verify(directPush).pushDeliveryBatchAsync(eq("node-fresh"),
+                ArgumentMatchers.argThat(list -> list != null
+                        && list.size() == 1
+                        && List.of("conn-fresh").equals(list.get(0).getConnectionIds())));
+    }
+
+    @Test
+    void dispatchShouldReturnFalseWithoutLoopingWhenFreshRouteIsEmpty() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        when(routeReader.findByUsers(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of(route("node-stale", "conn-stale"))));
+        when(routeReader.findByUsersFresh(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of()));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryBatchAsync(eq("node-stale"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.noConn())));
+
+        ControlNotificationDispatcherImpl dispatcher = dispatcher(routeReader, directPush);
+
+        assertFalse(dispatcher.dispatch(request()));
+
+        verify(routeReader).findByUsers(Set.of("user-1"));
+        verify(routeReader).invalidateLocalRoutes(Set.of("user-1"));
+        verify(routeReader).findByUsersFresh(Set.of("user-1"));
+        verify(directPush, times(1)).pushDeliveryBatchAsync(any(), any());
+    }
+
+    @Test
+    void dispatchBatchWithPreloadedRoutesShouldNotQueryOrRefreshOnlineRouteService() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryBatchAsync(eq("node-a"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.noConn())));
+
+        ControlNotificationDispatcherImpl dispatcher = dispatcher(routeReader, directPush);
+        Map<String, List<RouteSnapshot>> preloadedRoutes =
+                Map.of("user-1", List.of(route("node-a", "conn-1")));
+
+        List<Boolean> results = dispatcher.dispatchBatchWithPreloadedRoutes(List.of(request()), preloadedRoutes);
+
+        assertEquals(List.of(false), results);
+        verify(routeReader, never()).findByUsers(any());
+        verify(routeReader, never()).findByUser(any());
+        verify(routeReader, never()).invalidateLocalRoutes(any());
+        verify(routeReader, never()).findByUsersFresh(any());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ControlNotificationDispatcherImpl dispatcher(
+            OnlineRouteService routeReader,
+            GatewayPushTransport directPush) {
+        ObjectProvider<OnlineRouteService> routeProvider = mock(ObjectProvider.class);
+        when(routeProvider.getIfAvailable()).thenReturn(routeReader);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+        return new ControlNotificationDispatcherImpl(routeProvider, pushProvider);
     }
 
     private static ControlNotificationDispatcherImpl dispatcher(

@@ -60,43 +60,29 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         this.gatewayPushTransport = gatewayPushTransportProvider.getIfAvailable();
     }
 
+    /**
+     * 投递单条控制通知；统一走批量路由查询与异步推流主路径，命中 2s L0 正向路由缓存并支持失活自愈。
+     */
     @Override
     public boolean dispatch(ControlNotificationReq request) {
-        if (request == null || isBlank(request.getUserId()) || request.getEnvelope() == null
-                || isBlank(request.getDeliveryId())) {
+        if (!isValidRequest(request)) {
             return false;
         }
-        List<RouteSnapshot> routes = onlineRouteService != null
-                ? onlineRouteService.findByUser(request.getUserId())
-                : onlineRouteQueryService.findByUser(request.getUserId());
-        if (routes == null || routes.isEmpty()) {
-            return false;
-        }
-        Map<String, List<RouteSnapshot>> routesByNode = routes.stream()
-                .filter(route -> route != null)
-                .collect(Collectors.groupingBy(route -> hasNode(route) ? route.getGatewayNode() : ""));
-        boolean accepted = false;
-        for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
-            DispatchMessageReq dispatchRequest = buildDispatchRequest(request, entry.getValue());
-            if (!entry.getKey().isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
-                GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(entry.getKey(), dispatchRequest);
-                if (pushResult != null && pushResult.isDelivered()) {
-                    accepted = true;
-                }
-                continue;
-            }
-            accepted |= hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest));
-        }
-        return accepted;
+        List<Boolean> results = dispatchBatchWithPreloadedRoutes(List.of(request), null);
+        return !results.isEmpty() && Boolean.TRUE.equals(results.get(0));
     }
 
+    /**
+     * 批量投递控制通知；合并路由查询并按网关节点合帧异步直推。
+     */
     @Override
     public List<Boolean> dispatchBatch(List<ControlNotificationReq> requests) {
         return dispatchBatchWithPreloadedRoutes(requests, null);
     }
 
     /**
-     * 复用上游调度器已批量查出的在线路由，避免在控制事件补偿链路中重复触发 {@code findByUsers} Redis 扇出。
+     * 复用上游调度器已批量查出的在线路由，避免在控制事件补偿链路中重复触发 {@code findByUsers} Redis 扇出；
+     * 当使用本地路由服务直查且缓存路由直推失败时，仅对失败用户驱逐本地缓存并绕过缓存重查一次。
      */
     public List<Boolean> dispatchBatchWithPreloadedRoutes(
             List<ControlNotificationReq> requests,
@@ -104,12 +90,9 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         if (requests == null || requests.isEmpty()) {
             return List.of();
         }
-        if (requests.size() == 1 && preloadedRoutes == null) {
-            return List.of(dispatch(requests.get(0)));
-        }
         Set<String> userIds = new LinkedHashSet<>(requests.size());
         for (ControlNotificationReq req : requests) {
-            if (req != null && !isBlank(req.getUserId()) && req.getEnvelope() != null && !isBlank(req.getDeliveryId())) {
+            if (isValidRequest(req)) {
                 userIds.add(req.getUserId());
             }
         }
@@ -125,26 +108,90 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         } else {
             routesByUser = new LinkedHashMap<>(userIds.size());
             for (String userId : userIds) {
-                List<RouteSnapshot> routes = onlineRouteQueryService.findByUser(userId);
+                List<RouteSnapshot> routes = onlineRouteQueryService == null
+                        ? List.of()
+                        : onlineRouteQueryService.findByUser(userId);
                 routesByUser.put(userId, routes == null ? List.of() : routes);
             }
         }
 
+        boolean[] accepted = new boolean[requests.size()];
+        List<Integer> dispatchedIndices = new ArrayList<>(requests.size());
+        for (int i = 0; i < requests.size(); i++) {
+            ControlNotificationReq request = requests.get(i);
+            if (!isValidRequest(request)) {
+                continue;
+            }
+            List<RouteSnapshot> routes = routesByUser.get(request.getUserId());
+            if (routes != null && !routes.isEmpty()) {
+                dispatchedIndices.add(i);
+            }
+        }
+        if (dispatchedIndices.isEmpty()) {
+            return Collections.nCopies(requests.size(), Boolean.FALSE);
+        }
+
+        dispatchToRoutes(requests, routesByUser, dispatchedIndices, accepted);
+
+        // 仅当由本服务通过 OnlineRouteService 查路由且非空路由仍全部投递失败时，执行一次陈旧路由驱逐与直查自愈。
+        if (onlineRouteService != null && preloadedRoutes == null) {
+            List<Integer> staleIndices = null;
+            for (int index : dispatchedIndices) {
+                if (!accepted[index]) {
+                    if (staleIndices == null) {
+                        staleIndices = new ArrayList<>();
+                    }
+                    staleIndices.add(index);
+                }
+            }
+            if (staleIndices != null) {
+                Set<String> staleUserIds = new LinkedHashSet<>(staleIndices.size());
+                for (int index : staleIndices) {
+                    staleUserIds.add(requests.get(index).getUserId());
+                }
+                onlineRouteService.invalidateLocalRoutes(staleUserIds);
+                Map<String, List<RouteSnapshot>> freshRoutesByUser =
+                        onlineRouteService.findByUsersFresh(staleUserIds);
+                if (freshRoutesByUser != null && !freshRoutesByUser.isEmpty()) {
+                    List<Integer> retryIndices = new ArrayList<>(staleIndices.size());
+                    for (int index : staleIndices) {
+                        List<RouteSnapshot> freshRoutes = freshRoutesByUser.get(requests.get(index).getUserId());
+                        if (freshRoutes != null && !freshRoutes.isEmpty()) {
+                            retryIndices.add(index);
+                        }
+                    }
+                    if (!retryIndices.isEmpty()) {
+                        dispatchToRoutes(requests, freshRoutesByUser, retryIndices, accepted);
+                    }
+                }
+            }
+        }
+
+        List<Boolean> resultList = new ArrayList<>(requests.size());
+        for (boolean ok : accepted) {
+            resultList.add(ok);
+        }
+        return resultList;
+    }
+
+    /**
+     * 将指定下标的控制通知按目标用户的网关节点分组，优先经异步推流通道派发并等待收敛结果。
+     */
+    private void dispatchToRoutes(
+            List<ControlNotificationReq> requests,
+            Map<String, List<RouteSnapshot>> routesByUser,
+            List<Integer> targetIndices,
+            boolean[] accepted) {
         boolean asyncCapable = gatewayPushTransport instanceof AsyncGatewayPushTransport
                 && gatewayPushTransport.isAvailable();
         boolean batchCapable = asyncCapable
                 && ((AsyncGatewayPushTransport) gatewayPushTransport).supportsBatchDelivery();
 
-        boolean[] accepted = new boolean[requests.size()];
         List<PendingDispatch> pendingAsync = new ArrayList<>();
         Map<String, List<PendingBatchItem>> batchedByNode = new LinkedHashMap<>();
 
-        for (int i = 0; i < requests.size(); i++) {
-            ControlNotificationReq request = requests.get(i);
-            if (request == null || isBlank(request.getUserId()) || request.getEnvelope() == null
-                    || isBlank(request.getDeliveryId())) {
-                continue;
-            }
+        for (int index : targetIndices) {
+            ControlNotificationReq request = requests.get(index);
             List<RouteSnapshot> routes = routesByUser.getOrDefault(request.getUserId(), List.of());
             if (routes == null || routes.isEmpty()) {
                 continue;
@@ -158,21 +205,22 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                 if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
                     if (batchCapable) {
                         batchedByNode.computeIfAbsent(gatewayNode, ignored -> new ArrayList<>())
-                                .add(new PendingBatchItem(i, dispatchRequest));
+                                .add(new PendingBatchItem(index, dispatchRequest));
                     } else if (asyncCapable) {
                         AsyncGatewayPushTransport asyncTransport = (AsyncGatewayPushTransport) gatewayPushTransport;
                         pendingAsync.add(new PendingDispatch(
-                                i, asyncTransport.pushDeliveryAsync(gatewayNode, dispatchRequest)));
+                                index, asyncTransport.pushDeliveryAsync(gatewayNode, dispatchRequest)));
                     } else {
                         GatewayPushResult pushResult = gatewayPushTransport.pushDelivery(gatewayNode, dispatchRequest);
                         if (pushResult != null && pushResult.isDelivered()) {
-                            accepted[i] = true;
+                            accepted[index] = true;
                         }
                     }
                     continue;
                 }
-                if (hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest))) {
-                    accepted[i] = true;
+                if (onlineDispatcher != null
+                        && hasSuccessfulDispatch(onlineDispatcher.dispatchMessage(dispatchRequest))) {
+                    accepted[index] = true;
                 }
             }
         }
@@ -183,8 +231,11 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
             for (Map.Entry<String, List<PendingBatchItem>> entry : batchedByNode.entrySet()) {
                 List<PendingBatchItem> items = entry.getValue();
                 List<DispatchMessageReq> nodeReqs = items.stream().map(PendingBatchItem::req).toList();
-                nodeFutures.add(new PendingBatchNode(
-                        items, asyncTransport.pushDeliveryBatchAsync(entry.getKey(), nodeReqs)));
+                CompletableFuture<List<GatewayPushResult>> future =
+                        asyncTransport.pushDeliveryBatchAsync(entry.getKey(), nodeReqs);
+                if (future != null) {
+                    nodeFutures.add(new PendingBatchNode(items, future));
+                }
             }
             for (PendingBatchNode nodeFuture : nodeFutures) {
                 try {
@@ -204,6 +255,9 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
         }
 
         for (PendingDispatch pending : pendingAsync) {
+            if (pending.future() == null) {
+                continue;
+            }
             try {
                 GatewayPushResult result = pending.future().join();
                 if (result != null && result.isDelivered()) {
@@ -213,12 +267,13 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                 // 单条直推失败由 outbox 补偿调度器收口。
             }
         }
+    }
 
-        List<Boolean> resultList = new ArrayList<>(requests.size());
-        for (boolean ok : accepted) {
-            resultList.add(ok);
-        }
-        return resultList;
+    private boolean isValidRequest(ControlNotificationReq request) {
+        return request != null
+                && !isBlank(request.getUserId())
+                && request.getEnvelope() != null
+                && !isBlank(request.getDeliveryId());
     }
 
     private record PendingDispatch(int requestIndex, CompletableFuture<GatewayPushResult> future) {
