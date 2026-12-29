@@ -119,19 +119,19 @@ flowchart TD
 
 ### 3.6 全链路异步三分段与 Broker ACK 收口
 
-在 `postoffice` 网关侧，`GatewayMessageSender.sendMessageAsync` 调用 `MessageSendPipeline.sendMessageAsync(req, prepareExecutor, completionExecutor)`，把一次发送拆成三个隔离阶段：
+在 `postoffice` 网关侧，`GatewayMessageSender.sendMessageAsync` 调用 `MessageSendPipeline.sendMessageAsync(req, prepareExecutor)`，移除 `send-inbox` 后不再使用 `completionExecutor`，将一次发送收敛为两阶段异步管线：
 
 ```mermaid
 flowchart LR
     A["网关分片线程<br/>(BusinessMessageExecutor)"] -->|1. 卸载前置校验| B["Prepare 阶段<br/>(postoffice-send-prepare-*)<br/>Redis claim + 权限校验"]
     B -->|2. 非阻塞写入| C["MQ IO 阶段<br/>(QueueAdapter.sendAsync)<br/>写入 INGRESS 等 Broker ACK"]
-    C -->|3. 卸载后置状态确认| D["Completion 阶段<br/>(postoffice-send-completion-*)<br/>markAccepted / release"]
+    C -->|3. 零阻塞内联回调| D["通道 EventLoop<br/>直接构造并回写 ACK / ERROR"]
     D -->|inEventLoop 切回| E["Netty EventLoop<br/>回写 CHAT_SEND_ACK / ERROR"]
 ```
 
 **三段隔离的防阻塞边界**：
 1. **卸载 `Prepare` 至 `prepareExecutor`**：单个网关分片线程对应多个连接。若直接在分片线程同步等待 Redis `claim` 与 `postbook` 权限 RPC，下游短暂 50ms 抖动即可引发跨连接队头阻塞。
-2. **卸载 `Completion` 至 `completionExecutor`**：`QueueAdapter.sendAsync` 回调默认运行在队列 Producer I/O 线程（如 Kafka `NetworkClient`）。将 Redis `markAccepted` / `release` 切离 Producer I/O 线程，可防止 Redis 抖动拖垮整台网关节点的 MQ 发送吞吐。
+2. **Broker ACK 零阻塞内联收口**：移除 `send-inbox` 后，`QueueAdapter.sendAsync` 回调不再执行任何 Redis `markAccepted` / `release` 阻塞 I/O，直接内联完成响应构造并切回通道 EventLoop 回写，彻底消除回调池 `AbortPolicy` 拒绝窗口。
 3. **Broker ACK 后置 `markAccepted`**：若抢占后或发送前提前标记 `accepted`，一旦 MQ 写入失败或网关宕机，客户端重发会直接命中 `ACCEPTED` 返回成功并导致消息静默丢失。因此必须收到 Broker ACK 后再 `markAccepted`；失败时通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约，并以 `addSuppressed` 保留原始故障。
 4. **Broker ACK 后群权限拒绝收敛**：网关对群发送放行允许短 TTL L1 缓存（集群默认 15s）。若发送者在缓存窗内被踢出群或禁言、消息已获 `CHAT_SEND_BROKER_ACCEPTED` 但未通过 `postmaster` 权威权限复核，`IngressEventListener` 经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)` 并尽力在线推送 `CHAT_RECV(content_type=7004)`，驱动发送端将消息状态由 `broker_accepted` 收敛为 `failed`（离线端通过 `/api/im/conversations/control-events` 补齐）；已提交历史映射的合法重放不会误触发拒收。
 

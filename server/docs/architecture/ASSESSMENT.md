@@ -103,8 +103,8 @@ flowchart LR
 3. **数据面与控制面语义三分法**：
    - **持久消息流**：历史事务 + `DELIVERY` / `OFFLINE_PUSH`。
    - **必达控制事件 Outbox**：`im_control_event`，仅用于撤回、踢人、ACK 后群拒收、会话删除等不可丢状态跃迁。
-   - **单调状态水位**：`CHAT_DELIVERY`、`CHAT_READ`、超级群 `SEQ_NUDGE`，只维护最新单调水位 + 在线尽力微批直推 + 离线同步收敛，严禁写入 `im_control_event` Outbox。
-4. **热路径资源预算红线**：每消息新增 Redis 临时 Key 为 `0`；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`（实测 `12.34`）；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`（实测 `17.92`）；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行。
+   - **单调状态水位**：只有同时满足四项前提，才允许移除可靠 Outbox 改为尽力在线直推：（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义。当前边界：`DELIVERY_ADVANCED`（单聊对端送达水位）已通过 `/read-snapshots` 返回 `peerDeliveredSeq` 满足四前提，退出 `im_control_event` Outbox；超级群 `SEQ_NUDGE` 通过重连同步/历史补拉满足四前提；`CHAT_READ` 现阶段保留 `ReadStateAsyncEventWriter` + `im_control_event` Outbox 支撑多端已读恢复，待完整核验离线多端/对端已读同步闭环后再决定是否退出。
+4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径每消息新增临时 Redis Key 为 `0`（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`（实测 `12.34`）；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`（实测 `17.92`）；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行。
 
 ---
 

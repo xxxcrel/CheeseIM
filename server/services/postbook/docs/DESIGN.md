@@ -46,7 +46,7 @@ flowchart LR
 
 - **ACK 热路径零冗余查库**：`DeliveryStateServiceImpl` / `ReadStateServiceImpl` 校验访问权走 `ConversationPermissionServiceImpl.canAccess`（免去冗余 `minSeq`/`deletedSeq` 查询），并通过 `ConversationVisibilityResolver.resolveAckWatermark` 直读 Redis 热水位，跳过常规 `sync_point` 查库。
 - **群聊已读零历史扫描**：`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读同步调用 `postmaster` 精确回算未读；**群聊部分已读直接跳过历史块扫描**，交由 `maxSeq - readSeq` 估算与按需快照回算，阻断活跃大群成员已读风暴击穿历史库；群已读通知只同步阅读者本人多端，不广播全群。
-- **单聊送达热点打散与控制面减负**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，并在 50ms 微批窗口内按 `(recipientUserId, deviceId, conversationId)` 仅保留最高 `deliveredSeq` 经 `dispatchBatch` 尽力在线直推发件人；权威水位由 `DeliveryStateStore` 与 `im_user_conversation_delivery_state` 承载，不再写入 `im_control_event` outbox，发件人离线或推送异常直接收敛不重试，离线端重连通过同步收敛最新水位。
+- **单聊送达热点打散与控制面减负**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，并在 50ms 微批窗口内按 `(recipientUserId, deviceId, conversationId)` 仅保留最高 `deliveredSeq` 经 `dispatchBatch` 尽力在线直推发件人；权威水位由 `DeliveryStateStore` 与 `im_user_conversation_delivery_state` 承载，不再写入 `im_control_event` outbox，发件人离线或推送异常直接收敛不重试，离线端重连通过 `/read-snapshots` 与 `/read-snapshots/page` 聚合返回的 `peerDeliveredSeq` 收敛最新水位。冷缓存 `advanceUserMaxSeq` 不再按 `minBatchSeq == 1` 推断未读数，冷态仅推进 `maxSeq`，缺失未读由历史精确回算恢复。
 - **写后缓冲停机契约**：全部 `ShardedAsyncBatchWriter`（`ReadSeq` / `DeliverySeq` / `ReadStateAsyncEvent` / `DeliveryNotification` / `ControlEventDelivered`）单 writer 停机等待上限统一收敛为 `5s`，确保多 writer 顺序排空总耗时严格落在 K8s 30s 优雅停机窗口内；`ReadStateAsyncEventWriter` 批内单条 DB 写入失败时对失败子集有限重投（最多 3 次），不静默丢失。
 
 ---

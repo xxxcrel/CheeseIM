@@ -78,7 +78,7 @@ flowchart TD
     INFLIGHT -->|"over limit"| R429["Return 1006 RATE_LIMITED immediately"]
     INFLIGHT -->|"allowed"| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
     PREP -->|QueueAdapter.sendAsync| MQ["INGRESS queue IO"]
-    MQ -->|Broker ACK| COMP["completionExecutor<br/>(postoffice-send-completion-*)"]
+    MQ -->|"Broker ACK (inline)"| EL2["Channel EventLoop<br/>(write ACK / ERROR)"]
     COMP -->|switch with inEventLoop| IO
 ```
 
@@ -99,14 +99,14 @@ The three pools are isolated by semantics and blocking behavior, so they do not 
 
 1. **Two uplink send pools (`GatewayMessageSender`):**
    - `prepareExecutor` (`postoffice-send-prepare-*`): default `max(8, CPU * 4)` threads and a `40,000`-item queue; handles `postbook` permission lookups and deterministic `serverMsgId` / fingerprint computation (zero per-message Redis claims).
-   - `completionExecutor` (`postoffice-send-completion-*`): default `max(4, CPU * 2)` threads and a `50,000`-item queue; handles async finalization after Broker ACK and avoids blocking the queue producer I/O thread.
+   - After removing `send-inbox`, the Broker ACK callback performs zero blocking I/O and no longer needs a separate `completionExecutor` pool; it constructs the response inline and hands it back to the channel's EventLoop.
 2. **Downlink delivery-finalization pool (`DeliveryWriteFinalizer`):**
    - Default `max(8, CPU * 2)` threads and a `50,000`-item queue. In-process `LocalDeliveryDedupStore` `commit` / `abort` for all `OnlineDispatcherImpl` write receipts is finalized here; synchronous waits are forbidden on Netty EventLoop threads.
 
 ### 2.3 Connection Backpressure and `inEventLoop` Handoff
 
 - **Bounded concurrency and fast failure:** each connection is limited by `maxInflightSendsPerConn` (16 by default; over limit returns `1006 RATE_LIMITED`) and all three pools use bounded queues (saturation returns `1902 SERVICE_UNAVAILABLE`). Fast failure prompts client backoff when downstream slows and prevents unbounded in-memory buildup and JVM OOM at the gateway.
-- **Consistent EventLoop thread model:** `AsyncMessageHandler.handleAsync`'s `CompletableFuture` completes on a `completionExecutor` thread. The response path uses `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` to switch back to the channel's EventLoop. This prevents frame-write ordering and `isWritable()` / `ctx.close()` state races caused by multiple threads touching the same `Channel`, while keeping business pools free of network-write work.
+- **Consistent EventLoop thread model:** `AsyncMessageHandler.handleAsync`'s `CompletableFuture` constructs the response inline on the Broker ACK callback and uses `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` to switch back to the channel's EventLoop. This prevents frame-write ordering and `isWritable()` / `ctx.close()` state races while eliminating the `AbortPolicy` rejection window of a separate completion pool.
 
 ---
 

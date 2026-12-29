@@ -216,7 +216,7 @@ sequenceDiagram
 ### 关键工程约束
 
 1. **群聊部分已读零历史扫描**：`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读同步调用 `postmaster.countUnreadMessages` 精确重算剩余未读；**群聊部分已读直接跳过历史块扫描**（由 `maxSeq - readSeq` 估算与按需快照回算），且群已读通知仅同步阅读者本人多端，绝不广播全群。
-2. **单聊送达热点打散与不吞错**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，合并调用 `dispatchBatch`；写入 outbox 失败直接上抛触发 `ShardedAsyncBatchWriter` 退避重试（`ReadStateAsyncEventWriter` 批内单条失败亦支持最多 3 次定向重投），杜绝离线回执静默丢失。
+2. **单聊送达热点打散与离线收敛**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，合并调用 `dispatchBatch` 尽力在线直推（不再写 `im_control_event` outbox）；离线发件人通过 `/read-snapshots` 与 `/read-snapshots/page` 聚合返回的对端跨设备最高送达水位 `peerDeliveredSeq` 恢复最新送达状态。冷缓存 `advanceUserMaxSeq` 不再按 `minBatchSeq == 1` 推断未读数，冷态仅推进 `maxSeq`，缺失未读由历史精确回算恢复。`ReadStateAsyncEventWriter` 写入 outbox 失败直接上抛触发 `ShardedAsyncBatchWriter` 退避重试（批内单条失败亦支持最多 3 次定向重投），杜绝离线已读回执静默丢失。
 3. **停机排空窗口收敛**：全部 5 个 `ShardedAsyncBatchWriter`（`ReadSeq` / `DeliverySeq` / `ReadStateAsyncEvent` / `DeliveryNotification` / `ControlEventDelivered`）单 writer 停机等待上限统一为 **`5s`**，保证顺序排空总耗时严格落在 Kubernetes 30s 优雅停机窗口内。
 
 ---

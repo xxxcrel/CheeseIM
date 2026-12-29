@@ -233,7 +233,7 @@ sequenceDiagram
 
 ### 7.2 下行投递去重与 `DeliveryWriteFinalizer` 异步收口
 
-`OnlineDispatcherImpl` 配合进程内有界原子去重 `LocalDeliveryDedupStore`（零 Redis 访问，因 `connectionId` 仅存活于单进程单连接生命周期）与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
+`OnlineDispatcherImpl` 配合进程内有界原子去重 `LocalDeliveryDedupStore`（`inFlight` 永不按容量淘汰，终态按 `connectionId` 维护 O(1) 有界环形队列，断连即随连接移除释放，零全局全表扫描与零 Redis 访问）与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
 
 ```mermaid
 sequenceDiagram

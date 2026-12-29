@@ -78,7 +78,7 @@ flowchart TD
     INFLIGHT -->|超限| R429["立即回包 1006 RATE_LIMITED"]
     INFLIGHT -->|通过| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
     PREP -->|QueueAdapter.sendAsync| MQ["INGRESS 队列 IO"]
-    MQ -->|Broker ACK| COMP["completionExecutor<br/>(postoffice-send-completion-*)"]
+    MQ -->|Broker ACK 内联回调| EL2["通道所属 EventLoop<br/>(回写 ACK / ERROR)"]
     COMP -->|inEventLoop 切换| IO
 ```
 
@@ -99,14 +99,14 @@ flowchart TD
 
 1. **上行发送两段池（`GatewayMessageSender`）**：
    - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 `postbook` 权限查询与载荷指纹/确定性 `serverMsgId` 计算（零按消息 Redis 抢占）。
-   - `completionExecutor`（`postoffice-send-completion-*`）：默认 `max(4, CPU * 2)` 线程 / `50,000` 队列，负责 Broker ACK 后的异步收口，避免阻塞队列 producer I/O 线程。
+   - 移除 `send-inbox` 后，Broker ACK 回调零阻塞 I/O，不再需要独立 `completionExecutor` 回调池，直接内联完成响应构造交回通道所属 EventLoop。
 2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
    - 默认 `max(8, CPU * 2)` 线程 / `50,000` 队列，所有 `OnlineDispatcherImpl` 写入回执的进程内 `LocalDeliveryDedupStore` `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待。
 
 ### 2.3 连接级背压与 `inEventLoop` 线程切回
 
 - **有界并发与快速失败**：单连接限制 `maxInflightSendsPerConn`（默认 `16`，超限返回 `1006 RATE_LIMITED`）且三池均使用有界队列（满载返回 `1902 SERVICE_UNAVAILABLE`），在下游降速时通过快速失败促使客户端退避，防止网关 JVM 内存无界堆积引发 OOM。
-- **EventLoop 线程模型收敛**：`AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 `completionExecutor` 线程上完成。通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，既消除多线程并发操作同一 `Channel` 引发的帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争，也避免业务池承担网络写入开销。
+- **EventLoop 线程模型收敛**：`AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 Broker ACK 回调中直接内联完成响应构造，并通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，既消除多线程并发操作同一 `Channel` 引发的帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争，也避免回调池 `AbortPolicy` 拒绝窗口。
 
 ---
 

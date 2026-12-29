@@ -15,7 +15,7 @@ TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递
 
 TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。已读只允许 typed `CHAT_READ`。
 
-`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatSendMessageHandler` 实现 `AsyncMessageHandler`，直接经 `GatewayMessageSender`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`，不注入历史仓储）完成前置内容过滤、单跳 `postbook` 权限聚合、确定性 `serverMsgId` 派生与 `QueueAdapter.sendAsync` 非阻塞发布；前置准备与 broker ACK 后的完成回调分别在独立有界线程池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`）执行，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 `1006 RATE_LIMITED`。全网关协议错误统一经 `GatewayErrorMapper` 输出（TCP 命令 `90` / WS `ProtoServerEnvelope.error`），由 `ErrorMessageResolver` 填充安全英文默认提示。
+`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatSendMessageHandler` 实现 `AsyncMessageHandler`，直接经 `GatewayMessageSender`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`，不注入历史仓储）完成前置内容过滤、单跳 `postbook` 权限聚合、确定性 `serverMsgId` 派生与 `QueueAdapter.sendAsync` 非阻塞发布；前置准备在独立有界线程池（`postoffice-send-prepare-*`）执行，移除 `send-inbox` 后 broker ACK 回调零阻塞 I/O，直接内联完成响应构造并切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 `1006 RATE_LIMITED`。全网关协议错误统一经 `GatewayErrorMapper` 输出（TCP 命令 `90` / WS `ProtoServerEnvelope.error`），由 `ErrorMessageResolver` 填充安全英文默认提示。
 
 网关通过 `ImTokenAuthenticator` 本地执行 IM Token HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`，零跨进程认证 RPC。`ProtoAuthRequest` 字段 1 承载 IM Token；同一 `(userId, deviceId, platform)` 在已认证连接上重发 `AUTH` 帧可原地刷新 `jti` 与过期时间。
 
@@ -28,7 +28,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
 | `MessageHandlerRegistry` | `handler/MessageHandlerRegistry.java` | 命令处理器注册表，启动期发现重复命令时 fail-fast 抛出异常 |
-| `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline.forGateway` 执行异步发送编排（无历史库依赖），提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备/ACK 回调池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`），零数据库依赖 |
+| `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline.forGateway` 执行异步发送编排（无历史库依赖），提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备池（`postoffice-send-prepare-*`；broker ACK 回调零阻塞 I/O，直接内联完成响应构造交回 EventLoop），零数据库依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
@@ -125,7 +125,7 @@ fencing/TTL。租约内仍存在最长一个复核间隔的撤销窗口，主动
 
 - 生产环境注入 `LocalDeliveryDedupStore`，使用进程内有界并发状态表维护短租约 `IN_PROGRESS` 与 `DELIVERED` 终态（零 Redis 访问）：
   - 去重粒度为 `(deliveryId, userId, connectionId)`；`connectionId` 为单连接 UUID，仅存活于本网关 JVM 进程生命周期内，进程内去重语义完备且避免全局 Redis 流量与 `DEDUP_UNAVAILABLE` 故障面
-  - 有界防护：默认最大条目上限 `200,000`（`cheeseim.delivery.dedup.max-entries`），结合惰性过期、周期扫描与单飞分批淘汰（优先淘汰 `DELIVERED` 条目），防止无界增长
+  - 有界防护：`inFlight` 永不按容量淘汰；终态缓存按 `connectionId` 维护 O(1) 有界环形队列（断连即随连接移除释放，零全局全表扫描），防止无界增长
   - 租约 TTL 默认 30 秒（`cheeseim.delivery.dedup.claim-ttl-seconds`），送达终态 TTL 默认 600 秒（`cheeseim.delivery.dedup.ttl-seconds`）
 - `ConnectionManager.writeMessageToConnection` 返回真实 `ChannelFuture`；只有 future 成功后才能 commit，失败必须 abort
 - 单次 dispatch 的全部连接共用一个总等待期限（默认 100ms），不会按设备数线性放大超时

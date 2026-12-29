@@ -233,7 +233,7 @@ sequenceDiagram
 
 ### 7.2 Downstream delivery deduplication and asynchronous finalization with `DeliveryWriteFinalizer`
 
-`OnlineDispatcherImpl`, in-process bounded atomic dedup `LocalDeliveryDedupStore` (zero Redis access, as `connectionId` lives strictly within a single process/connection lifetime), and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
+`OnlineDispatcherImpl`, in-process bounded atomic dedup `LocalDeliveryDedupStore` (`inFlight` entries are never capacity-evicted; terminal entries use a per-`connectionId` O(1) bounded ring buffer released immediately on disconnect, with zero global table scans and zero Redis access), and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
 
 ```mermaid
 sequenceDiagram

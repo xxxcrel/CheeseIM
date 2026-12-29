@@ -139,6 +139,6 @@ flowchart LR
 2. **唯一幂等裁决点**：每条业务事实只保留一个权威幂等裁决点。消息发送与入站幂等统一由确定性 `serverMsgId` + `payloadFingerprint` 在 `postmaster` 历史事务 `commitBatch`（`im_message_idempotency`）内唯一裁决，禁止在网关（`send-inbox`）或消费端（`ingress-inbox`）叠加按消息 Redis 两阶段抢占租约；S2S `forDurableRecovery` 仅保留纯 DB 远期映射检查。
 3. **数据面与控制面语义三分法**：
    - **强可靠数据面**：聊天消息经 `commitBatch` 原子提交后才推进水位与投递，不允许静默丢失。
-   - **强可靠控制面**：`READ_ADVANCED`、`MESSAGE_REVOKED`、`MESSAGE_SEND_REJECTED` 写入 `conversation_control_event` Outbox 并经分桶补偿收敛。
-   - **尽力实时提示**：`DELIVERY_ADVANCED`、`CHAT_TYPING`、`SEQ_NUDGE` 不落 Outbox，走 `DeliveryNotificationBatchDispatcher`（50ms 微批合并）等尽力直推，离线端通过会话同步收敛权威水位。
-4. **热路径单消息资源预算红线**：热路径禁止为极低频边界引入按消息常驻 Redis 写、同步查库 RPC 或跨进程两阶段租约。单条正常消息上行接入零按消息 Redis 写、下行投递去重零 Redis 访问，会话状态读写合并为单槽 HASH 操作，控制内存与 RTT 随规模线性增长。
+   - **强可靠控制面**：`MESSAGE_REVOKED`、`MESSAGE_SEND_REJECTED` 等不可丢状态跃迁，以及现阶段的 `READ_ADVANCED`（`CHAT_READ`）写入 `conversation_control_event` Outbox 并经分桶补偿收敛。
+   - **单调状态水位（满足四前提方可退出 Outbox）**：只有同时满足（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义时，才允许改为尽力在线直推。当前 `DELIVERY_ADVANCED`（已通过 `/read-snapshots` 返回 `peerDeliveredSeq`）、`SEQ_NUDGE`（通过重连同步/历史补拉）满足四前提并退出 Outbox；`CHAT_READ` 现阶段保留 Outbox 待核验离线多端/对端同步闭环后再评估。
+4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径禁止按消息新增临时 Redis Key（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令预算 `≤ 14 cmds/msg`，含 `CHAT_DELIVERY` 预算 `≤ 20 cmds/msg`，`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行。

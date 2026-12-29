@@ -119,19 +119,19 @@ flowchart TD
 
 ### 3.6 Fully Asynchronous Three-Stage Flow and Broker ACK Finalization
 
-On the `postoffice` gateway, `GatewayMessageSender.sendMessageAsync` calls `MessageSendPipeline.sendMessageAsync(req, prepareExecutor, completionExecutor)` and splits a send into three isolated stages:
+On the `postoffice` gateway, `GatewayMessageSender.sendMessageAsync` calls `MessageSendPipeline.sendMessageAsync(req, prepareExecutor)`. After removing `send-inbox`, `completionExecutor` is no longer used and each send runs in two async stages:
 
 ```mermaid
 flowchart LR
     A["Gateway shard thread<br/>(BusinessMessageExecutor)"] -->|"1. Offload preparation"| B["Prepare stage<br/>(postoffice-send-prepare-*)<br/>Redis claim + permission checks"]
     B -->|"2. Non-blocking write"| C["MQ IO stage<br/>(QueueAdapter.sendAsync)<br/>write INGRESS and await Broker ACK"]
-    C -->|"3. Offload post-send status confirmation"| D["Completion stage<br/>(postoffice-send-completion-*)<br/>markAccepted / release"]
+    C -->|"3. Zero-blocking inline callback"| D["Channel EventLoop<br/>build and write ACK / ERROR"]
     D -->|"switch back with inEventLoop"| E["Netty EventLoop<br/>write CHAT_SEND_ACK / ERROR"]
 ```
 
 **Blocking boundaries between the three stages:**
 1. **Offload `Prepare` to `prepareExecutor`:** one gateway shard thread serves multiple connections. Synchronously waiting for Redis `claim` and `postbook` permission RPCs on the shard thread can cause head-of-line blocking across connections after a brief 50 ms downstream stall.
-2. **Offload `Completion` to `completionExecutor`:** `QueueAdapter.sendAsync` callbacks normally run on a queue producer I/O thread (such as Kafka `NetworkClient`). Moving Redis `markAccepted` / `release` off that thread prevents Redis jitter from collapsing MQ send throughput for the whole gateway node.
+2. **Inline zero-blocking Broker ACK callback:** After removing `send-inbox`, the `QueueAdapter.sendAsync` callback performs no blocking Redis `markAccepted` / `release` I/O; it constructs the response inline and dispatches back to the channel EventLoop, eliminating the completion-pool `AbortPolicy` rejection window.
 3. **Call `markAccepted` only after Broker ACK:** if the request is marked `accepted` immediately after claim or before sending, an MQ write failure or gateway crash would make a client retry hit `ACCEPTED` and receive success while the message is silently lost. Therefore wait for Broker ACK, then call `markAccepted`; on failure, precisely release the lease with `releaseAfterFailure(inboxKey, ownerToken, failure)` and preserve the original fault with `addSuppressed`.
 4. **Post-ACK group rejection convergence:** the gateway allows a short-TTL L1 cache for positive group send permissions (`15s` default in clusters). If the sender is kicked or muted within that cache window so the message receives `CHAT_SEND_BROKER_ACCEPTED` but fails authoritative `postmaster` permission re-checking, `IngressEventListener` uses `IngressSendRejectionNotifier` to persist `ControlEventType=7 (MESSAGE_SEND_REJECTED)` and best-effort push `CHAT_RECV(content_type=7004)` online, converging the sender's state from `broker_accepted` to `failed` (with offline catch-up via `/api/im/conversations/control-events`). Legitimate replays with an already committed history mapping never trigger false rejections.
 
