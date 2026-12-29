@@ -86,5 +86,5 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 
 ## 相关文档
 
-- **2026-12-29 优化后同口径复测（P0-1 + P0-2）**：群前台已读 `G4_r10` E2E P99 下降 **34.5×**（`19,650ms → 197–570ms`，`G4_8_r10` **PASS** `115–480ms`）；群扇出 `G5_12` E2E P99 下降 **21.6×**（`12,200ms → 113–565ms`），Redis `HGETALL` 下降 **23.9×**（`3.59M → 150,171`）；全批次 PostgreSQL 100% 双向守恒。详情见 `server/docs/architecture/BENCHMARKS.md` §20.3。
+- **2026-12-29 优化后同口径复测（P0-1 + P0-2 + 群扇出版本匹配权限快路径 + 批量幂等版本日志）**：群前台已读 `G4_r10` 降至 **`107–142ms`（PASS）**，30% 活跃读者 `G4_8_r30`（`39,920 d/s` + `285,830` 已读）同步反压与 `1902` 均归 **`0`** 并以 **`120–215ms` PASS**；群扇出 `G5_12`（`59,880 d/s`）降至 **`76–107ms`（PASS）**，`G5_15`（**`74,850 d/s`**）以 **`93–146ms` PASS**（单 JVM 吞吐提升 **+50%**），Redis `HGETALL` 降 **23.9×**、`GET` 降 **99.0%**、`cmds/deliv` 降至 **`4.11`**，`G7_2k` 混合 E2E P99 降至 **`47–55ms`**，全批次 PostgreSQL 100% 双向守恒。详情见 `server/docs/architecture/BENCHMARKS.md` §20.3–§20.5。
 - 权威源：`docs/OBSERVABILITY.md`、`server/docs/architecture/BENCHMARKS.md`、`server/perf/CAPACITY_PLAN.md`、`server/perf/README.md`
