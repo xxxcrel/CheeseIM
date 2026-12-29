@@ -20,6 +20,9 @@ public interface DeviceConversationDeliveryRepository {
 
     void updateDeliveredSeq(String userId, String deviceId, String conversationId, long deliveredSeq);
 
+    /** 按用户、设备、会话读取已持久化的送达水位，无记录时返回 0。 */
+    long findDeliveredSeq(String userId, String deviceId, String conversationId);
+
     /**
      * 批量单调推进设备送达高水位。
      */

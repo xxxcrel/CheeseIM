@@ -142,15 +142,16 @@ class P104CrashRecoveryAndAuthorityTest {
         uc.setTargetId("u1");
         when(conversationService.getConversation("u2", cid)).thenReturn(uc);
         when(convStateStore.getUserMaxSeq("u2", cid)).thenReturn(20L);
-        when(deliveryStateStore.advance("u2", "ios-1", cid, 15L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
-        when(deliveryStateStore.advance("u2", "android-1", cid, 9L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(9L, true));
+        when(deliveryStateStore.advanceFromPersisted("u2", "ios-1", cid, 15L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true, false));
+        when(deliveryStateStore.advanceFromPersisted("u2", "android-1", cid, 9L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(9L, true, false));
 
         DeliverySeqPersistenceWriter deliveryWriter = new DeliverySeqPersistenceWriter(deliveryRepo, 1, 16, false);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService,
                 deliveryStateStore,
+                deliveryRepo,
                 deliveryWriter,
                 null,
                 ConversationVisibilityResolver.basic(convStateStore, mock(UserConversationSyncPointRepository.class)));

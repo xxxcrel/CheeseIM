@@ -20,38 +20,41 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
     public static final long DEFAULT_TTL_SECONDS = 30L * 24 * 60 * 60;
     static final String FIELD_DELIVERED_PREFIX = "d:";
 
-    private static final DefaultRedisScript<List<?>> ADVANCE_SCRIPT =
+    private static final DefaultRedisScript<List<?>> ADVANCE_FROM_PERSISTED_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript("""
                     local current = tonumber(redis.call('HGET', KEYS[1], ARGV[1])) or 0
-                    local requested = tonumber(ARGV[2]) or 0
-                    if requested <= current then return {current, 0} end
-                    redis.call('HSET', KEYS[1], ARGV[1], requested)
-                    local ttl = tonumber(ARGV[3]) or 0
-                    if ttl > 0 then
-                        local curTtl = redis.call('TTL', KEYS[1])
-                        if curTtl < ttl then redis.call('EXPIRE', KEYS[1], ttl) end
+                    local bounded = tonumber(ARGV[2]) or 0
+                    local persisted = tonumber(ARGV[3]) or 0
+                    local previous = math.max(current, persisted)
+                    local delivered = math.max(previous, bounded)
+                    if delivered > current then
+                        local ttl = tonumber(ARGV[4]) or 0
+                        local curTtl = ttl > 0 and redis.call('TTL', KEYS[1]) or -1
+                        redis.call('HSET', KEYS[1], ARGV[1], delivered)
+                        if curTtl == -2 or (curTtl >= 0 and curTtl < ttl) then
+                            redis.call('EXPIRE', KEYS[1], ttl)
+                        end
                     end
-                    return {requested, 1}
+                    return {delivered, bounded > previous and 1 or 0, bounded < previous and 1 or 0}
                     """);
 
     private static final DefaultRedisScript<List<?>> ADVANCE_WITHIN_HOT_MAX_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript("""
                     local vals = redis.call('HMGET', KEYS[1], 'm', ARGV[1])
                     local maxSeq = tonumber(vals[1]) or 0
-                    if maxSeq <= 0 then return {-1, 0} end
+                    local current = tonumber(vals[2])
+                    if maxSeq <= 0 or not current then return {-1, 0, 0} end
                     local requested = tonumber(ARGV[2]) or 0
-                    local bounded = requested
-                    if bounded > maxSeq then bounded = maxSeq end
-                    if bounded <= 0 then return {0, 0} end
-                    local current = tonumber(vals[2]) or 0
-                    if bounded <= current then return {current, 0} end
+                    local bounded = math.min(requested, maxSeq)
+                    if bounded <= 0 then return {0, 0, 0} end
+                    if bounded <= current then return {current, 0, bounded < current and 1 or 0} end
                     redis.call('HSET', KEYS[1], ARGV[1], bounded)
                     local ttl = tonumber(ARGV[3]) or 0
                     if ttl > 0 then
                         local curTtl = redis.call('TTL', KEYS[1])
-                        if curTtl < ttl then redis.call('EXPIRE', KEYS[1], ttl) end
+                        if curTtl >= 0 and curTtl < ttl then redis.call('EXPIRE', KEYS[1], ttl) end
                     end
-                    return {bounded, 1}
+                    return {bounded, 1, 0}
                     """);
 
     private final StringRedisTemplate redisTemplate;
@@ -67,19 +70,16 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
     }
 
     @Override
-    public AdvanceResult advance(String userId, String deviceId, String conversationId, long requestedSeq) {
+    public AdvanceResult advanceFromPersisted(
+            String userId, String deviceId, String conversationId, long boundedSeq, long persistedSeq) {
         List<?> result = redisTemplate.execute(
-                ADVANCE_SCRIPT,
+                ADVANCE_FROM_PERSISTED_SCRIPT,
                 List.of(RedisKeys.userConvState(userId, conversationId)),
                 deviceDeliveredField(deviceId),
-                String.valueOf(requestedSeq),
+                String.valueOf(boundedSeq),
+                String.valueOf(persistedSeq),
                 String.valueOf(ttlSeconds));
-        if (result == null || result.size() != 2) {
-            throw new IllegalStateException("Redis delivery state returned an invalid result");
-        }
-        return new AdvanceResult(
-                Long.parseLong(String.valueOf(result.get(0))),
-                Long.parseLong(String.valueOf(result.get(1))) == 1L);
+        return parseResult(result);
     }
 
     @Override
@@ -91,8 +91,12 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
                 deviceDeliveredField(deviceId),
                 String.valueOf(requestedSeq),
                 String.valueOf(ttlSeconds));
-        if (result == null || result.size() != 2) {
-            throw new IllegalStateException("Redis hot delivery state returned an invalid result");
+        return parseResult(result);
+    }
+
+    private static AdvanceResult parseResult(List<?> result) {
+        if (result == null || result.size() != 3) {
+            throw new IllegalStateException("Redis delivery state returned an invalid result");
         }
         long deliveredSeq = Long.parseLong(String.valueOf(result.get(0)));
         if (deliveredSeq < 0L) {
@@ -100,7 +104,8 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
         }
         return new AdvanceResult(
                 deliveredSeq,
-                Long.parseLong(String.valueOf(result.get(1))) == 1L);
+                Long.parseLong(String.valueOf(result.get(1))) == 1L,
+                Long.parseLong(String.valueOf(result.get(2))) == 1L);
     }
 
     static String deviceDeliveredField(String deviceId) {

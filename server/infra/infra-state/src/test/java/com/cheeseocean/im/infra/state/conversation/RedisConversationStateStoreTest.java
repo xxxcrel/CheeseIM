@@ -108,11 +108,10 @@ class RedisConversationStateStoreTest {
         assertEquals(Integer.valueOf(2), withTtl.getUnreadOrNull("u1", "g:crew"));
 
         verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("42"), eq("604800"));
-        verify(hashOps).put(stateKey, "m", "42");
-        verify(hashOps).put(stateKey, "r", "40");
-        verify(hashOps).put(stateKey, "u", "2");
-        verify(hashOps).increment(stateKey, "u", 1L);
-        verify(redisTemplate, times(4)).expire(stateKey, Duration.ofSeconds(604_800L));
+        verify(redisTemplate).execute(any(), eq(List.of(stateKey)), eq("m"), eq("42"), eq("604800"), eq("0"));
+        verify(redisTemplate).execute(any(), eq(List.of(stateKey)), eq("r"), eq("40"), eq("604800"), eq("0"));
+        verify(redisTemplate).execute(any(), eq(List.of(stateKey)), eq("u"), eq("2"), eq("604800"), eq("0"));
+        verify(redisTemplate).execute(any(), eq(List.of(stateKey)), eq("u"), eq("1"), eq("604800"), eq("1"));
 
         when(hashOps.get(stateKey, "u")).thenReturn(null);
         assertNull(withTtl.getUnreadOrNull("u1", "g:crew"));
@@ -122,7 +121,8 @@ class RedisConversationStateStoreTest {
         noTtl.setConversationMaxSeq("g:crew", 43L);
         noTtl.setUserMaxSeq("u1", "g:crew", 43L);
         verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("43"), eq("0"));
-        verify(redisTemplate, times(4)).expire(stateKey, Duration.ofSeconds(604_800L));
+        verify(redisTemplate).execute(any(), eq(List.of(stateKey)), eq("m"), eq("43"), eq("0"), eq("0"));
+        verify(redisTemplate, never()).expire(eq(stateKey), any(Duration.class));
     }
 
     @Test
@@ -439,7 +439,7 @@ class RedisConversationStateStoreTest {
         when(redisTemplate.execute(any(), eq(List.of(key)), eq("6"), eq("1"), eq("3600")))
                 .thenReturn(List.of(6L, 4L, 1L, 10L));
         when(redisTemplate.execute(any(), eq(List.of(key)), eq("3"), eq("1"), eq("3600")))
-                .thenReturn(List.of(6L, 4L, 0L, 10L));
+                .thenReturn(List.of(6L, 0L, 0L, 10L));
         when(redisTemplate.execute(any(), eq(List.of(key)), eq("6"), eq("0"), eq("3600")))
                 .thenReturn(null);
 
@@ -461,7 +461,7 @@ class RedisConversationStateStoreTest {
         ConversationStateStore.HotReadAdvanceResult outOfOrder =
                 store.advanceReadWithinHotMax("u1", "g:crew", 3L, true);
         assertEquals(6L, outOfOrder.state().readSeq());
-        assertEquals(4, outOfOrder.state().unread());
+        assertEquals(0, outOfOrder.state().unread());
         assertFalse(outOfOrder.state().changed());
 
         assertNull(store.advanceReadWithinHotMax("u1", "g:crew", 6L, false));
@@ -471,6 +471,9 @@ class RedisConversationStateStoreTest {
         scriptField.setAccessible(true);
         DefaultRedisScript<?> script = (DefaultRedisScript<?>) scriptField.get(null);
         String lua = script.getScriptAsString();
+        assertTrue(lua.contains("if not currentRead or not hotMax"), "缺失已读基线应回源");
+        assertTrue(lua.indexOf("if target <= currentRead") < lua.indexOf("redis.call('HSET'"));
+        assertTrue(lua.contains("redis.call('HDEL', stateKey, 'u')"), "群部分已读应失效精确未读");
         assertTrue(lua.contains("HMGET") && lua.contains("curTtl < ttlSeconds"),
                 "advanceReadWithinHotMax Lua 必须单 HASH 读取且仅在 TTL 不足时续期");
     }
@@ -497,7 +500,7 @@ class RedisConversationStateStoreTest {
         long current = rawMax == null ? 0L : Long.parseLong(rawMax);
         if (requested <= current) {
             if (ttlSeconds > 0L && hash != null && !hash.isEmpty()) {
-                ttls.put(stateKey, ttlSeconds);
+                ttls.merge(stateKey, ttlSeconds, Math::max);
             }
             return current;
         }
@@ -515,7 +518,7 @@ class RedisConversationStateStoreTest {
             target.put("u", String.valueOf(nextUnread));
         }
         if (ttlSeconds > 0L) {
-            ttls.put(stateKey, ttlSeconds);
+            ttls.merge(stateKey, ttlSeconds, Math::max);
         }
         return requested;
     }

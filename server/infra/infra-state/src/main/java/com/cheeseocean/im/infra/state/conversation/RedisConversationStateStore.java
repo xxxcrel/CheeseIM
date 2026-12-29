@@ -77,16 +77,32 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             return curSeq
             """, Long.class);
+    // 先查 TTL 再写入，区分新建 HASH（-2）与已有永久 HASH（-1）。
+    private static final DefaultRedisScript<Long> WRITE_USER_FIELD_SCRIPT = new DefaultRedisScript<>("""
+            local stateKey = KEYS[1]
+            local ttlSeconds = tonumber(ARGV[3]) or 0
+            local curTtl = ttlSeconds > 0 and redis.call('TTL', stateKey) or -1
+            if ARGV[4] == '1' then
+                redis.call('HINCRBY', stateKey, ARGV[1], ARGV[2])
+            else
+                redis.call('HSET', stateKey, ARGV[1], ARGV[2])
+            end
+            if curTtl ~= -1 and curTtl < ttlSeconds then
+                redis.call('EXPIRE', stateKey, ttlSeconds)
+            end
+            return 1
+            """, Long.class);
     private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT = new DefaultRedisScript<>("""
             local stateKey = KEYS[1]
             local requested = tonumber(ARGV[1]) or 0
             local ttlSeconds = tonumber(ARGV[2]) or 0
+            local curTtl = ttlSeconds > 0 and redis.call('TTL', stateKey) or -1
             local vals = redis.call('HMGET', stateKey, 'm', 'u')
             local rawMax = vals[1]
             local rawUnread = vals[2]
             local current = tonumber(rawMax) or 0
             if requested <= current then
-                if ttlSeconds > 0 and redis.call('EXISTS', stateKey) == 1 then
+                if curTtl >= 0 and curTtl < ttlSeconds then
                     redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 return current
@@ -104,7 +120,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
                     redis.call('HINCRBY', stateKey, 'u', delta)
                 end
             end
-            if ttlSeconds > 0 then
+            if curTtl ~= -1 and curTtl < ttlSeconds then
                 redis.call('EXPIRE', stateKey, ttlSeconds)
             end
             return requested
@@ -150,8 +166,9 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 table.insert(args, 'm')
                 table.insert(args, nextMax)
             end
+            local curTtl = ttlSeconds > 0 and redis.call('TTL', stateKey) or -1
             redis.call('HSET', stateKey, unpack(args))
-            if ttlSeconds > 0 then
+            if curTtl ~= -1 and curTtl < ttlSeconds then
                 redis.call('EXPIRE', stateKey, ttlSeconds)
             end
             return 1
@@ -551,11 +568,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public void incrementUnread(String userId, String conversationId) {
-        String key = RedisKeys.userConvState(userId, conversationId);
-        redisTemplate.opsForHash().increment(key, FIELD_UNREAD, 1L);
-        if (ttlSeconds > 0L) {
-            redisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
-        }
+        redisTemplate.execute(WRITE_USER_FIELD_SCRIPT, List.of(RedisKeys.userConvState(userId, conversationId)),
+                FIELD_UNREAD, "1", String.valueOf(ttlSeconds), "1");
     }
 
     @Override
@@ -908,10 +922,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     private void setHashFieldWithOptionalTtl(String key, String field, String value) {
-        redisTemplate.opsForHash().put(key, field, value);
-        if (ttlSeconds > 0L) {
-            redisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
-        }
+        redisTemplate.execute(WRITE_USER_FIELD_SCRIPT, List.of(key), field, value, String.valueOf(ttlSeconds), "0");
     }
 
     private String getHashFieldValue(String key, String field) {
@@ -955,49 +966,31 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 local ttlSeconds = tonumber(ARGV[3]) or 0
 
                 local vals = redis.call('HMGET', stateKey, 'r', 'm', 'u')
-                local rawMax = vals[2]
-                if rawMax == false or rawMax == nil then
+                local currentRead = tonumber(vals[1])
+                local hotMax = tonumber(vals[2])
+                if not currentRead or not hotMax or hotMax <= 0 then
                     return nil
                 end
-                local hotMax = tonumber(rawMax) or 0
-                if hotMax <= 0 then
+                local target = math.min(requestedReadSeq, hotMax)
+                if target <= currentRead then
+                    return {currentRead, tonumber(vals[3]) or 0, 0, hotMax}
+                end
+                if target < hotMax and not approximateUnread then
                     return nil
                 end
-
-                local currentRead = tonumber(vals[1]) or 0
-                local target = requestedReadSeq
-                if target > hotMax then
-                    target = hotMax
+                if target == hotMax then
+                    redis.call('HSET', stateKey, 'r', target, 'u', 0)
+                else
+                    redis.call('HSET', stateKey, 'r', target)
+                    redis.call('HDEL', stateKey, 'u')
                 end
-                if (not approximateUnread) and target > currentRead and target < hotMax then
-                    return nil
-                end
-
-                local nextRead = currentRead
-                local changed = 0
-                if target > currentRead then
-                    nextRead = target
-                    changed = 1
-                end
-
-                local nextUnread = tonumber(vals[3]) or 0
-                if nextRead >= hotMax then
-                    nextUnread = 0
-                elseif approximateUnread then
-                    nextUnread = hotMax - nextRead
-                    if nextUnread < 0 then
-                        nextUnread = 0
-                    end
-                end
-
-                redis.call('HSET', stateKey, 'r', nextRead, 'u', nextUnread)
                 if ttlSeconds > 0 then
                     local curTtl = redis.call('TTL', stateKey)
-                    if curTtl < ttlSeconds then
+                    if curTtl >= 0 and curTtl < ttlSeconds then
                         redis.call('EXPIRE', stateKey, ttlSeconds)
                     end
                 end
-                return {nextRead, nextUnread, changed, hotMax}
+                return {target, hotMax - target, 1, hotMax}
                 """;
     }
 
@@ -1018,9 +1011,10 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 local changed = 0
                 if nextReadSeq > currentReadSeq then changed = 1 end
 
+                local curTtl = ttlSeconds > 0 and redis.call('TTL', stateKey) or -1
                 redis.call('HSET', stateKey, 'r', nextReadSeq)
                 redis.call('HDEL', stateKey, 'm', 'u')
-                if ttlSeconds > 0 then
+                if curTtl ~= -1 and curTtl < ttlSeconds then
                     redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 local remaining = 0
@@ -1068,18 +1062,9 @@ public class RedisConversationStateStore implements ConversationStateStore {
                         unread = 0
                         deleteUnread = true
                     end
-                else
-                    if storedUnread == nil then
-                        if nextReadSeq >= currentMaxSeq then
-                            unread = 0
-                            writeUnread = true
-                        elseif exactUnread ~= nil and exactUnread >= 0 and currentMaxSeq <= knownMaxSeq then
-                            unread = exactUnread
-                            writeUnread = true
-                        end
-                    end
                 end
 
+                local curTtl = ttlSeconds > 0 and redis.call('TTL', stateKey) or -1
                 if writeUnread then
                     redis.call('HSET', stateKey, 'r', nextReadSeq, 'm', currentMaxSeq, 'u', unread)
                 else
@@ -1088,7 +1073,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
                         redis.call('HDEL', stateKey, 'u')
                     end
                 end
-                if ttlSeconds > 0 then
+                if curTtl ~= -1 and curTtl < ttlSeconds then
                     redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 return {nextReadSeq, unread, changed}

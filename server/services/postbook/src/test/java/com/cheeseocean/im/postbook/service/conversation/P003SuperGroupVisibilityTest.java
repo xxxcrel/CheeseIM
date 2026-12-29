@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -130,7 +131,7 @@ class P003SuperGroupVisibilityTest {
         DeliveryStateStore deliveryStore = mock(DeliveryStateStore.class);
         DeliverySeqPersistenceWriter deliveryWriter = mock(DeliverySeqPersistenceWriter.class);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
-                conversationService, deliveryStore, deliveryWriter,
+                conversationService, deliveryStore, mock(DeviceConversationDeliveryRepository.class), deliveryWriter,
                 null, resolver, historyQuery);
 
         // 1. 单查与批查均返回 101（不被旧 uc:max=100 / sync_point=100 截断）。
@@ -526,7 +527,8 @@ class P003SuperGroupVisibilityTest {
                 conversationService, stateStore, mock(ReadSeqPersistenceWriter.class),
                 null, resolver, historyQuery);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
-                conversationService, mock(DeliveryStateStore.class), mock(DeliverySeqPersistenceWriter.class),
+                conversationService, mock(DeliveryStateStore.class), mock(DeviceConversationDeliveryRepository.class),
+                mock(DeliverySeqPersistenceWriter.class),
                 null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),

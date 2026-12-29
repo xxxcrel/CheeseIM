@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
+import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
@@ -348,6 +349,7 @@ class ReadStateServiceImplTest {
 
         Group group = new Group();
         group.setGroupId("crew");
+        group.setStatus(GroupStatusEnum.NORMAL);
         group.setGroupType(GroupTypeEnum.NORMAL_GROUP);
         when(groupRepository.findById("crew")).thenReturn(Optional.of(group));
 
@@ -456,8 +458,26 @@ class ReadStateServiceImplTest {
                 stateStore,
                 writer,
                 eventWriter,
-                ConversationVisibilityResolver.basic(stateStore, syncPointRepository),
+                resolverWithActiveGroup(stateStore, syncPointRepository),
                 historyQueryService);
+    }
+
+    private static ConversationVisibilityResolver resolverWithActiveGroup(
+            ConversationStateStore stateStore, UserConversationSyncPointRepository syncPoints) {
+        GroupRepository groups = mock(GroupRepository.class);
+        Group group = new Group();
+        group.setGroupId("crew");
+        group.setStatus(GroupStatusEnum.NORMAL);
+        group.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+        when(groups.findById("crew")).thenReturn(Optional.of(group));
+        GroupMemberEpochRepository epochs = mock(GroupMemberEpochRepository.class);
+        GroupMemberEpoch epoch = new GroupMemberEpoch();
+        epoch.setGroupId("crew");
+        epoch.setUserId("u1");
+        epoch.setJoinedVersion(1L);
+        epoch.setLeftVersionExclusive(Long.MAX_VALUE);
+        when(epochs.findForUser("u1", List.of("crew"))).thenReturn(List.of(epoch));
+        return new ConversationVisibilityResolver(stateStore, syncPoints, groups, mock(GroupMemberRepository.class), epochs);
     }
 
     private static UserConversation privateConversation(String conversationId, String targetId) {

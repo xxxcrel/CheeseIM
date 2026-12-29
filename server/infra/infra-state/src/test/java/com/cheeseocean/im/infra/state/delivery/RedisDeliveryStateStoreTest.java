@@ -36,6 +36,9 @@ class RedisDeliveryStateStoreTest {
         env.putField(key, "m", "15");
         env.putField(key, "r", "10");
         env.putField(key, "u", "5");
+        env.putField(key, "d:ios", "10");
+        env.putField(key, "d:android", "4");
+        env.putField(key, "d:web", "0");
         env.setTtl(key, 604_800L);
 
         RedisDeliveryStateStore store = new RedisDeliveryStateStore(env.redisTemplate(), 2_592_000L);
@@ -53,11 +56,13 @@ class RedisDeliveryStateStoreTest {
         assertNotNull(iosStale);
         assertEquals(15L, iosStale.deliveredSeq());
         assertFalse(iosStale.changed());
+        assertTrue(iosStale.stale());
 
         DeliveryStateStore.AdvanceResult iosDuplicate = store.advanceWithinHotMax("u2", "ios", "s:u1:u2", 15L);
         assertNotNull(iosDuplicate);
         assertEquals(15L, iosDuplicate.deliveredSeq());
         assertFalse(iosDuplicate.changed());
+        assertFalse(iosDuplicate.stale());
 
         // 3. 另一设备 d:android 在同一 HASH 内独立推进，不干扰 d:ios 与 r/m/u。
         DeliveryStateStore.AdvanceResult androidFirst = store.advanceWithinHotMax("u2", "android", "s:u1:u2", 9L);
@@ -78,15 +83,19 @@ class RedisDeliveryStateStoreTest {
         assertNotNull(nonPositive);
         assertEquals(0L, nonPositive.deliveredSeq());
         assertFalse(nonPositive.changed());
-        assertNull(env.getField(key, "d:web"));
+        assertEquals("0", env.getField(key, "d:web"));
 
         assertEquals("10", env.getField(key, "r"));
         assertEquals("15", env.getField(key, "m"));
         assertEquals("5", env.getField(key, "u"));
+
+        env.putField(key, "m", "11");
+        assertEquals(new DeliveryStateStore.AdvanceResult(15L, false, true),
+                store.advanceWithinHotMax("u2", "ios", "s:u1:u2", 25L));
     }
 
     @Test
-    void advanceWithinHotMaxShouldReturnNullWhenHotMaxMissingOrCold() {
+    void advanceWithinHotMaxShouldReturnNullWhenHotMaxOrRequestedDeviceIsMissing() {
         InMemoryRedisHashEnv env = new InMemoryRedisHashEnv();
         RedisDeliveryStateStore store = new RedisDeliveryStateStore(env.redisTemplate(), 604_800L);
 
@@ -95,7 +104,13 @@ class RedisDeliveryStateStoreTest {
         assertNull(store.advanceWithinHotMax("u2", "ios", "s:u1:u2", 8L));
         assertFalse(env.hasKey(coldKey));
 
-        // 2. HASH 存在但无 m 字段（例如超级群仅维护 r 与 d:*）返回 null，保留既有字段不变。
+        env.putField(coldKey, "m", "20");
+        env.putField(coldKey, "d:android", "17");
+        assertNull(store.advanceWithinHotMax("u2", "ios", "s:u1:u2", 8L));
+        assertNull(env.getField(coldKey, "d:ios"));
+        assertEquals("17", env.getField(coldKey, "d:android"));
+
+        // HASH 存在但无 m 字段，保留已存在的设备水位。
         String superGroupKey = RedisKeys.userConvState("u2", "ng:club");
         env.putField(superGroupKey, "r", "90");
         env.putField(superGroupKey, "d:ios", "88");
@@ -106,9 +121,9 @@ class RedisDeliveryStateStoreTest {
     }
 
     @Test
-    void advanceFallbackShouldAdvanceMonotonicallyPreserveRmuAndNeverShortenLongerTtl() {
+    void advanceFromPersistedShouldRestoreTheFloorAndRetainAConcurrentAdvance() {
         InMemoryRedisHashEnv env = new InMemoryRedisHashEnv();
-        String key = RedisKeys.userConvState("u2", "g:team");
+        String key = RedisKeys.userConvState("u2", "s:u1:u2");
         env.putField(key, "r", "18");
         env.putField(key, "m", "20");
         env.putField(key, "u", "2");
@@ -117,18 +132,22 @@ class RedisDeliveryStateStoreTest {
         // 配置较短 TTL（7 天）推进时，不得缩短既有更长 TTL（30 天），且不得破坏同 HASH 的 r/m/u。
         RedisDeliveryStateStore shorterTtlStore = new RedisDeliveryStateStore(env.redisTemplate(), 604_800L);
 
-        DeliveryStateStore.AdvanceResult first = shorterTtlStore.advance("u2", "ios-1", "g:team", 12L);
-        assertEquals(12L, first.deliveredSeq());
-        assertTrue(first.changed());
-        assertEquals("12", env.getField(key, "d:ios-1"));
+        DeliveryStateStore.AdvanceResult restored =
+                shorterTtlStore.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 12L, 15L);
+        assertEquals(new DeliveryStateStore.AdvanceResult(15L, false, true), restored);
+        assertEquals("15", env.getField(key, "d:ios-1"));
         assertEquals(2_592_000L, env.getTtl(key));
 
-        DeliveryStateStore.AdvanceResult stale = shorterTtlStore.advance("u2", "ios-1", "g:team", 8L);
-        assertEquals(12L, stale.deliveredSeq());
-        assertFalse(stale.changed());
-        assertEquals("12", env.getField(key, "d:ios-1"));
+        env.putField(key, "d:ios-1", "18");
+        DeliveryStateStore.AdvanceResult stale =
+                shorterTtlStore.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 16L, 15L);
+        assertEquals(new DeliveryStateStore.AdvanceResult(18L, false, true), stale);
+        assertEquals("18", env.getField(key, "d:ios-1"));
+        assertEquals(new DeliveryStateStore.AdvanceResult(18L, false, false),
+                shorterTtlStore.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 18L, 15L));
 
-        DeliveryStateStore.AdvanceResult next = shorterTtlStore.advance("u2", "ios-1", "g:team", 19L);
+        DeliveryStateStore.AdvanceResult next =
+                shorterTtlStore.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 19L, 15L);
         assertEquals(19L, next.deliveredSeq());
         assertTrue(next.changed());
         assertEquals("19", env.getField(key, "d:ios-1"));
@@ -138,9 +157,10 @@ class RedisDeliveryStateStoreTest {
         assertEquals("2", env.getField(key, "u"));
         assertEquals(2_592_000L, env.getTtl(key));
 
-        // 冷 key 新建时（初始无 TTL，即 -1），写入 d:<deviceId> 并补齐配置 TTL。
+        // 冷 key 新建时写入 d:<deviceId> 并设置 TTL。
         String coldKey = RedisKeys.userConvState("u3", "s:u1:u3");
-        DeliveryStateStore.AdvanceResult coldAdvance = shorterTtlStore.advance("u3", "android-1", "s:u1:u3", 6L);
+        DeliveryStateStore.AdvanceResult coldAdvance =
+                shorterTtlStore.advanceFromPersisted("u3", "android-1", "s:u1:u3", 6L, 0L);
         assertEquals(6L, coldAdvance.deliveredSeq());
         assertTrue(coldAdvance.changed());
         assertEquals("6", env.getField(coldKey, "d:android-1"));
@@ -154,6 +174,7 @@ class RedisDeliveryStateStoreTest {
         env.putField(key, "m", "30");
         env.putField(key, "r", "12");
         env.putField(key, "u", "18");
+        env.putField(key, "d:dev1", "15");
         env.setTtl(key, 2_592_000L);
 
         RedisDeliveryStateStore shorterTtlStore = new RedisDeliveryStateStore(env.redisTemplate(), 604_800L);
@@ -166,7 +187,8 @@ class RedisDeliveryStateStoreTest {
         assertEquals(2_592_000L, env.getTtl(key));
 
         // 2. 冷态回退路径推进 d:dev2：同样不缩短既有更长 TTL，且不覆盖 d:dev1 或 m/r/u。
-        DeliveryStateStore.AdvanceResult dev2Fallback = shorterTtlStore.advance("u2", "dev2", "s:u1:u2", 14L);
+        DeliveryStateStore.AdvanceResult dev2Fallback =
+                shorterTtlStore.advanceFromPersisted("u2", "dev2", "s:u1:u2", 14L, 0L);
         assertEquals(14L, dev2Fallback.deliveredSeq());
         assertTrue(dev2Fallback.changed());
         assertEquals(2_592_000L, env.getTtl(key));
@@ -178,17 +200,33 @@ class RedisDeliveryStateStoreTest {
     }
 
     @Test
+    void hotAndColdDeliveryShouldPreserveExistingHashWithoutExpiry() {
+        InMemoryRedisHashEnv env = new InMemoryRedisHashEnv();
+        String key = RedisKeys.userConvState("u2", "s:u1:u2");
+        env.putField(key, "m", "20");
+        env.putField(key, "d:ios", "10");
+        RedisDeliveryStateStore store = new RedisDeliveryStateStore(env.redisTemplate(), 604_800L);
+
+        assertTrue(store.advanceWithinHotMax("u2", "ios", "s:u1:u2", 12L).changed());
+        assertEquals(-1L, env.getTtl(key));
+        assertTrue(store.advanceFromPersisted("u2", "web", "s:u1:u2", 11L, 8L).changed());
+        assertEquals(-1L, env.getTtl(key));
+    }
+
+    @Test
     void shouldPassSingleSlotUserConvStateKeyAndDeviceFieldToRedisTemplate() {
         StringRedisTemplate redis = mock(StringRedisTemplate.class);
         List<String> expectedKeys = List.of(RedisKeys.userConvState("u2", "s:u1:u2"));
-        when(redis.execute(any(), eq(expectedKeys), eq("d:ios-1"), eq("8"), eq("2592000")))
-                .thenReturn(List.of(10L, 0L));
+        when(redis.execute(any(), eq(expectedKeys), eq("d:ios-1"), eq("8"), eq("10"), eq("2592000")))
+                .thenReturn(List.of(10L, 0L, 1L));
 
         RedisDeliveryStateStore store = new RedisDeliveryStateStore(redis);
-        DeliveryStateStore.AdvanceResult fallbackResult = store.advance("u2", "ios-1", "s:u1:u2", 8L);
+        DeliveryStateStore.AdvanceResult fallbackResult =
+                store.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 8L, 10L);
         assertEquals(10L, fallbackResult.deliveredSeq());
         assertFalse(fallbackResult.changed());
-        verify(redis).execute(any(), eq(expectedKeys), eq("d:ios-1"), eq("8"), eq("2592000"));
+        assertTrue(fallbackResult.stale());
+        verify(redis).execute(any(), eq(expectedKeys), eq("d:ios-1"), eq("8"), eq("10"), eq("2592000"));
     }
 
     /**
@@ -202,24 +240,21 @@ class RedisDeliveryStateStoreTest {
 
         @SuppressWarnings("unchecked")
         InMemoryRedisHashEnv() {
-            when(redisTemplate.execute(any(RedisScript.class), any(List.class), any(), any(), any()))
+            when(redisTemplate.execute(any(RedisScript.class), any(List.class), any(Object[].class)))
                     .thenAnswer(inv -> {
-                        Object[] rawArgs = inv.getArguments();
-                        RedisScript<?> script = (RedisScript<?>) rawArgs[0];
-                        List<String> keys = (List<String>) rawArgs[1];
+                        RedisScript<?> script = inv.getArgument(0);
+                        List<String> keys = inv.getArgument(1);
                         assertEquals(1, keys.size(), "送达状态脚本必须严格单 Key 执行以保证 Redis Cluster 零 CROSSSLOT");
                         String key = keys.get(0);
-                        Object[] scriptArgs = (rawArgs.length == 3 && rawArgs[2] instanceof Object[] packed)
-                                ? packed
-                                : new Object[]{rawArgs[2], rawArgs[3], rawArgs[4]};
-                        String field = String.valueOf(scriptArgs[0]);
-                        long requested = Long.parseLong(String.valueOf(scriptArgs[1]));
-                        long ttl = Long.parseLong(String.valueOf(scriptArgs[2]));
+                        String field = inv.getArgument(2);
+                        long requested = Long.parseLong(inv.getArgument(3));
                         String lua = script.getScriptAsString();
                         if (lua.contains("HMGET")) {
-                            return executeHotMaxLua(lua, key, field, requested, ttl);
+                            return executeHotMaxLua(lua, key, field, requested, Long.parseLong(inv.getArgument(4)));
                         }
-                        return executeAdvanceLua(lua, key, field, requested, ttl);
+                        long persisted = Long.parseLong(inv.getArgument(4));
+                        long ttl = Long.parseLong(inv.getArgument(5));
+                        return executeAdvanceFromPersistedLua(lua, key, field, requested, persisted, ttl);
                     });
         }
 
@@ -250,49 +285,48 @@ class RedisDeliveryStateStoreTest {
             return ttls.getOrDefault(key, -2L);
         }
 
-        private List<Long> executeAdvanceLua(String lua, String key, String field, long requested, long ttl) {
+        private List<Long> executeAdvanceFromPersistedLua(
+                String lua, String key, String field, long bounded, long persisted, long ttl) {
             assertTrue(lua.contains("redis.call('HGET', KEYS[1], ARGV[1])"));
-            assertTrue(lua.contains("redis.call('HSET', KEYS[1], ARGV[1], requested)"));
-            assertTrue(lua.contains("if curTtl < ttl then redis.call('EXPIRE', KEYS[1], ttl) end"));
+            assertTrue(lua.contains("math.max(current, persisted)"));
 
             long current = parseLongOrZero(getField(key, field));
-            if (requested <= current) {
-                return List.of(current, 0L);
+            long previous = Math.max(current, persisted);
+            long delivered = Math.max(previous, bounded);
+            if (delivered > current) {
+                long currentTtl = getTtl(key);
+                putField(key, field, String.valueOf(delivered));
+                applyNonShorteningExpire(key, currentTtl, ttl);
             }
-            putField(key, field, String.valueOf(requested));
-            applyNonShorteningExpire(key, ttl);
-            return List.of(requested, 1L);
+            return List.of(delivered, bounded > previous ? 1L : 0L, bounded < previous ? 1L : 0L);
         }
 
         private List<Long> executeHotMaxLua(String lua, String key, String field, long requested, long ttl) {
             assertTrue(lua.contains("redis.call('HMGET', KEYS[1], 'm', ARGV[1])"));
-            assertTrue(lua.contains("if maxSeq <= 0 then return {-1, 0} end"));
+            assertTrue(lua.contains("if maxSeq <= 0 or not current then return {-1, 0, 0} end"));
             assertTrue(lua.contains("redis.call('HSET', KEYS[1], ARGV[1], bounded)"));
-            assertTrue(lua.contains("if curTtl < ttl then redis.call('EXPIRE', KEYS[1], ttl) end"));
 
             long maxSeq = parseLongOrZero(getField(key, "m"));
-            if (maxSeq <= 0L) {
-                return List.of(-1L, 0L);
+            String deviceSeq = getField(key, field);
+            if (maxSeq <= 0L || deviceSeq == null) {
+                return List.of(-1L, 0L, 0L);
             }
             long bounded = Math.min(requested, maxSeq);
             if (bounded <= 0L) {
-                return List.of(0L, 0L);
+                return List.of(0L, 0L, 0L);
             }
-            long current = parseLongOrZero(getField(key, field));
+            long current = Long.parseLong(deviceSeq);
             if (bounded <= current) {
-                return List.of(current, 0L);
+                return List.of(current, 0L, bounded < current ? 1L : 0L);
             }
             putField(key, field, String.valueOf(bounded));
-            applyNonShorteningExpire(key, ttl);
-            return List.of(bounded, 1L);
+            applyNonShorteningExpire(key, getTtl(key), ttl);
+            return List.of(bounded, 1L, 0L);
         }
 
-        private void applyNonShorteningExpire(String key, long ttl) {
-            if (ttl > 0L) {
-                long curTtl = getTtl(key);
-                if (curTtl < ttl) {
-                    setTtl(key, ttl);
-                }
+        private void applyNonShorteningExpire(String key, long currentTtl, long ttl) {
+            if (ttl > 0L && (currentTtl == -2L || (currentTtl >= 0L && currentTtl < ttl))) {
+                setTtl(key, ttl);
             }
         }
 

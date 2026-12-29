@@ -66,6 +66,17 @@ public class JdbcDeviceConversationDeliveryRepository implements DeviceConversat
     }
 
     @Override
+    public long findDeliveredSeq(String userId, String deviceId, String conversationId) {
+        return dsl.select(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)
+                .from(IM_DEVICE_CONVERSATION_DELIVERY)
+                .where(IM_DEVICE_CONVERSATION_DELIVERY.USER_ID.eq(userId)
+                        .and(IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID.eq(deviceId))
+                        .and(IM_DEVICE_CONVERSATION_DELIVERY.CONVERSATION_ID.eq(conversationId)))
+                .fetchOptional(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)
+                .orElse(0L);
+    }
+
+    @Override
     public void updateDeliveredSeqBatch(List<DeliveredSeqUpdate> updates) {
         if (updates == null || updates.isEmpty()) {
             return;

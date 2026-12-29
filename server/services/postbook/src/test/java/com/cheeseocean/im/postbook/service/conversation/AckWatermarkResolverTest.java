@@ -5,8 +5,10 @@ import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -140,10 +142,11 @@ class AckWatermarkResolverTest {
         conversation.setChatType(ChatType.PRIVATE.getCode());
         when(conversations.getConversation("u2", "s:u1:u2")).thenReturn(conversation);
         when(state.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(12L);
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 12L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true, false));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
+                conversations, deliveryState, mock(DeviceConversationDeliveryRepository.class),
+                mock(DeliverySeqPersistenceWriter.class), null,
                 ConversationVisibilityResolver.basic(state, syncPoints));
 
         assertEquals(12L, service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op").getDeliveredSeq());
@@ -204,7 +207,8 @@ class AckWatermarkResolverTest {
         when(state.getUserMaxSeq("u1", "g:crew")).thenReturn(20L);
 
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
-                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
+                conversations, deliveryState, mock(DeviceConversationDeliveryRepository.class),
+                mock(DeliverySeqPersistenceWriter.class), null,
                 resolver, history);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversations, state, mock(ReadSeqPersistenceWriter.class), null,
@@ -213,6 +217,39 @@ class AckWatermarkResolverTest {
         assertNull(deliveryService.acknowledge("u1", "ios-1", "g:crew", 20L, "op-unauth"));
         assertNull(readService.acknowledge("u1", "g:crew", 20L));
         verifyNoInteractions(deliveryState, syncPoints);
+    }
+
+    @Test
+    void groupReadRequiresActiveGroupAndVerifiableEpochEvenWithHotState() {
+        Group group = group("crew", GroupTypeEnum.NORMAL_GROUP);
+        when(epochs.findForUser("u1", List.of("crew"))).thenReturn(List.of(openEpoch("crew", "u1")));
+        assertFalse(resolver.resolveGroupReadAccess("u1", "g:crew").authorized());
+        when(groups.findById("crew")).thenReturn(Optional.of(group));
+        for (GroupStatusEnum status : List.of(GroupStatusEnum.DISBANDED, GroupStatusEnum.BANNED)) {
+            group.setStatus(status);
+            assertFalse(resolver.resolveGroupReadAccess("u1", "g:crew").authorized());
+        }
+        group.setStatus(GroupStatusEnum.NORMAL);
+        assertTrue(resolver.resolveGroupReadAccess("u1", "g:crew").authorized());
+        ConversationVisibilityResolver missingEpochs =
+                new ConversationVisibilityResolver(state, syncPoints, groups, members, (GroupMemberEpochRepository) null);
+        assertFalse(missingEpochs.resolveGroupReadAccess("u1", "g:crew").authorized());
+        verifyNoInteractions(state, syncPoints);
+    }
+
+    @Test
+    void groupReadWithMissingHotReadShouldRestorePersistedFloorBeforeOldAck() {
+        when(groups.findById("crew")).thenReturn(Optional.of(group("crew", GroupTypeEnum.NORMAL_GROUP)));
+        when(epochs.findForUser("u1", List.of("crew"))).thenReturn(List.of(openEpoch("crew", "u1")));
+        when(state.getUserMaxSeq("u1", "g:crew")).thenReturn(101L);
+        when(syncPoints.getReadSeq("u1", "g:crew")).thenReturn(90L);
+        when(state.advanceReadState("u1", "g:crew", 40L, 90L, 101L))
+                .thenReturn(new ConversationStateStore.ReadState(90L, 0, false));
+        ReadStateServiceImpl service = new ReadStateServiceImpl(mock(ConversationService.class),
+                state, mock(ReadSeqPersistenceWriter.class), null, resolver, history);
+        assertEquals(90L, service.acknowledge("u1", "g:crew", 40L).getReadSeq());
+        verify(state).advanceReadWithinHotMax("u1", "g:crew", 40L, true);
+        verify(state).advanceReadState("u1", "g:crew", 40L, 90L, 101L);
     }
 
     @Test
@@ -236,7 +273,8 @@ class AckWatermarkResolverTest {
         DeliveryNotificationBatchDispatcher batchDispatcher = mock(DeliveryNotificationBatchDispatcher.class);
 
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, batchDispatcher, resolver, history);
+                conversations, deliveryState, mock(DeviceConversationDeliveryRepository.class),
+                writer, batchDispatcher, resolver, history);
 
         assertNull(deliveryService.acknowledge("u1", "ios-1", "g:crew", 20L, "op-g"));
         assertNull(deliveryService.acknowledge("u1", "ios-1", "g:sg", 33L, "op-sg"));
@@ -250,6 +288,7 @@ class AckWatermarkResolverTest {
     private static Group group(String id, GroupTypeEnum type) {
         Group group = new Group();
         group.setGroupId(id);
+        group.setStatus(GroupStatusEnum.NORMAL);
         group.setGroupType(type);
         return group;
     }

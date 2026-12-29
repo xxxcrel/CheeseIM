@@ -40,6 +40,16 @@ public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversat
     }
 
     @Override
+    public long findDeliveredSeq(String userId, String deviceId, String conversationId) {
+        DeviceConversationDeliveryDoc doc = mongoTemplate.findOne(
+                Query.query(Criteria.where("userId").is(userId)
+                        .and("deviceId").is(deviceId)
+                        .and("conversationId").is(conversationId)),
+                DeviceConversationDeliveryDoc.class);
+        return doc == null ? 0L : doc.getDeliveredSeq();
+    }
+
+    @Override
     public void updateDeliveredSeqBatch(List<DeliveredSeqUpdate> updates) {
         if (updates == null || updates.isEmpty()) {
             return;

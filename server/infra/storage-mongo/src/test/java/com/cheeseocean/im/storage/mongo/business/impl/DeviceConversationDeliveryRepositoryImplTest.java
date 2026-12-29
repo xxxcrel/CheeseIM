@@ -41,6 +41,25 @@ class DeviceConversationDeliveryRepositoryImplTest {
     }
 
     @Test
+    void findDeliveredSeqShouldUseAllDeviceKeyFields() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        DeviceConversationDeliveryRepositoryImpl repository = new DeviceConversationDeliveryRepositoryImpl(mongo);
+        DeviceConversationDeliveryDoc doc = new DeviceConversationDeliveryDoc();
+        doc.setDeliveredSeq(15L);
+        when(mongo.findOne(any(Query.class), eq(DeviceConversationDeliveryDoc.class))).thenReturn(doc).thenReturn(null);
+
+        assertEquals(15L, repository.findDeliveredSeq("u2", "ios", "s:u1:u2"));
+        assertEquals(0L, repository.findDeliveredSeq("u2", "web", "s:u1:u2"));
+
+        ArgumentCaptor<Query> query = ArgumentCaptor.forClass(Query.class);
+        verify(mongo, times(2)).findOne(query.capture(), eq(DeviceConversationDeliveryDoc.class));
+        assertEquals(new Document("userId", "u2").append("deviceId", "ios").append("conversationId", "s:u1:u2"),
+                query.getAllValues().getFirst().getQueryObject());
+        assertEquals(new Document("userId", "u2").append("deviceId", "web").append("conversationId", "s:u1:u2"),
+                query.getAllValues().getLast().getQueryObject());
+    }
+
+    @Test
     void shouldPersistBatchWithUnorderedBulkWriteAndMongoMax() {
         MongoTemplate mongo = mock(MongoTemplate.class);
         BulkOperations bulk = mock(BulkOperations.class);

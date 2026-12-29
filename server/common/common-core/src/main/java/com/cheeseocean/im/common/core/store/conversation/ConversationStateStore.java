@@ -263,11 +263,11 @@ public interface ConversationStateStore {
     }
 
     /**
-     * 仅当单 HASH {@code uc:s:<userId>:<conversationId>} 已存在正向 {@code m} 时，
+     * 仅当单 HASH {@code uc:s:<userId>:<conversationId>} 已存在 {@code r} 和正向 {@code m} 时，
      * 在单次 Redis RTT 内原子钳制并推进已读水位。
      *
-     * <p>冷缓存（{@code m} 缺失或非正）或 {@code approximateUnread == false} 且处于部分已读
-     * （需历史存储精确统计剩余未读）时返回 {@code null}，由调用方回退至完整水位解析路径。</p>
+     * <p>冷缓存（缺少 {@code r} 或 {@code m}，或 {@code m} 非正）或 {@code approximateUnread == false} 且处于部分已读
+     * （需历史存储精确统计剩余未读）时返回 {@code null}，由调用方回退至完整水位解析路径。群部分已读只返回估算上界，并失效精确未读缓存。</p>
      */
     default HotReadAdvanceResult advanceReadWithinHotMax(
             String userId,

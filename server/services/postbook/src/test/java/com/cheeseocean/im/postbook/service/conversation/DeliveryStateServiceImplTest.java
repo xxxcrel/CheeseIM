@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -50,14 +51,15 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         UserConversation conversation = privateConversation("s:u1:u2", "u1");
         when(conversations.getConversation("u2", "s:u1:u2")).thenReturn(conversation);
         when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(12L);
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 12L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true, false));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, null,
+                conversations, deliveryState, deliveryRepo, writer, null,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)));
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-1");
@@ -71,20 +73,21 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
         UserConversation conversation = privateConversation("s:u1:u2", "u1");
         when(conversations.getConversation("u2", "s:u1:u2")).thenReturn(conversation);
         when(syncPoints.getMaxSeq("u2", "s:u1:u2")).thenReturn(7L);
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 7L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(7L, true));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 7L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(7L, true, false));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
+                conversations, deliveryState, deliveryRepo, mock(DeliverySeqPersistenceWriter.class), null,
                 ConversationVisibilityResolver.basic(conversationState, syncPoints));
 
         DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-2");
 
         assertEquals(7L, result.getDeliveredSeq());
-        verify(deliveryState).advance("u2", "ios-1", "s:u1:u2", 7L);
+        verify(deliveryState).advanceFromPersisted("u2", "ios-1", "s:u1:u2", 7L, 0L);
     }
 
     @Test
@@ -92,6 +95,7 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         ConversationControlEventRepository controlEvents = mock(ConversationControlEventRepository.class);
         ControlNotificationDispatcher onlineDispatcher = mock(ControlNotificationDispatcher.class);
@@ -100,13 +104,14 @@ class DeliveryStateServiceImplTest {
         UserConversation conversation = privateConversation("s:u1:u2", "u1");
         when(conversations.getConversation("u2", "s:u1:u2")).thenReturn(conversation);
         when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(12L);
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 12L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false));
+        when(deliveryRepo.findDeliveredSeq("u2", "ios-1", "s:u1:u2")).thenReturn(12L);
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 12L, 12L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false, false));
 
         DeliveryNotificationBatchDispatcher batchDispatcher =
                 new DeliveryNotificationBatchDispatcher(1, 16, false);
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, batchDispatcher,
+                conversations, deliveryState, deliveryRepo, writer, batchDispatcher,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
                 null, onlineDispatcher);
 
@@ -142,6 +147,7 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         ConversationControlEventRepository controlEvents = mock(ConversationControlEventRepository.class);
         ControlNotificationDispatcher onlineDispatcher = mock(ControlNotificationDispatcher.class);
@@ -154,19 +160,19 @@ class DeliveryStateServiceImplTest {
         when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(20L);
         when(conversationState.getUserMaxSeq("u3", "s:u1:u3")).thenReturn(10L);
 
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 10L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(10L, true));
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 18L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(18L, true));
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 15L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(18L, false));
-        when(deliveryState.advance("u3", "android-1", "s:u1:u3", 8L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(8L, true));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 10L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(10L, true, false));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 18L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(18L, true, false));
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 15L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(18L, false, true));
+        when(deliveryState.advanceFromPersisted("u3", "android-1", "s:u1:u3", 8L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(8L, true, false));
 
         DeliveryNotificationBatchDispatcher batchDispatcher =
                 new DeliveryNotificationBatchDispatcher(1, 32, false);
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, batchDispatcher,
+                conversations, deliveryState, deliveryRepo, writer, batchDispatcher,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
                 null, onlineDispatcher);
 
@@ -219,12 +225,14 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         AtomicLong clock = new AtomicLong(1_000L);
 
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations,
                 deliveryState,
+                deliveryRepo,
                 writer,
                 null,
                 ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
@@ -234,7 +242,7 @@ class DeliveryStateServiceImplTest {
 
         // 1. 非参与者伪造单聊 ID：纯 CPU O(1) 拒绝，零远程调用。
         assertNull(service.acknowledge("u3", "ios-1", "s:u1:u2", 10L, "op-forged"));
-        verifyNoInteractions(conversations, conversationState, deliveryState, writer);
+        verifyNoInteractions(conversations, conversationState, deliveryState, deliveryRepo, writer);
 
         // 2. getConversation 返回 null 时永不缓存，返回 null；抛异常时同样不缓存。
         when(conversations.getConversation("u2", "s:u1:u2"))
@@ -247,9 +255,9 @@ class DeliveryStateServiceImplTest {
 
         // 3. 会话就绪且命中单槽 uc:s 热 m（advanceWithinHotMax 非空）：零 getUserMaxSeq，5s 内连续两次回执仅查 1 次 getConversation。
         when(deliveryState.advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 99L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true, false));
         when(deliveryState.advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 25L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(20L, true));
+                .thenReturn(new DeliveryStateStore.AdvanceResult(20L, true, false));
 
         DeliverySeqUpdate first = service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op-hot-1");
         clock.addAndGet(2_000L);
@@ -261,21 +269,21 @@ class DeliveryStateServiceImplTest {
         assertEquals(20L, second.getDeliveredSeq());
         // 前两次为 null / 异常，第 3 次首次成功后写入 L1，第 4 次直接命中 L1 -> 总计仅 3 次 getConversation。
         verify(conversations, times(3)).getConversation("u2", "s:u1:u2");
-        verifyNoInteractions(conversationState);
-        verify(deliveryState, never()).advance(any(), any(), any(), anyLong());
+        verifyNoInteractions(conversationState, deliveryRepo);
+        verify(deliveryState, never()).advanceFromPersisted(any(), any(), any(), anyLong(), anyLong());
         verify(writer).enqueue("u2", "ios-1", "s:u1:u2", 12L);
         verify(writer).enqueue("u2", "ios-1", "s:u1:u2", 20L);
 
         // 4. 热态乱序旧 ACK 短路，不触发 persistenceWriter；超过 5s TTL 后重新加载视图。
         when(deliveryState.advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 15L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(20L, false));
+                .thenReturn(new DeliveryStateStore.AdvanceResult(20L, false, true));
         clock.addAndGet(4_000L); // 总计 +6s > 5s TTL
         DeliverySeqUpdate stale = service.acknowledge("u2", "ios-1", "s:u1:u2", 15L, "op-hot-stale");
         assertNotNull(stale);
         assertFalse(stale.isChanged());
         assertEquals(20L, stale.getDeliveredSeq());
         verify(conversations, times(4)).getConversation("u2", "s:u1:u2");
-        verify(writer, never()).enqueue("u2", "ios-1", "s:u1:u2", 15L);
+        verify(writer, times(1)).enqueue("u2", "ios-1", "s:u1:u2", 20L);
     }
 
     @Test
@@ -283,6 +291,7 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
 
@@ -291,12 +300,14 @@ class DeliveryStateServiceImplTest {
         when(deliveryState.advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 50L)).thenReturn(null);
         when(conversationState.getUserMaxSeq("u2", "s:u1:u2")).thenReturn(null);
         when(syncPoints.getMaxSeq("u2", "s:u1:u2")).thenReturn(16L);
-        when(deliveryState.advance("u2", "ios-1", "s:u1:u2", 16L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(16L, true));
+        when(deliveryRepo.findDeliveredSeq("u2", "ios-1", "s:u1:u2")).thenReturn(11L);
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", "s:u1:u2", 16L, 11L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(16L, true, false));
 
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations,
                 deliveryState,
+                deliveryRepo,
                 writer,
                 null,
                 ConversationVisibilityResolver.basic(conversationState, syncPoints));
@@ -308,8 +319,37 @@ class DeliveryStateServiceImplTest {
         verify(deliveryState).advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 50L);
         verify(conversationState, atLeastOnce()).getUserMaxSeq("u2", "s:u1:u2");
         verify(syncPoints).getMaxSeq("u2", "s:u1:u2");
-        verify(deliveryState).advance("u2", "ios-1", "s:u1:u2", 16L);
+        verify(deliveryRepo).findDeliveredSeq("u2", "ios-1", "s:u1:u2");
+        verify(deliveryState).advanceFromPersisted("u2", "ios-1", "s:u1:u2", 16L, 11L);
         verify(writer).enqueue("u2", "ios-1", "s:u1:u2", 16L);
+    }
+
+    @Test
+    void coldAckBelowSameDeviceDeliveryShouldRestoreWithoutPersistingOrNotifying() {
+        String conversationId = "s:u1:u2";
+        ConversationService conversations = mock(ConversationService.class);
+        ConversationStateStore conversationState = mock(ConversationStateStore.class);
+        DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
+        DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
+        DeliveryNotificationBatchDispatcher batchDispatcher = mock(DeliveryNotificationBatchDispatcher.class);
+        ControlNotificationDispatcher onlineDispatcher = mock(ControlNotificationDispatcher.class);
+        when(conversations.getConversation("u2", conversationId)).thenReturn(privateConversation(conversationId, "u1"));
+        when(conversationState.getUserMaxSeq("u2", conversationId)).thenReturn(12L);
+        when(deliveryRepo.findDeliveredSeq("u2", "ios-1", conversationId)).thenReturn(18L);
+        when(deliveryState.advanceFromPersisted("u2", "ios-1", conversationId, 12L, 18L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(18L, false, true));
+        DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
+                conversations, deliveryState, deliveryRepo, writer, batchDispatcher,
+                ConversationVisibilityResolver.basic(conversationState, mock(UserConversationSyncPointRepository.class)),
+                null, onlineDispatcher);
+
+        DeliverySeqUpdate result = service.acknowledge("u2", "ios-1", conversationId, 99L, "op-cold-stale");
+
+        assertEquals(18L, result.getDeliveredSeq());
+        assertFalse(result.isChanged());
+        verify(deliveryRepo).findDeliveredSeq("u2", "ios-1", conversationId);
+        verifyNoInteractions(writer, batchDispatcher, onlineDispatcher);
     }
 
     @Test
@@ -321,20 +361,21 @@ class DeliveryStateServiceImplTest {
         GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
         GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         DeliveryNotificationBatchDispatcher batchDispatcher = mock(DeliveryNotificationBatchDispatcher.class);
 
         ConversationVisibilityResolver resolver = new ConversationVisibilityResolver(
                 conversationState, syncPoints, groupRepo, memberRepo, epochRepo);
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, batchDispatcher, resolver, null, null);
+                conversations, deliveryState, deliveryRepo, writer, batchDispatcher, resolver, null, null);
 
         assertNull(service.acknowledge("u1", "ios-1", "g:crew", 30L, "op-g"));
         assertNull(service.acknowledge("u1", "ios-1", "n:u1", 10L, "op-n"));
         assertNull(service.acknowledge("u1", "ios-1", "ng:club", 20L, "op-ng"));
 
         verifyNoInteractions(conversations, conversationState, syncPoints,
-                groupRepo, memberRepo, epochRepo, deliveryState, writer, batchDispatcher);
+                groupRepo, memberRepo, epochRepo, deliveryState, deliveryRepo, writer, batchDispatcher);
     }
 
     @Test
@@ -343,12 +384,14 @@ class DeliveryStateServiceImplTest {
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         DeliveryNotificationBatchDispatcher batchDispatcher = mock(DeliveryNotificationBatchDispatcher.class);
 
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations,
                 deliveryState,
+                deliveryRepo,
                 writer,
                 batchDispatcher,
                 ConversationVisibilityResolver.basic(conversationState, syncPoints));
@@ -381,6 +424,7 @@ class DeliveryStateServiceImplTest {
         ConversationService conversations = mock(ConversationService.class);
         ConversationStateStore conversationState = mock(ConversationStateStore.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);
+        DeviceConversationDeliveryRepository deliveryRepo = mock(DeviceConversationDeliveryRepository.class);
         DeliverySeqPersistenceWriter writer = mock(DeliverySeqPersistenceWriter.class);
         UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
         ControlNotificationDispatcher onlineDispatcher = mock(ControlNotificationDispatcher.class);
@@ -393,11 +437,11 @@ class DeliveryStateServiceImplTest {
         // 1. Redis 热态写入失败时向上传播异常且不入队写库与通知；随后重试恢复。
         when(deliveryState.advanceWithinHotMax("u2", "ios-1", "s:u1:u2", 12L))
                 .thenThrow(new IllegalStateException("redis write failed"))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false));
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true, false))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(12L, false, false));
         assertThrows(IllegalStateException.class,
                 () -> new DeliveryStateServiceImpl(
-                        conversations, deliveryState, writer, batchDispatcher,
+                        conversations, deliveryState, deliveryRepo, writer, batchDispatcher,
                         ConversationVisibilityResolver.basic(conversationState, syncPoints),
                         null, onlineDispatcher)
                         .acknowledge("u2", "ios-1", "s:u1:u2", 12L, "op-redis-fail"));
@@ -405,7 +449,7 @@ class DeliveryStateServiceImplTest {
 
         // 2. Redis 已推进(changed=true)但 writer 入队失败：抛出异常不返回成功；同水位重试(changed=false)补写修复半提交。
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
-                conversations, deliveryState, writer, batchDispatcher,
+                conversations, deliveryState, deliveryRepo, writer, batchDispatcher,
                 ConversationVisibilityResolver.basic(conversationState, syncPoints),
                 null, onlineDispatcher);
         when(writer.enqueue("u2", "ios-1", "s:u1:u2", 12L))

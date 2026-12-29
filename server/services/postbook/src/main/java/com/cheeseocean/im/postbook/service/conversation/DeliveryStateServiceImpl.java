@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
@@ -32,6 +33,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
 
     private final ConversationService conversationService;
     private final DeliveryStateStore deliveryStateStore;
+    private final DeviceConversationDeliveryRepository deliveryRepository;
     private final DeliverySeqPersistenceWriter persistenceWriter;
     private final DeliveryNotificationBatchDispatcher notificationBatchDispatcher;
     private final ConversationVisibilityResolver visibilityResolver;
@@ -49,33 +51,36 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     public DeliveryStateServiceImpl(
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
+            DeviceConversationDeliveryRepository deliveryRepository,
             DeliverySeqPersistenceWriter persistenceWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver) {
-        this(conversationService, deliveryStateStore, persistenceWriter,
+        this(conversationService, deliveryStateStore, deliveryRepository, persistenceWriter,
                 notificationBatchDispatcher, visibilityResolver, null, null, System::currentTimeMillis);
     }
 
     DeliveryStateServiceImpl(
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
+            DeviceConversationDeliveryRepository deliveryRepository,
             DeliverySeqPersistenceWriter persistenceWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver,
             MessageHistoryQueryService messageHistoryQueryService) {
-        this(conversationService, deliveryStateStore, persistenceWriter,
+        this(conversationService, deliveryStateStore, deliveryRepository, persistenceWriter,
                 notificationBatchDispatcher, visibilityResolver, messageHistoryQueryService, null, System::currentTimeMillis);
     }
 
     DeliveryStateServiceImpl(
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
+            DeviceConversationDeliveryRepository deliveryRepository,
             DeliverySeqPersistenceWriter persistenceWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver,
             MessageHistoryQueryService messageHistoryQueryService,
             ControlNotificationDispatcher notificationDispatcher) {
-        this(conversationService, deliveryStateStore, persistenceWriter,
+        this(conversationService, deliveryStateStore, deliveryRepository, persistenceWriter,
                 notificationBatchDispatcher, visibilityResolver, messageHistoryQueryService,
                 notificationDispatcher, System::currentTimeMillis);
     }
@@ -83,6 +88,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
     DeliveryStateServiceImpl(
             ConversationService conversationService,
             DeliveryStateStore deliveryStateStore,
+            DeviceConversationDeliveryRepository deliveryRepository,
             DeliverySeqPersistenceWriter persistenceWriter,
             DeliveryNotificationBatchDispatcher notificationBatchDispatcher,
             ConversationVisibilityResolver visibilityResolver,
@@ -91,6 +97,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             LongSupplier clockMillis) {
         this.conversationService = conversationService;
         this.deliveryStateStore = deliveryStateStore;
+        this.deliveryRepository = deliveryRepository;
         this.persistenceWriter = persistenceWriter;
         this.notificationBatchDispatcher = notificationBatchDispatcher;
         this.visibilityResolver = visibilityResolver;
@@ -134,16 +141,16 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
             if (bounded <= 0) {
                 return null;
             }
-            state = deliveryStateStore.advance(userId, deviceId, conversationId, bounded);
+            long persisted = deliveryRepository.findDeliveredSeq(userId, deviceId, conversationId);
+            state = deliveryStateStore.advanceFromPersisted(userId, deviceId, conversationId, bounded, persisted);
         }
-        return completeAcknowledge(userId, deviceId, conversationId, maxDeliveredSeq, state, conversation);
+        return completeAcknowledge(userId, deviceId, conversationId, state, conversation);
     }
 
     private DeliverySeqUpdate completeAcknowledge(
             String userId,
             String deviceId,
             String conversationId,
-            long maxDeliveredSeq,
             DeliveryStateStore.AdvanceResult state,
             UserConversation privateConversation) {
         if (state == null || state.deliveredSeq() <= 0) {
@@ -151,7 +158,7 @@ public class DeliveryStateServiceImpl implements DeliveryStateService {
         }
         DeliverySeqUpdate update = result(userId, deviceId, conversationId, state);
         // 明显过时的乱序旧 ACK 直接短路，避免重复触发持久化和发件人通知放大；同水位重试仍补齐半提交。
-        if (!state.changed() && maxDeliveredSeq < state.deliveredSeq()) {
+        if (state.stale()) {
             return update;
         }
         // 重复 ACK 也补写，修复“Redis 已推进但首次 writer 入队失败”的半提交。

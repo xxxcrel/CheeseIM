@@ -380,7 +380,7 @@ final class ConversationVisibilityResolver {
     }
 
     /**
-     * 群已读实时 fail-closed 授权检查：跳过 {@code im:conv:detail}，仅查群类型缓存与开放成员 epoch。
+     * 群已读实时 fail-closed 授权检查：跳过 {@code im:conv:detail}，校验群状态与开放成员 epoch。
      */
     GroupReadAccess resolveGroupReadAccess(String userId, String conversationId) {
         if (isBlank(userId) || isBlank(conversationId)) {
@@ -392,15 +392,15 @@ final class ConversationVisibilityResolver {
         }
         Set<String> groupIds = Set.of(groupId);
         Group group = loadGroupsById(groupIds).get(groupId);
-        boolean superGroup = group != null && group.getGroupType() == GroupTypeEnum.SUPER_GROUP;
-        List<MemberVersionRange> ranges = null;
-        if (groupMemberEpochRepository != null) {
-            ranges = loadEpochsByGroup(userId, groupIds).getOrDefault(groupId, List.of());
-            if (ranges.isEmpty()) {
-                return GroupReadAccess.UNAUTHORIZED;
-            }
+        if (group == null || group.getStatus() != GroupStatusEnum.NORMAL || group.getGroupType() == null
+                || groupMemberEpochRepository == null) {
+            return GroupReadAccess.UNAUTHORIZED;
         }
-        return new GroupReadAccess(true, superGroup, ranges);
+        List<MemberVersionRange> ranges = loadEpochsByGroup(userId, groupIds).getOrDefault(groupId, List.of());
+        if (ranges.isEmpty()) {
+            return GroupReadAccess.UNAUTHORIZED;
+        }
+        return new GroupReadAccess(true, group.getGroupType() == GroupTypeEnum.SUPER_GROUP, ranges);
     }
 
     /**

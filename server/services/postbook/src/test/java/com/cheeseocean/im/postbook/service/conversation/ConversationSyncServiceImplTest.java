@@ -610,10 +610,10 @@ class ConversationSyncServiceImplTest {
         bView.setTargetId("uA");
         when(conversationService.getConversation("uB", singleAb)).thenReturn(bView);
         when(stateStore.getUserMaxSeq("uB", singleAb)).thenReturn(20L);
-        when(deliveryStateStore.advance("uB", "ios-1", singleAb, 15L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
-        when(deliveryStateStore.advance("uB", "android-1", singleAb, 9L))
-                .thenReturn(new DeliveryStateStore.AdvanceResult(9L, true));
+        when(deliveryStateStore.advanceFromPersisted("uB", "ios-1", singleAb, 15L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true, false));
+        when(deliveryStateStore.advanceFromPersisted("uB", "android-1", singleAb, 9L, 0L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(9L, true, false));
 
         InMemoryDeviceDeliveryRepository deliveryRepository = new InMemoryDeviceDeliveryRepository();
         DeliverySeqPersistenceWriter persistenceWriter =
@@ -621,6 +621,7 @@ class ConversationSyncServiceImplTest {
         DeliveryStateServiceImpl deliveryStateService = new DeliveryStateServiceImpl(
                 conversationService,
                 deliveryStateStore,
+                deliveryRepository,
                 persistenceWriter,
                 null,
                 ConversationVisibilityResolver.basic(stateStore, syncPointRepo));
@@ -731,6 +732,11 @@ class ConversationSyncServiceImplTest {
                     userId + "\0" + deviceId + "\0" + conversationId,
                     deliveredSeq,
                     Math::max);
+        }
+
+        @Override
+        public long findDeliveredSeq(String userId, String deviceId, String conversationId) {
+            return deliveredByUserDeviceConv.getOrDefault(userId + "\0" + deviceId + "\0" + conversationId, 0L);
         }
 
         @Override
