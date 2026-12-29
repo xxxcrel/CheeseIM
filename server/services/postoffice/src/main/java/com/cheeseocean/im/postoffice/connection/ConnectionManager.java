@@ -64,7 +64,7 @@ public class ConnectionManager {
 
     /**
      * 投递去重存储。
-     * 生产环境由 {@link com.cheeseocean.im.postoffice.delivery.RedisDeliveryDedupStore} 提供基于 Redis 的跨节点 claim/commit/abort 与 TTL 清理；
+     * 生产环境由 {@link com.cheeseocean.im.postoffice.delivery.LocalDeliveryDedupStore} 提供进程内有界 claim/commit/abort 与过期淘汰；
      * 未注入时退回 NO-OP 直接放行。
      */
     private final DeliveryDedupStore deliveryDedupStore;

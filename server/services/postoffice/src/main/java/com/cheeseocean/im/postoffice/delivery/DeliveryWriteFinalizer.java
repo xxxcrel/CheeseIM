@@ -23,8 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 超出同步响应期限的 ChannelFuture 终态收口器。
  *
- * <p>Netty listener 只投递一个轻量任务，Redis commit/abort 始终在专用有界线程池执行，
- * 禁止阻塞 EventLoop。</p>
+ * <p>Netty listener 只投递一个轻量任务，去重状态 commit/abort 与结果回调始终在专用有界线程池执行，
+ * 禁止阻塞公网 EventLoop。</p>
  *
  * @author xxxcrel
  */
@@ -55,7 +55,7 @@ public class DeliveryWriteFinalizer {
     /**
      * future 完成后异步提交或释放 claim。
      *
-     * <p>队列已满时不在 EventLoop 降级执行 Redis；claim 依赖短 TTL 自动恢复。</p>
+     * <p>队列已满时不在 EventLoop 降级执行；claim 依赖短 TTL 自动恢复。</p>
      */
     public void finalizeWhenComplete(ChannelFuture writeFuture, DeliveryDedupStore.Claim claim) {
         writeFuture.addListener(completed -> {
@@ -68,7 +68,7 @@ public class DeliveryWriteFinalizer {
     }
 
     /**
-     * 异步等待单连接写入回执并在专用有界线程池执行 Redis 去重 commit/abort；
+     * 异步等待单连接写入回执并在专用有界线程池执行去重 commit/abort；
      * 若超过 {@code timeoutMs} 仍未写完则返回 {@link DispatchResultCode#WRITE_PENDING}，并保留后台终态收口。
      */
     public CompletableFuture<DispatchResult> awaitAndFinalizeAsync(
@@ -87,7 +87,7 @@ public class DeliveryWriteFinalizer {
         writeFuture.addListener(completed -> {
             timeoutTask.cancel(false);
             boolean lateSettlement = !timedOut.compareAndSet(false, true);
-            // 始终离开 Netty EventLoop 再发起 Redis 借连与去重提交，避免连接池争用或同步回退阻塞公网 I/O 线程。
+            // 始终在专用有界线程池收口写入完成回调，避免后续下游回调阻塞公网 I/O 线程。
             Runnable task = () -> {
                 if (writeFuture.isSuccess()) {
                     CompletableFuture<Boolean> commitFuture = connectionManager.commitDeliveryAsync(claim);
@@ -148,7 +148,7 @@ public class DeliveryWriteFinalizer {
     }
 
     /**
-     * 暴露投递终态收口专用有界执行器，用于把异步去重后的编码、写通道与 commit/abort 切离 Lettuce I/O 线程。
+     * 暴露投递终态收口专用有界执行器。
      */
     public Executor completionExecutor() {
         return executor;

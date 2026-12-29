@@ -144,8 +144,7 @@ class AckWatermarkResolverTest {
                 .thenReturn(new DeliveryStateStore.AdvanceResult(12L, true));
         DeliveryStateServiceImpl service = new DeliveryStateServiceImpl(
                 conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
-                ConversationVisibilityResolver.basic(state, syncPoints),
-                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS, null);
+                ConversationVisibilityResolver.basic(state, syncPoints));
 
         assertEquals(12L, service.acknowledge("u2", "ios-1", "s:u1:u2", 99L, "op").getDeliveredSeq());
         verifyNoInteractions(syncPoints);
@@ -206,7 +205,7 @@ class AckWatermarkResolverTest {
 
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversations, deliveryState, mock(DeliverySeqPersistenceWriter.class), null,
-                resolver, DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS, history);
+                resolver, history);
         ReadStateServiceImpl readService = new ReadStateServiceImpl(
                 conversations, state, mock(ReadSeqPersistenceWriter.class), null,
                 resolver, history);

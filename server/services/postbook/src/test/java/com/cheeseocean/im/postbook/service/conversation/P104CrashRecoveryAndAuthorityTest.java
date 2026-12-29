@@ -153,9 +153,7 @@ class P104CrashRecoveryAndAuthorityTest {
                 deliveryStateStore,
                 deliveryWriter,
                 null,
-                ConversationVisibilityResolver.basic(convStateStore, mock(UserConversationSyncPointRepository.class)),
-                DeliveryNotificationBatchDispatcher.DEFAULT_CONTROL_EVENT_TTL_DAYS,
-                null);
+                ConversationVisibilityResolver.basic(convStateStore, mock(UserConversationSyncPointRepository.class)));
 
         DeliverySeqUpdate ios = deliveryService.acknowledge("u2", "ios-1", cid, 15L, "op-ios");
         DeliverySeqUpdate android = deliveryService.acknowledge("u2", "android-1", cid, 9L, "op-android");

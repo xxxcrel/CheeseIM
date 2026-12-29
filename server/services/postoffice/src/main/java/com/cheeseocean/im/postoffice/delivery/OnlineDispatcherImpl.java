@@ -172,56 +172,61 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (deliveryId == null && payload.getMsg() != null) {
             deliveryId = payload.getMsg().getServerMsgId();
         }
-        // 异步申请 (deliveryId, userId, connectionId) 去重租约；不可用时走同步降级方法。
+        // 本地有界去重为纯进程内内存操作（零网络 I/O），已完成的 claim 直接在当前分片工作线程处理，避免额外线程切换。
         CompletableFuture<DeliveryDedupStore.Claim> claimFuture =
                 connectionManager.claimDeliveryAsync(deliveryId, userId, connectionId);
         if (claimFuture == null) {
-            claimFuture = CompletableFuture.completedFuture(
-                    connectionManager.claimDelivery(deliveryId, userId, connectionId));
+            return handleClaimedDeliveryAsync(
+                    connection, payload, deliveryId, connectionManager.claimDelivery(deliveryId, userId, connectionId));
+        }
+        if (claimFuture.isDone() && !claimFuture.isCompletedExceptionally()) {
+            return handleClaimedDeliveryAsync(connection, payload, deliveryId, claimFuture.getNow(null));
         }
         final String resolvedDeliveryId = deliveryId;
-        // 离开 Lettuce I/O EventLoop 再执行序列化、通道写入与 commit/abort，杜绝连接池争用导致 Lettuce 线程自死锁。
-        return claimFuture.thenComposeAsync(claim -> {
-            // 去重存储不可用时 fail-closed，避免去重失效期间重复下发。
-            if (claim == null || claim.status() == DeliveryDedupStore.ClaimStatus.UNAVAILABLE) {
-                return CompletableFuture.completedFuture(
-                        result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
+        return claimFuture.thenComposeAsync(
+                claim -> handleClaimedDeliveryAsync(connection, payload, resolvedDeliveryId, claim),
+                deliveryWriteFinalizer.completionExecutor());
+    }
+
+    private CompletableFuture<DispatchResult> handleClaimedDeliveryAsync(
+            UserConnection connection,
+            DispatchPayload payload,
+            String resolvedDeliveryId,
+            DeliveryDedupStore.Claim claim) {
+        String connectionId = connection.getConnectionId();
+        if (claim == null || claim.status() == DeliveryDedupStore.ClaimStatus.UNAVAILABLE) {
+            return CompletableFuture.completedFuture(
+                    result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
+        }
+        if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
+            return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
+        }
+        if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
+            return CompletableFuture.completedFuture(
+                    result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
+        }
+        if (claim.status() != DeliveryDedupStore.ClaimStatus.ACQUIRED) {
+            return CompletableFuture.completedFuture(
+                    result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
+        }
+        ServerEnvelope envelope = payload.getEnvelope() != null
+                ? payload.getEnvelope()
+                : ServerEnvelope.chatRecv(resolvedDeliveryId, payload);
+        ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
+        if (writeFuture == null) {
+            abortAsyncSafe(claim);
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+        }
+        if (writeFuture.isDone()) {
+            if (writeFuture.isSuccess()) {
+                return commitAsyncSafe(claim).thenApply(committed -> Boolean.TRUE.equals(committed)
+                        ? result(connectionId, true, DispatchResultCode.OK)
+                        : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
             }
-            // 终态短路：L1 或去重存储已确认送达，幂等返回 DUPLICATE 视为成功。
-            if (claim.status() == DeliveryDedupStore.ClaimStatus.DELIVERED) {
-                return CompletableFuture.completedFuture(result(connectionId, true, DispatchResultCode.DUPLICATE));
-            }
-            // 并发同投保护：已有在途写入持有租约时直接拒绝，避免同连接乱序双发。
-            if (claim.status() == DeliveryDedupStore.ClaimStatus.IN_PROGRESS) {
-                return CompletableFuture.completedFuture(
-                        result(connectionId, false, DispatchResultCode.DELIVERY_IN_PROGRESS));
-            }
-            if (claim.status() != DeliveryDedupStore.ClaimStatus.ACQUIRED) {
-                return CompletableFuture.completedFuture(
-                        result(connectionId, false, DispatchResultCode.DEDUP_UNAVAILABLE));
-            }
-            ServerEnvelope envelope = payload.getEnvelope() != null
-                    ? payload.getEnvelope()
-                    : ServerEnvelope.chatRecv(resolvedDeliveryId, payload);
-            ChannelFuture writeFuture = connectionManager.writeMessageToConnection(connection, envelope);
-            if (writeFuture == null) {
-                // 写入未提交到通道时立即 abort 释放去重租约，允许后续重试认领。
-                abortAsyncSafe(claim);
-                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
-            }
-            if (writeFuture.isDone()) {
-                if (writeFuture.isSuccess()) {
-                    // 仅当去重终态 commit 成功才返回 OK，commit 失败明确暴露 DEDUP_COMMIT_FAILED。
-                    return commitAsyncSafe(claim).thenApply(committed -> Boolean.TRUE.equals(committed)
-                            ? result(connectionId, true, DispatchResultCode.OK)
-                            : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
-                }
-                abortAsyncSafe(claim);
-                return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
-            }
-            // 写入尚未完成时交由 Finalizer 异步等待并在写完成/超时后完成 commit 或 abort。
-            return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
-        }, deliveryWriteFinalizer.completionExecutor());
+            abortAsyncSafe(claim);
+            return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+        }
+        return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
     }
 
     private CompletableFuture<Boolean> commitAsyncSafe(DeliveryDedupStore.Claim claim) {

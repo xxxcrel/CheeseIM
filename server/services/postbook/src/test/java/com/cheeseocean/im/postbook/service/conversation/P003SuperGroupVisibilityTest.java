@@ -132,7 +132,7 @@ class P003SuperGroupVisibilityTest {
                 .thenReturn(new DeliveryStateStore.AdvanceResult(101L, true));
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService, deliveryStore, mock(DeliverySeqPersistenceWriter.class),
-                null, resolver, 7L, historyQuery);
+                null, resolver, historyQuery);
 
         // 1. 单查与批查均返回 101（不被旧 uc:max=100 / sync_point=100 截断）。
         assertEquals(101L, syncService.getConversationMaxSeqs(userId, List.of(superConvId)).get(superConvId));
@@ -528,7 +528,7 @@ class P003SuperGroupVisibilityTest {
                 null, resolver, historyQuery);
         DeliveryStateServiceImpl deliveryService = new DeliveryStateServiceImpl(
                 conversationService, mock(DeliveryStateStore.class), mock(DeliverySeqPersistenceWriter.class),
-                null, resolver, 7L, historyQuery);
+                null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
                 groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery, readService);
