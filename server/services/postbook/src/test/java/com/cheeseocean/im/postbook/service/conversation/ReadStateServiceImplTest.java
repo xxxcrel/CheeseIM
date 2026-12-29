@@ -2,6 +2,8 @@ package com.cheeseocean.im.postbook.service.conversation;
 
 import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
+import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
@@ -9,10 +11,14 @@ import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
+import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
+import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -329,6 +335,68 @@ class ReadStateServiceImplTest {
         service.acknowledge("u1", "s:u1:u2", 10L);
         assertEquals(ControlEventDeliveryStateEnum.DELIVERED, stored.getDeliveryState());
         assertEquals(1, outbox.byId.size());
+    }
+
+    @Test
+    void departedMemberWithClosedEpochShouldBeRejectedEvenWhenRedisIsWarm() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        GroupRepository groupRepository = mock(GroupRepository.class);
+        GroupMemberRepository groupMemberRepository = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepository = mock(GroupMemberEpochRepository.class);
+
+        Group group = new Group();
+        group.setGroupId("crew");
+        group.setGroupType(GroupTypeEnum.NORMAL_GROUP);
+        when(groupRepository.findById("crew")).thenReturn(Optional.of(group));
+
+        GroupMemberEpoch closedEpoch = new GroupMemberEpoch();
+        closedEpoch.setGroupId("crew");
+        closedEpoch.setUserId("u1");
+        closedEpoch.setJoinedVersion(1L);
+        closedEpoch.setLeftVersionExclusive(2L);
+        when(epochRepository.findForUser("u1", List.of("crew"))).thenReturn(List.of(closedEpoch));
+        when(stateStore.getUserMaxSeq("u1", "g:crew")).thenReturn(10L);
+
+        ConversationVisibilityResolver resolver = new ConversationVisibilityResolver(
+                stateStore, mock(UserConversationSyncPointRepository.class),
+                groupRepository, groupMemberRepository, epochRepository);
+        ReadStateServiceImpl service = new ReadStateServiceImpl(
+                conversationService, stateStore, writer, null, resolver, null);
+
+        assertNull(service.acknowledge("u1", "g:crew", 10L));
+        verify(conversationService, never()).getConversation(any(), any());
+        verify(stateStore, never()).advanceReadWithinHotMax(any(), any(), any(Long.class), any(Boolean.class));
+        verify(writer, never()).enqueue(any(), any(), any(Long.class));
+    }
+
+    @Test
+    void groupHotReadShouldSkipConversationDetailAndUseSingleRttAdvance() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter writer = mock(ReadSeqPersistenceWriter.class);
+        ConversationVersionLogRepository versionLogRepository = mock(ConversationVersionLogRepository.class);
+        when(stateStore.advanceReadWithinHotMax("u1", "g:crew", 10L, true))
+                .thenReturn(new ConversationStateStore.HotReadAdvanceResult(
+                        new ConversationStateStore.ReadState(10L, 0, true), 10L));
+
+        ReadStateServiceImpl service = createService(conversationService,
+                mock(UserConversationSyncPointRepository.class),
+                stateStore, writer, versionLogRepository);
+
+        ReadSeqUpdate result = service.acknowledge("u1", "g:crew", 10L);
+
+        assertTrue(result.isChanged());
+        assertEquals(10L, result.getReadSeq());
+        assertEquals(List.of("u1"), result.getNotifyUserIds());
+        verify(conversationService, never()).getConversation(any(), any());
+        verify(stateStore).advanceReadWithinHotMax("u1", "g:crew", 10L, true);
+        verify(stateStore, never()).getUserMaxSeq(any(), any());
+        verify(stateStore, never()).getUserReadSeq(any(), any());
+        verify(writer).enqueue("u1", "g:crew", 10L);
+        verify(versionLogRepository).appendIdempotent(
+                "u1", "g:crew", ConversationVersionOperation.READ_STATE_UPDATED, "read:u1:g:crew:10");
     }
 
     @Test

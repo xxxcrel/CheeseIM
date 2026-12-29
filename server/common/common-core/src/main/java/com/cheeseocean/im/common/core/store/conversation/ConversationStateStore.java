@@ -42,6 +42,10 @@ public interface ConversationStateStore {
     record ReadState(long readSeq, int unread, boolean changed) {
     }
 
+    /** 单次 Redis RTT 在热 maxSeq 内原子推进已读水位的结果。 */
+    record HotReadAdvanceResult(ReadState state, long knownMaxSeq) {
+    }
+
     /** 会话热发布进度快照（单调最高已发布 seq 与其绑定的群成员版本；非群会话 version 为 0）。 */
     record PublishedProgress(long seq, long membershipVersion) {
     }
@@ -256,6 +260,21 @@ public interface ConversationStateStore {
             long knownMaxSeq,
             Integer exactUnreadAfterRead) {
         return advanceReadState(userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+    }
+
+    /**
+     * 仅当单 HASH {@code uc:s:<userId>:<conversationId>} 已存在正向 {@code m} 时，
+     * 在单次 Redis RTT 内原子钳制并推进已读水位。
+     *
+     * <p>冷缓存（{@code m} 缺失或非正）或 {@code approximateUnread == false} 且处于部分已读
+     * （需历史存储精确统计剩余未读）时返回 {@code null}，由调用方回退至完整水位解析路径。</p>
+     */
+    default HotReadAdvanceResult advanceReadWithinHotMax(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            boolean approximateUnread) {
+        return null;
     }
 
     /**

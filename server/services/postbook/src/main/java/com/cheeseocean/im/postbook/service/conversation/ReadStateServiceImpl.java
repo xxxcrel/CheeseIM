@@ -6,8 +6,10 @@ import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongSupplier;
 
 /**
  * 已读状态统一实现。
@@ -30,11 +33,18 @@ import java.util.List;
 @DubboService
 public class ReadStateServiceImpl implements ReadStateService {
 
+    /** 单聊视图正向短 TTL 本地缓存（仅缓存非空已授权 PRIVATE 视图，null 与异常永不缓存）。 */
+    static final long PRIVATE_CONVERSATION_L1_TTL_MS = 5_000L;
+    static final int PRIVATE_CONVERSATION_L1_MAX_ENTRIES = 200_000;
+
     private final ConversationService conversationService;
     private final ConversationStateStore conversationStateStore;
     private final ReadSeqPersistenceWriter readSeqPersistenceWriter;
     private final ReadStateAsyncEventWriter readStateAsyncEventWriter;
     private final ConversationVisibilityResolver visibilityResolver;
+    private final LongSupplier clockMillis;
+    private final BoundedLocalCache<String, UserConversation> privateConversationCache =
+            new BoundedLocalCache<>(PRIVATE_CONVERSATION_L1_MAX_ENTRIES);
 
     @DubboReference(check = false, retries = 0)
     private MessageHistoryQueryService messageHistoryQueryService;
@@ -47,7 +57,7 @@ public class ReadStateServiceImpl implements ReadStateService {
             ReadStateAsyncEventWriter readStateAsyncEventWriter,
             ConversationVisibilityResolver visibilityResolver) {
         this(conversationService, conversationStateStore, readSeqPersistenceWriter,
-                readStateAsyncEventWriter, visibilityResolver, null);
+                readStateAsyncEventWriter, visibilityResolver, null, System::currentTimeMillis);
     }
 
     ReadStateServiceImpl(
@@ -57,12 +67,25 @@ public class ReadStateServiceImpl implements ReadStateService {
             ReadStateAsyncEventWriter readStateAsyncEventWriter,
             ConversationVisibilityResolver visibilityResolver,
             MessageHistoryQueryService messageHistoryQueryService) {
+        this(conversationService, conversationStateStore, readSeqPersistenceWriter,
+                readStateAsyncEventWriter, visibilityResolver, messageHistoryQueryService, System::currentTimeMillis);
+    }
+
+    ReadStateServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            ReadSeqPersistenceWriter readSeqPersistenceWriter,
+            ReadStateAsyncEventWriter readStateAsyncEventWriter,
+            ConversationVisibilityResolver visibilityResolver,
+            MessageHistoryQueryService messageHistoryQueryService,
+            LongSupplier clockMillis) {
         this.conversationService = conversationService;
         this.conversationStateStore = conversationStateStore;
         this.readSeqPersistenceWriter = readSeqPersistenceWriter;
         this.readStateAsyncEventWriter = readStateAsyncEventWriter;
         this.visibilityResolver = visibilityResolver;
         this.messageHistoryQueryService = messageHistoryQueryService;
+        this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
     }
 
     @Override
@@ -71,15 +94,87 @@ public class ReadStateServiceImpl implements ReadStateService {
             ImMetrics.readAdvance("invalid");
             return null;
         }
+        if (conversationId.startsWith("g:")) {
+            return acknowledgeGroup(userId, conversationId, requestedReadSeq);
+        }
+        if (conversationId.startsWith("s:")) {
+            return acknowledgePrivate(userId, conversationId, requestedReadSeq);
+        }
         UserConversation conversation = visibilityResolver.resolveAuthorizedConversation(
                 conversationService, userId, conversationId);
         if (conversation == null) {
             ImMetrics.readAdvance("not_found");
             return null;
         }
+        return acknowledgeWithFallback(userId, conversationId, requestedReadSeq, conversation);
+    }
 
+    private ReadSeqUpdate acknowledgeGroup(String userId, String conversationId, long requestedReadSeq) {
+        ConversationVisibilityResolver.GroupReadAccess access =
+                visibilityResolver.resolveGroupReadAccess(userId, conversationId);
+        if (!access.authorized()) {
+            ImMetrics.readAdvance("not_found");
+            return null;
+        }
+        List<String> targets = List.of(userId);
+        if (!access.superGroup()) {
+            ConversationStateStore.HotReadAdvanceResult hot =
+                    conversationStateStore.advanceReadWithinHotMax(userId, conversationId, requestedReadSeq, true);
+            if (hot != null) {
+                return completeAcknowledge(
+                        userId, conversationId, requestedReadSeq, hot.state(), hot.knownMaxSeq(), targets);
+            }
+        }
         ConversationVisibilityResolver.AckWatermark visible =
-                visibilityResolver.resolveAckWatermark(userId, conversationId, messageHistoryQueryService, true);
+                visibilityResolver.resolveGroupAckWatermark(
+                        userId, conversationId, access, messageHistoryQueryService, true);
+        if (!visible.authorized()) {
+            ImMetrics.readAdvance("not_found");
+            return null;
+        }
+        long knownReadSeq = visible.knownReadSeq();
+        long knownMaxSeq = visible.publishedMaxSeq();
+        ConversationStateStore.ReadState state = visible.superGroup()
+                ? conversationStateStore.advanceReadSeqOnly(
+                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq)
+                : conversationStateStore.advanceReadState(
+                        userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq);
+        return completeAcknowledge(userId, conversationId, requestedReadSeq, state, knownMaxSeq, targets);
+    }
+
+    private ReadSeqUpdate acknowledgePrivate(String userId, String conversationId, long requestedReadSeq) {
+        String peerUserId = ConversationIdUtil.peerUser(conversationId, userId);
+        if (isBlank(peerUserId) || !conversationId.equals(ConversationIdUtil.single(userId, peerUserId))) {
+            ImMetrics.readAdvance("not_found");
+            return null;
+        }
+        UserConversation conversation = resolveAuthorizedPrivateConversation(userId, conversationId);
+        if (conversation == null) {
+            ImMetrics.readAdvance("not_found");
+            return null;
+        }
+        ConversationStateStore.HotReadAdvanceResult hot =
+                conversationStateStore.advanceReadWithinHotMax(userId, conversationId, requestedReadSeq, false);
+        if (hot != null) {
+            return completeAcknowledge(
+                    userId,
+                    conversationId,
+                    requestedReadSeq,
+                    hot.state(),
+                    hot.knownMaxSeq(),
+                    notificationTargets(conversation, userId));
+        }
+        return acknowledgeWithFallback(userId, conversationId, requestedReadSeq, conversation);
+    }
+
+    private ReadSeqUpdate acknowledgeWithFallback(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            UserConversation conversation) {
+        ConversationVisibilityResolver.AckWatermark visible =
+                visibilityResolver.resolveAckWatermark(
+                        userId, conversationId, messageHistoryQueryService, true);
         if (!visible.authorized()) {
             ImMetrics.readAdvance("not_found");
             return null;
@@ -99,6 +194,22 @@ public class ReadStateServiceImpl implements ReadStateService {
                     : conversationStateStore.advanceReadState(
                             userId, conversationId, requestedReadSeq, knownReadSeq, knownMaxSeq, exactUnreadAfterRead);
         }
+        return completeAcknowledge(
+                userId,
+                conversationId,
+                requestedReadSeq,
+                state,
+                knownMaxSeq,
+                notificationTargets(conversation, userId));
+    }
+
+    private ReadSeqUpdate completeAcknowledge(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            ConversationStateStore.ReadState state,
+            long knownMaxSeq,
+            List<String> targets) {
         // 重复 ACK 同样补写持久存储，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
         if (state.readSeq() > 0) {
             boolean caughtUp = state.readSeq() >= knownMaxSeq && state.unread() == 0;
@@ -118,7 +229,6 @@ public class ReadStateServiceImpl implements ReadStateService {
             return result(userId, conversationId, state.readSeq(), false, List.of());
         }
 
-        List<String> targets = notificationTargets(conversation, userId);
         if (readStateAsyncEventWriter != null) {
             String readEventId = ReadStateAsyncEventWriter.buildReadEventId(userId, conversationId, state.readSeq());
             readStateAsyncEventWriter.enqueue(userId, conversationId, state.readSeq(), readEventId, targets);
@@ -130,6 +240,22 @@ public class ReadStateServiceImpl implements ReadStateService {
         }
         ImMetrics.readAdvance("advanced");
         return result(userId, conversationId, state.readSeq(), true, targets);
+    }
+
+    private UserConversation resolveAuthorizedPrivateConversation(String userId, String conversationId) {
+        long now = clockMillis.getAsLong();
+        String cacheKey = userId + "|" + conversationId;
+        UserConversation cached = privateConversationCache.getIfPresent(cacheKey, now);
+        if (cached != null) {
+            return cached;
+        }
+        UserConversation loaded = visibilityResolver.resolveAuthorizedConversation(
+                conversationService, userId, conversationId);
+        if (loaded == null || loaded.getChatType() != ChatType.PRIVATE.getCode()) {
+            return null;
+        }
+        privateConversationCache.put(cacheKey, loaded, PRIVATE_CONVERSATION_L1_TTL_MS, now);
+        return loaded;
     }
 
     private Integer resolveExactUnreadAfterPartialRead(

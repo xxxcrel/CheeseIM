@@ -216,6 +216,19 @@ class AckWatermarkResolverTest {
     }
 
     @Test
+    void resolveGroupReadAccessShouldFailClosedWhenNoOpenEpoch() {
+        when(groups.findById("crew")).thenReturn(Optional.of(group("crew", GroupTypeEnum.NORMAL_GROUP)));
+        when(epochs.findForUser("u1", List.of("crew"))).thenReturn(List.of());
+
+        ConversationVisibilityResolver.GroupReadAccess access =
+                resolver.resolveGroupReadAccess("u1", "g:crew");
+
+        assertFalse(access.authorized());
+        assertFalse(access.superGroup());
+        verifyNoInteractions(syncPoints);
+    }
+
+    @Test
     void nonPrivateDeliveryAcknowledgeShouldReturnNullWithZeroStoreWriterNotificationAndDbCalls() {
         ConversationService conversations = mock(ConversationService.class);
         DeliveryStateStore deliveryState = mock(DeliveryStateStore.class);

@@ -76,6 +76,11 @@ final class ConversationVisibilityResolver {
         static final AckWatermark UNAUTHORIZED = new AckWatermark(false, false, 0L, 0L);
     }
 
+    /** 群已读快路径授权结果：仅校验实时成员资格与群类型，不读取 im:conv:detail。 */
+    record GroupReadAccess(boolean authorized, boolean superGroup, List<MemberVersionRange> ranges) {
+        static final GroupReadAccess UNAUTHORIZED = new GroupReadAccess(false, false, List.of());
+    }
+
     /** 全量分页同步使用的排序会话条目（按活跃时间降序、会话 ID 升序稳定排列）。 */
     record OrderedConversationEntry(String conversationId, long sortTime) {
         String toCursor() {
@@ -375,6 +380,47 @@ final class ConversationVisibilityResolver {
     }
 
     /**
+     * 群已读实时 fail-closed 授权检查：跳过 {@code im:conv:detail}，仅查群类型缓存与开放成员 epoch。
+     */
+    GroupReadAccess resolveGroupReadAccess(String userId, String conversationId) {
+        if (isBlank(userId) || isBlank(conversationId)) {
+            return GroupReadAccess.UNAUTHORIZED;
+        }
+        String groupId = extractGroupId(conversationId);
+        if (groupId == null) {
+            return GroupReadAccess.UNAUTHORIZED;
+        }
+        Set<String> groupIds = Set.of(groupId);
+        Group group = loadGroupsById(groupIds).get(groupId);
+        boolean superGroup = group != null && group.getGroupType() == GroupTypeEnum.SUPER_GROUP;
+        List<MemberVersionRange> ranges = null;
+        if (groupMemberEpochRepository != null) {
+            ranges = loadEpochsByGroup(userId, groupIds).getOrDefault(groupId, List.of());
+            if (ranges.isEmpty()) {
+                return GroupReadAccess.UNAUTHORIZED;
+            }
+        }
+        return new GroupReadAccess(true, superGroup, ranges);
+    }
+
+    /**
+     * 复用已通过 {@link #resolveGroupReadAccess} 校验的群类型与成员 epoch 区间解析水位，
+     * 避免冷缓存或超级群回退时重复查询群元数据与 {@code im_group_member_epoch}。
+     */
+    AckWatermark resolveGroupAckWatermark(
+            String userId,
+            String conversationId,
+            GroupReadAccess access,
+            MessageHistoryQueryService historyQueryService,
+            boolean includeReadSeq) {
+        if (access == null || !access.authorized()) {
+            return AckWatermark.UNAUTHORIZED;
+        }
+        return resolveAckWatermarkWithGroup(
+                userId, conversationId, access.superGroup(), access.ranges(), historyQueryService, includeReadSeq);
+    }
+
+    /**
      * 送达/已读确认专用水位解析：仅需要已发布上界（及可选已读水位），不读取 minSeq。
      *
      * <p>Redis 热水位存在时不查询 {@code sync_point}；群成员版本区间无法确认时仍 fail-closed。
@@ -402,6 +448,17 @@ final class ConversationVisibilityResolver {
                 }
             }
         }
+        return resolveAckWatermarkWithGroup(
+                userId, conversationId, superGroup, ranges, historyQueryService, includeReadSeq);
+    }
+
+    private AckWatermark resolveAckWatermarkWithGroup(
+            String userId,
+            String conversationId,
+            boolean superGroup,
+            List<MemberVersionRange> ranges,
+            MessageHistoryQueryService historyQueryService,
+            boolean includeReadSeq) {
         if (superGroup) {
             ConversationStateStore.PublishedProgress published = conversationStateStore == null
                     ? null : conversationStateStore.getConversationPublished(conversationId);

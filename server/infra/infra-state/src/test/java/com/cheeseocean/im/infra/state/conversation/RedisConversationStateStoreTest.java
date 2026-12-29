@@ -430,6 +430,51 @@ class RedisConversationStateStoreTest {
         assertEquals("11", coldState.get("u"));
     }
 
+    @Test
+    void advanceReadWithinHotMaxShouldReturnResultOrNullAndPreserveNonShorteningTtl() throws Exception {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        String key = RedisKeys.userConvState("u1", "g:crew");
+        when(redisTemplate.execute(any(), eq(List.of(key)), eq("10"), eq("1"), eq("3600")))
+                .thenReturn(List.of(10L, 0L, 1L, 10L));
+        when(redisTemplate.execute(any(), eq(List.of(key)), eq("6"), eq("1"), eq("3600")))
+                .thenReturn(List.of(6L, 4L, 1L, 10L));
+        when(redisTemplate.execute(any(), eq(List.of(key)), eq("3"), eq("1"), eq("3600")))
+                .thenReturn(List.of(6L, 4L, 0L, 10L));
+        when(redisTemplate.execute(any(), eq(List.of(key)), eq("6"), eq("0"), eq("3600")))
+                .thenReturn(null);
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+
+        ConversationStateStore.HotReadAdvanceResult caughtUp =
+                store.advanceReadWithinHotMax("u1", "g:crew", 10L, true);
+        assertEquals(10L, caughtUp.knownMaxSeq());
+        assertEquals(10L, caughtUp.state().readSeq());
+        assertEquals(0, caughtUp.state().unread());
+        assertTrue(caughtUp.state().changed());
+
+        ConversationStateStore.HotReadAdvanceResult groupPartial =
+                store.advanceReadWithinHotMax("u1", "g:crew", 6L, true);
+        assertEquals(6L, groupPartial.state().readSeq());
+        assertEquals(4, groupPartial.state().unread());
+        assertTrue(groupPartial.state().changed());
+
+        ConversationStateStore.HotReadAdvanceResult outOfOrder =
+                store.advanceReadWithinHotMax("u1", "g:crew", 3L, true);
+        assertEquals(6L, outOfOrder.state().readSeq());
+        assertEquals(4, outOfOrder.state().unread());
+        assertFalse(outOfOrder.state().changed());
+
+        assertNull(store.advanceReadWithinHotMax("u1", "g:crew", 6L, false));
+        assertNull(store.advanceReadWithinHotMax("u1", "g:crew", 0L, true));
+
+        Field scriptField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_READ_WITHIN_HOT_MAX_SCRIPT");
+        scriptField.setAccessible(true);
+        DefaultRedisScript<?> script = (DefaultRedisScript<?>) scriptField.get(null);
+        String lua = script.getScriptAsString();
+        assertTrue(lua.contains("HMGET") && lua.contains("curTtl < ttlSeconds"),
+                "advanceReadWithinHotMax Lua 必须单 HASH 读取且仅在 TTL 不足时续期");
+    }
+
     /**
      * 严格对齐 ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT Lua 语义并校验脚本分支结构，模拟内存 HASH 演进。
      */

@@ -48,6 +48,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     private static final DefaultRedisScript<List<?>> ADVANCE_READ_STATE_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(advanceReadStateLua());
+    private static final DefaultRedisScript<List<?>> ADVANCE_READ_WITHIN_HOT_MAX_SCRIPT =
+            RedisClusterSafeBatchExecutor.listScript(advanceReadWithinHotMaxLua());
     private static final DefaultRedisScript<List<?>> ADVANCE_READ_SEQ_ONLY_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(advanceReadSeqOnlyLua());
     private static final DefaultRedisScript<Long> ADVANCE_PUBLISHED_STATE_SCRIPT = new DefaultRedisScript<>("""
@@ -496,6 +498,34 @@ public class RedisConversationStateStore implements ConversationStateStore {
     }
 
     @Override
+    public HotReadAdvanceResult advanceReadWithinHotMax(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            boolean approximateUnread) {
+        if (userId == null || conversationId == null || requestedReadSeq <= 0L) {
+            return null;
+        }
+        List<String> keys = List.of(RedisKeys.userConvState(userId, conversationId));
+        List<?> result = redisTemplate.execute(
+                ADVANCE_READ_WITHIN_HOT_MAX_SCRIPT,
+                keys,
+                String.valueOf(requestedReadSeq),
+                approximateUnread ? "1" : "0",
+                String.valueOf(Math.max(0L, ttlSeconds)));
+        if (result == null || result.size() < 4) {
+            return null;
+        }
+        long readSeq = Long.parseLong(String.valueOf(result.get(0)));
+        long unread = Long.parseLong(String.valueOf(result.get(1)));
+        boolean changed = Long.parseLong(String.valueOf(result.get(2))) == 1L;
+        long hotMax = Long.parseLong(String.valueOf(result.get(3)));
+        return new HotReadAdvanceResult(
+                new ReadState(readSeq, (int) Math.min(Integer.MAX_VALUE, Math.max(0L, unread)), changed),
+                hotMax);
+    }
+
+    @Override
     public ReadState advanceReadSeqOnly(
             String userId,
             String conversationId,
@@ -915,6 +945,60 @@ public class RedisConversationStateStore implements ConversationStateStore {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    private static String advanceReadWithinHotMaxLua() {
+        return """
+                local stateKey = KEYS[1]
+                local requestedReadSeq = tonumber(ARGV[1]) or 0
+                local approximateUnread = tonumber(ARGV[2]) == 1
+                local ttlSeconds = tonumber(ARGV[3]) or 0
+
+                local vals = redis.call('HMGET', stateKey, 'r', 'm', 'u')
+                local rawMax = vals[2]
+                if rawMax == false or rawMax == nil then
+                    return nil
+                end
+                local hotMax = tonumber(rawMax) or 0
+                if hotMax <= 0 then
+                    return nil
+                end
+
+                local currentRead = tonumber(vals[1]) or 0
+                local target = requestedReadSeq
+                if target > hotMax then
+                    target = hotMax
+                end
+                if (not approximateUnread) and target > currentRead and target < hotMax then
+                    return nil
+                end
+
+                local nextRead = currentRead
+                local changed = 0
+                if target > currentRead then
+                    nextRead = target
+                    changed = 1
+                end
+
+                local nextUnread = tonumber(vals[3]) or 0
+                if nextRead >= hotMax then
+                    nextUnread = 0
+                elseif approximateUnread then
+                    nextUnread = hotMax - nextRead
+                    if nextUnread < 0 then
+                        nextUnread = 0
+                    end
+                end
+
+                redis.call('HSET', stateKey, 'r', nextRead, 'u', nextUnread)
+                if ttlSeconds > 0 then
+                    local curTtl = redis.call('TTL', stateKey)
+                    if curTtl < ttlSeconds then
+                        redis.call('EXPIRE', stateKey, ttlSeconds)
+                    end
+                end
+                return {nextRead, nextUnread, changed, hotMax}
+                """;
     }
 
     private static String advanceReadSeqOnlyLua() {
