@@ -81,7 +81,7 @@ class P102OfflinePushSuppressionTest {
     @SuppressWarnings("unchecked")
     void duplicateEventsInSameBatchShouldBeDedupedWithoutTriggeringInFlightBatchFailure() throws Exception {
         OnlineRouteService routeService = mock(OnlineRouteService.class);
-        when(routeService.findByUsers(anyCollection())).thenReturn(Map.of("u2", List.of()));
+        when(routeService.findByUsersFresh(anyCollection())).thenReturn(Map.of("u2", List.of()));
 
         InMemoryClaimStore store = new InMemoryClaimStore();
         AtomicInteger vendorCalls = new AtomicInteger();
@@ -131,7 +131,7 @@ class P102OfflinePushSuppressionTest {
     @SuppressWarnings("unchecked")
     void onlineRecheckShouldRecordSuppressionMetricAndSkipVendorDispatch() throws Exception {
         OnlineRouteService routeService = mock(OnlineRouteService.class);
-        when(routeService.findByUsers(anyCollection())).thenReturn(Map.of(
+        when(routeService.findByUsersFresh(anyCollection())).thenReturn(Map.of(
                 "u-online", List.of(new RouteSnapshot()),
                 "u-off", List.of()));
         MessagePushServiceImpl messagePushService = mock(MessagePushServiceImpl.class);

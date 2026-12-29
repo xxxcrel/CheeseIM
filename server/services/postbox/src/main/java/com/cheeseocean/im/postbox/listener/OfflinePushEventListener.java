@@ -250,7 +250,7 @@ public class OfflinePushEventListener {
             return Map.of();
         }
         if (onlineRouteService != null) {
-            return onlineRouteService.findByUsers(userIds);
+            return onlineRouteService.findByUsersFresh(userIds);
         }
         return null;
     }

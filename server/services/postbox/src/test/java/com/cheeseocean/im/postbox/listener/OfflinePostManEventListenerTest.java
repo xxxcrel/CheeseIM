@@ -84,9 +84,9 @@ class OfflinePostManEventListenerTest {
     }
 
     @Test
-    void onBatchShouldBatchLookupRoutesAndDispatchOfflineUsersConcurrently() throws Exception {
+    void onBatchShouldLookUpFreshRoutesAndDispatchOfflineUsersConcurrently() throws Exception {
         OnlineRouteService onlineRouteService = mock(OnlineRouteService.class);
-        when(onlineRouteService.findByUsers(anyCollection())).thenReturn(Map.of(
+        when(onlineRouteService.findByUsersFresh(anyCollection())).thenReturn(Map.of(
                 "u-online", List.of(new RouteSnapshot()),
                 "u-off-1", List.of(),
                 "u-off-2", List.of()));
@@ -121,7 +121,8 @@ class OfflinePostManEventListenerTest {
                     ProtoOfflinePushEventMapper.toProto(e2).toByteArray(),
                     ProtoOfflinePushEventMapper.toProto(e3).toByteArray()));
 
-            verify(onlineRouteService, times(1)).findByUsers(anyCollection());
+            verify(onlineRouteService).findByUsersFresh(anyCollection());
+            verify(onlineRouteService, never()).findByUsers(anyCollection());
             verify(messagePushService, times(2)).pushOffline(any(OfflinePushEvent.class));
         } finally {
             pool.shutdownNow();

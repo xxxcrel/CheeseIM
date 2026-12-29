@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
+import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
@@ -268,12 +269,15 @@ public class DeliveryEventListener {
         FailedReceiverDelivery primaryFailure = null;
         List<FailedReceiverDelivery> retryableDeliveries = new ArrayList<>();
         List<PendingReceiverDelivery> staleRouteCandidates = null;
+        Set<String> usersToInvalidate = new LinkedHashSet<>();
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
             boolean anyDelivered = false;
+            boolean anyRouteMiss = false;
             NodeDispatchOutcome firstRetryable = null;
 
             for (CompletableFuture<NodeDispatchOutcome> future : delivery.nodeFutures()) {
                 NodeDispatchOutcome outcome = future.join();
+                anyRouteMiss |= outcome.routeMiss();
                 if (outcome.delivered()) {
                     anyDelivered = true;
                 } else if (outcome.retryableFailure() && firstRetryable == null) {
@@ -282,6 +286,9 @@ public class DeliveryEventListener {
             }
 
             if (anyDelivered) {
+                if (anyRouteMiss) {
+                    usersToInvalidate.add(delivery.userId());
+                }
                 if (firstRetryable != null) {
                     // 已有任意端送达时不触发离线推送或全量重投，缺口由未达端重连补拉收敛并显式打点留痕。
                     ImMetrics.deliveryRetry(firstRetryable.failureReason().getCode(), "partial_node_gap");
@@ -340,10 +347,12 @@ public class DeliveryEventListener {
                 }
                 Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(freshRoutes);
                 boolean anyDelivered = false;
+                boolean anyRouteMiss = false;
                 NodeDispatchOutcome firstRetryable = null;
                 for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
                     DispatchMessageReq req = buildDispatchReq(candidate.userId(), entry.getValue(), candidate.message());
                     NodeDispatchOutcome outcome = dispatchToNodeAsync(entry.getKey(), req).join();
+                    anyRouteMiss |= outcome.routeMiss();
                     if (outcome.delivered()) {
                         anyDelivered = true;
                     } else if (outcome.retryableFailure() && firstRetryable == null) {
@@ -351,6 +360,9 @@ public class DeliveryEventListener {
                     }
                 }
                 if (anyDelivered) {
+                    if (anyRouteMiss) {
+                        usersToInvalidate.add(candidate.userId());
+                    }
                     continue;
                 }
                 if (firstRetryable != null) {
@@ -372,12 +384,13 @@ public class DeliveryEventListener {
                         OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
             }
         }
-        if (onlineRouteService != null && !retryableDeliveries.isEmpty()) {
-            Set<String> retryableUsers = new LinkedHashSet<>(retryableDeliveries.size());
+        if (onlineRouteService != null) {
             for (FailedReceiverDelivery failed : retryableDeliveries) {
-                retryableUsers.add(failed.delivery().userId());
+                usersToInvalidate.add(failed.delivery().userId());
             }
-            onlineRouteService.invalidateLocalRoutes(retryableUsers);
+            if (!usersToInvalidate.isEmpty()) {
+                onlineRouteService.invalidateLocalRoutes(usersToInvalidate);
+            }
         }
         return new ReceiverOutcomeSummary(primaryFailure, retryableDeliveries);
     }
@@ -556,16 +569,7 @@ public class DeliveryEventListener {
                     String label = metricLabel(normalized);
                     ImMetrics.directPush(label, startedAt);
                     ImMetrics.postmanPushByTarget(gatewayNode, label, startedAt);
-                    if (normalized.isDelivered()) {
-                        items.get(i).promise().complete(NodeDispatchOutcome.deliveredOutcome());
-                    } else if (normalized.isRetryableFailure()) {
-                        items.get(i).promise().complete(NodeDispatchOutcome.retryable(
-                                gatewayNode,
-                                normalized.failureReason(),
-                                gatewayNode + ":" + normalized.detail()));
-                    } else {
-                        items.get(i).promise().complete(NodeDispatchOutcome.notDelivered());
-                    }
+                    items.get(i).promise().complete(NodeDispatchOutcome.fromPushResult(gatewayNode, normalized));
                 }
             });
         }
@@ -790,16 +794,7 @@ public class DeliveryEventListener {
                         ? GatewayPushResult.fallback(GatewayPushFailureReason.EMPTY_RESPONSE, "null_result")
                         : pushResult;
                 ImMetrics.directPush(metricLabel(normalized), startedAt);
-                if (normalized.isDelivered()) {
-                    return NodeDispatchOutcome.deliveredOutcome();
-                }
-                if (normalized.isRetryableFailure()) {
-                    return NodeDispatchOutcome.retryable(
-                            gatewayNode,
-                            normalized.failureReason(),
-                            gatewayNode + ":" + normalized.detail());
-                }
-                return NodeDispatchOutcome.notDelivered();
+                return NodeDispatchOutcome.fromPushResult(gatewayNode, normalized);
             });
         }
         // 降级：缺少 gatewayNode 或未启用网关直推时，回退至 Dubbo OnlineDispatcher
@@ -892,11 +887,23 @@ public class DeliveryEventListener {
     private record NodeDispatchOutcome(
             boolean delivered,
             boolean retryableFailure,
+            boolean routeMiss,
             String gatewayNode,
             GatewayPushFailureReason failureReason,
             String detail) {
+        private static NodeDispatchOutcome fromPushResult(String gatewayNode, GatewayPushResult result) {
+            if (result.isDelivered()) {
+                return deliveredOutcome();
+            }
+            if (result.isRetryableFailure()) {
+                return retryable(gatewayNode, result.failureReason(), gatewayNode + ":" + result.detail());
+            }
+            boolean routeMiss = result.status() == GatewayPushStatus.NO_CONN || result.isEndpointMissing();
+            return new NodeDispatchOutcome(false, false, routeMiss, "", GatewayPushFailureReason.NONE, null);
+        }
+
         private static NodeDispatchOutcome deliveredOutcome() {
-            return new NodeDispatchOutcome(true, false, "", GatewayPushFailureReason.NONE, null);
+            return new NodeDispatchOutcome(true, false, false, "", GatewayPushFailureReason.NONE, null);
         }
 
         private static NodeDispatchOutcome retryable(
@@ -906,11 +913,11 @@ public class DeliveryEventListener {
             GatewayPushFailureReason resolved = failureReason == null
                     ? GatewayPushFailureReason.TRANSPORT_ERROR
                     : failureReason;
-            return new NodeDispatchOutcome(false, true, gatewayNode == null ? "" : gatewayNode, resolved, detail);
+            return new NodeDispatchOutcome(false, true, false, gatewayNode == null ? "" : gatewayNode, resolved, detail);
         }
 
         private static NodeDispatchOutcome notDelivered() {
-            return new NodeDispatchOutcome(false, false, "", GatewayPushFailureReason.NONE, null);
+            return new NodeDispatchOutcome(false, false, false, "", GatewayPushFailureReason.NONE, null);
         }
     }
 

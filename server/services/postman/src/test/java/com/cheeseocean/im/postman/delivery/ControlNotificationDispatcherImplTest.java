@@ -203,25 +203,39 @@ class ControlNotificationDispatcherImplTest {
     }
 
     @Test
-    void dispatchBatchWithPreloadedRoutesShouldNotQueryOrRefreshOnlineRouteService() {
+    void dispatchBatchWithPreloadedRoutesRefreshesOnlyFailedNotifications() {
         OnlineRouteService routeReader = mock(OnlineRouteService.class);
         AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        when(routeReader.findByUsersFresh(Set.of("user-1")))
+                .thenReturn(Map.of("user-1", List.of(route("node-fresh", "conn-fresh"))));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.supportsBatchDelivery()).thenReturn(true);
-        when(directPush.pushDeliveryBatchAsync(eq("node-a"), any()))
-                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.noConn())));
+        when(directPush.pushDeliveryBatchAsync(eq("node-stale"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(
+                        GatewayPushResult.noConn(), GatewayPushResult.noConn())));
+        when(directPush.pushDeliveryBatchAsync(eq("node-active"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.delivered())));
+        when(directPush.pushDeliveryBatchAsync(eq("node-fresh"), any()))
+                .thenReturn(CompletableFuture.completedFuture(List.of(GatewayPushResult.delivered())));
 
         ControlNotificationDispatcherImpl dispatcher = dispatcher(routeReader, directPush);
-        Map<String, List<RouteSnapshot>> preloadedRoutes =
-                Map.of("user-1", List.of(route("node-a", "conn-1")));
+        Map<String, List<RouteSnapshot>> preloadedRoutes = Map.of(
+                "user-1", List.of(route("node-stale", "conn-1")),
+                "user-2", List.of(route("node-stale", "conn-2"), route("node-active", "conn-3")));
+        ControlNotificationReq partiallyDelivered = request();
+        partiallyDelivered.setUserId("user-2");
 
-        List<Boolean> results = dispatcher.dispatchBatchWithPreloadedRoutes(List.of(request()), preloadedRoutes);
+        List<Boolean> results = dispatcher.dispatchBatchWithPreloadedRoutes(
+                List.of(request(), partiallyDelivered), preloadedRoutes);
 
-        assertEquals(List.of(false), results);
+        assertEquals(List.of(true, true), results);
         verify(routeReader, never()).findByUsers(any());
         verify(routeReader, never()).findByUser(any());
-        verify(routeReader, never()).invalidateLocalRoutes(any());
-        verify(routeReader, never()).findByUsersFresh(any());
+        verify(routeReader).invalidateLocalRoutes(Set.of("user-1", "user-2"));
+        verify(routeReader).findByUsersFresh(Set.of("user-1"));
+        verify(directPush).pushDeliveryBatchAsync(eq("node-active"), any());
+        verify(directPush).pushDeliveryBatchAsync(eq("node-fresh"),
+                ArgumentMatchers.argThat(list -> list.size() == 1 && "user-1".equals(list.getFirst().getUserId())));
     }
 
     @SuppressWarnings("unchecked")

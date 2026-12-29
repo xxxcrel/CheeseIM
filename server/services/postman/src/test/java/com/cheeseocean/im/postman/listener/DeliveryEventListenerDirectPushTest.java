@@ -27,6 +27,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -141,31 +142,100 @@ class DeliveryEventListenerDirectPushTest {
     }
 
     @Test
-    void partialNodeSuccessDoesNotRetryOrTriggerOfflinePush() {
-        OnlineRouteQueryService routeQuery = mock(OnlineRouteQueryService.class);
+    void partialNodeSuccessWithBackpressureKeepsRoutesAndDoesNotRetryOrTriggerOfflinePush() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
         GatewayPushTransport directPush = mock(GatewayPushTransport.class);
         OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
 
-        when(routeQuery.findByUser("u2")).thenReturn(List.of(
-                route("u2", "c1", "gw-1"),
-                route("u2", "c2", "gw-2")));
+        when(routeReader.findByUsers(any())).thenReturn(Map.of("u2", List.of(
+                route("u2", "c1", "gw-1"), route("u2", "c2", "gw-2"))));
         when(directPush.isAvailable()).thenReturn(true);
         when(directPush.pushDelivery(eq("gw-1"), any()))
                 .thenReturn(GatewayPushResult.fallback(GatewayPushFailureReason.TIMEOUT));
         when(directPush.pushDelivery(eq("gw-2"), any())).thenReturn(GatewayPushResult.delivered());
 
         DeliveryEventListener listener = new DeliveryEventListener(
-                routeQuery,
-                provider(null),
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
                 mock(OnlineDispatcher.class),
                 offlineProducer,
                 provider(directPush),
                 new OfflinePushEventFactory(),
-                null);
+                provider(queueAdapter));
 
         listener.handle(message("m5", "u2"));
 
-        verify(offlineProducer, never()).publish(any(), any());
+        verify(routeReader, never()).invalidateLocalRoutes(any());
+        verify(routeReader, never()).findByUsersFresh(any());
+        Mockito.verifyNoInteractions(offlineProducer, queueAdapter);
+    }
+
+    @Test
+    void partialNodeSuccessWithMissingConnectionEvictsRoutesAfterSinglePush() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(Map.of("u2", List.of(
+                route("u2", "c1", "gw-1"), route("u2", "c2", "gw-2"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("gw-1"), any())).thenReturn(GatewayPushResult.noConn());
+        when(directPush.pushDelivery(eq("gw-2"), any())).thenReturn(GatewayPushResult.delivered());
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter));
+
+        listener.handle(message("m-single", "u2"));
+
+        verify(routeReader).invalidateLocalRoutes(Set.of("u2"));
+        verify(routeReader, never()).findByUsersFresh(any());
+        verify(directPush).pushDelivery(eq("gw-1"), any());
+        verify(directPush).pushDelivery(eq("gw-2"), any());
+        Mockito.verifyNoInteractions(offlineProducer, queueAdapter);
+    }
+
+    @Test
+    void partialNodeSuccessWithMissingEndpointEvictsRoutesOnceAfterBatchPush() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+
+        when(routeReader.findByUsers(any())).thenReturn(Map.of("u2", List.of(
+                route("u2", "c1", "gw-1"), route("u2", "c2", "gw-2"))));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        GatewayPushResult endpointMissing = GatewayPushResult.fallback(GatewayPushFailureReason.ENDPOINT_MISSING);
+        when(directPush.pushDeliveryBatchAsync(eq("gw-1"), any())).thenReturn(
+                CompletableFuture.completedFuture(List.of(endpointMissing, endpointMissing)));
+        when(directPush.pushDeliveryBatchAsync(eq("gw-2"), any())).thenReturn(
+                CompletableFuture.completedFuture(List.of(GatewayPushResult.delivered(), GatewayPushResult.delivered())));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                provider(queueAdapter));
+
+        listener.onBatch(List.of(message("m-batch-1", "u2"), message("m-batch-2", "u2")));
+
+        verify(routeReader).invalidateLocalRoutes(Set.of("u2"));
+        verify(routeReader, never()).findByUsersFresh(any());
+        verify(directPush).pushDeliveryBatchAsync(eq("gw-1"), any());
+        verify(directPush).pushDeliveryBatchAsync(eq("gw-2"), any());
+        verify(directPush, never()).pushDeliveryAsync(any(), any());
+        Mockito.verifyNoInteractions(offlineProducer, queueAdapter);
     }
 
     @Test
