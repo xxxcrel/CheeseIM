@@ -11,11 +11,14 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -53,5 +56,50 @@ class DeviceConversationDeliveryRepositoryImplTest {
         verify(bulk, times(1)).execute();
         assertEquals(12L, ((Document) updateCaptor.getAllValues().get(0).getUpdateObject().get("$max")).get("deliveredSeq"));
         assertEquals(99L, ((Document) updateCaptor.getAllValues().get(1).getUpdateObject().get("$max")).get("deliveredSeq"));
+    }
+
+    @Test
+    void findMaxDeliveredSeqByUserConversationsShouldBatchQueryWithOrOperatorAndAggregateMax() {
+        MongoTemplate mongo = mock(MongoTemplate.class);
+        DeviceConversationDeliveryRepositoryImpl repo = new DeviceConversationDeliveryRepositoryImpl(mongo);
+
+        DeviceConversationDeliveryDoc ios = new DeviceConversationDeliveryDoc();
+        ios.setUserId("u2");
+        ios.setDeviceId("ios");
+        ios.setConversationId("s:u1:u2");
+        ios.setDeliveredSeq(15L);
+
+        DeviceConversationDeliveryDoc android = new DeviceConversationDeliveryDoc();
+        android.setUserId("u2");
+        android.setDeviceId("android");
+        android.setConversationId("s:u1:u2");
+        android.setDeliveredSeq(9L);
+
+        DeviceConversationDeliveryDoc web = new DeviceConversationDeliveryDoc();
+        web.setUserId("u3");
+        web.setDeviceId("web");
+        web.setConversationId("s:u1:u3");
+        web.setDeliveredSeq(7L);
+
+        when(mongo.find(any(Query.class), eq(DeviceConversationDeliveryDoc.class)))
+                .thenReturn(List.of(ios, android, web));
+
+        Map<String, Long> result = repo.findMaxDeliveredSeqByUserConversations(List.of(
+                new DeviceConversationDeliveryRepository.UserConversationQuery("u2", "s:u1:u2"),
+                new DeviceConversationDeliveryRepository.UserConversationQuery("u3", "s:u1:u3"),
+                new DeviceConversationDeliveryRepository.UserConversationQuery("u4", "s:u1:u4"),
+                new DeviceConversationDeliveryRepository.UserConversationQuery(" ", "s:u1:u5")));
+
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongo).find(queryCaptor.capture(), eq(DeviceConversationDeliveryDoc.class));
+        Document queryObject = queryCaptor.getValue().getQueryObject();
+        assertTrue(queryObject.containsKey("$or"));
+        assertEquals(3, ((List<?>) queryObject.get("$or")).size());
+        assertEquals(Map.of("s:u1:u2", 15L, "s:u1:u3", 7L), result);
+
+        MongoTemplate unusedMongo = mock(MongoTemplate.class);
+        assertTrue(new DeviceConversationDeliveryRepositoryImpl(unusedMongo)
+                .findMaxDeliveredSeqByUserConversations(List.of()).isEmpty());
+        verify(unusedMongo, never()).find(any(Query.class), eq(DeviceConversationDeliveryDoc.class));
     }
 }

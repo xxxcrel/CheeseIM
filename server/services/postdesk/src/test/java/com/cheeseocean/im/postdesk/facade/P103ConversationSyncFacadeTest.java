@@ -21,6 +21,7 @@ import com.cheeseocean.im.postdesk.model.request.PullMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.SeqRangeItemRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -109,11 +110,14 @@ class P103ConversationSyncFacadeTest {
         snap.setMaxSeq(10L);
         snap.setUnreadCount(8L);
         snap.setUnreadPendingCalibration(true);
+        snap.setPeerDeliveredSeq(9L);
         ConversationReadSnapshotPage snapPage = new ConversationReadSnapshotPage();
         snapPage.setSnapshots(Map.of("s:u1:c21", snap));
         snapPage.setNextCursor("100|s:u1:c21");
         snapPage.setHasMore(true);
         when(syncService.getConversationReadSnapshotsPage("u1", null, "200|s:u1:c20", 50)).thenReturn(snapPage);
+        when(syncService.getConversationReadSnapshots("u1", List.of("s:u1:c21")))
+                .thenReturn(Map.of("s:u1:c21", snap));
 
         ConversationFacade facade = createFacade(syncService);
         ConversationMaxSeqPageResponse maxResp = facade.getConversationMaxSeqsPage(session("u1"), null, null, 0);
@@ -121,10 +125,16 @@ class P103ConversationSyncFacadeTest {
         assertEquals("1000|s:u1:c1", maxResp.getNextCursor());
         assertTrue(maxResp.isHasMore());
 
+        List<ConversationReadSnapshotResponse> directSnaps =
+                facade.getConversationReadSnapshots(session("u1"), List.of("s:u1:c21"));
+        assertEquals(1, directSnaps.size());
+        assertEquals(9L, directSnaps.get(0).getPeerDeliveredSeq());
+
         ConversationReadSnapshotPageResponse snapResp =
                 facade.getConversationReadSnapshotsPage(session("u1"), null, "200|s:u1:c20", 50);
         assertEquals(1, snapResp.getItems().size());
         assertTrue(snapResp.getItems().get(0).isUnreadPendingCalibration());
+        assertEquals(9L, snapResp.getItems().get(0).getPeerDeliveredSeq());
         assertEquals("100|s:u1:c21", snapResp.getNextCursor());
         assertTrue(snapResp.isHasMore());
     }

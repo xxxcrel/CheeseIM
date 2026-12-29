@@ -4,6 +4,8 @@ import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
@@ -12,8 +14,10 @@ import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -23,6 +27,7 @@ import org.mockito.Mockito;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -584,6 +589,172 @@ class ConversationSyncServiceImplTest {
                 .map(Message::getSeq).toList());
         assertEquals(15L, pulled.getEndSeqByConversation().get("s:u100:c1"));
         assertTrue(pulled.getCompletedByConversation().get("s:u100:c1"));
+    }
+
+    @Test
+    void offlineSenderReconnectShouldRecoverMaxPeerDeliveredSeqAcrossDevicesAndKeepZeroForGroups() {
+        ConversationService conversationService = mock(ConversationService.class);
+        UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        DeliveryStateStore deliveryStateStore = mock(DeliveryStateStore.class);
+
+        String singleAb = "s:uA:uB";
+        String singleAc = "s:uA:uC";
+        String groupConv = "g:crew";
+
+        UserConversation bView = new UserConversation();
+        bView.setOwnerUserId("uB");
+        bView.setConversationId(singleAb);
+        bView.setChatType(ChatType.PRIVATE.getCode());
+        bView.setTargetId("uA");
+        when(conversationService.getConversation("uB", singleAb)).thenReturn(bView);
+        when(stateStore.getUserMaxSeq("uB", singleAb)).thenReturn(20L);
+        when(deliveryStateStore.advance("uB", "ios-1", singleAb, 15L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(15L, true));
+        when(deliveryStateStore.advance("uB", "android-1", singleAb, 9L))
+                .thenReturn(new DeliveryStateStore.AdvanceResult(9L, true));
+
+        InMemoryDeviceDeliveryRepository deliveryRepository = new InMemoryDeviceDeliveryRepository();
+        DeliverySeqPersistenceWriter persistenceWriter =
+                new DeliverySeqPersistenceWriter(deliveryRepository, 2, 16, false);
+        DeliveryStateServiceImpl deliveryStateService = new DeliveryStateServiceImpl(
+                conversationService,
+                deliveryStateStore,
+                persistenceWriter,
+                null,
+                ConversationVisibilityResolver.basic(stateStore, syncPointRepo));
+
+        // A 发送消息后离线，B 多设备（ios=15, android=9）回执写入 DeviceConversationDeliveryRepository；另有无关用户 uX 写入同会话干扰项。
+        deliveryStateService.acknowledge("uB", "ios-1", singleAb, 15L, "ack-ios");
+        deliveryStateService.acknowledge("uB", "android-1", singleAb, 9L, "ack-android");
+        persistenceWriter.shutdown();
+        deliveryRepository.updateDeliveredSeq("uX", "web-1", singleAb, 99L);
+
+        UserConversation aSingleAb = new UserConversation();
+        aSingleAb.setOwnerUserId("uA");
+        aSingleAb.setConversationId(singleAb);
+        aSingleAb.setUpdatedAt(300L);
+        UserConversation aSingleAc = new UserConversation();
+        aSingleAc.setOwnerUserId("uA");
+        aSingleAc.setConversationId(singleAc);
+        aSingleAc.setUpdatedAt(200L);
+        UserConversation aGroup = new UserConversation();
+        aGroup.setOwnerUserId("uA");
+        aGroup.setConversationId(groupConv);
+        aGroup.setUpdatedAt(100L);
+        List<String> allIds = List.of(singleAb, singleAc, groupConv);
+
+        when(conversationService.getConversations("uA", allIds)).thenReturn(List.of(aSingleAb, aSingleAc, aGroup));
+        when(conversationService.getAllConversations("uA")).thenReturn(List.of(aSingleAb, aSingleAc, aGroup));
+        when(stateStore.getUserReadSeqBatch("uA", allIds))
+                .thenReturn(Map.of(singleAb, 20L, singleAc, 5L, groupConv, 8L));
+        when(stateStore.getUserMaxSeqBatch("uA", allIds))
+                .thenReturn(Map.of(singleAb, 20L, singleAc, 5L, groupConv, 8L));
+        when(stateStore.getUnreadOrNullBatch("uA", allIds))
+                .thenReturn(Map.of(singleAb, 0, singleAc, 0, groupConv, 0));
+
+        ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
+                conversationService,
+                syncPointRepo,
+                stateStore,
+                historyQueryService,
+                mock(ReadStateService.class),
+                deliveryRepository);
+
+        Map<String, ConversationReadSnapshot> directSnapshots =
+                syncService.getConversationReadSnapshots("uA", allIds);
+        assertEquals(15L, directSnapshots.get(singleAb).getPeerDeliveredSeq());
+        assertEquals(0L, directSnapshots.get(singleAc).getPeerDeliveredSeq());
+        assertEquals(0L, directSnapshots.get(groupConv).getPeerDeliveredSeq());
+        assertEquals(1, deliveryRepository.batchQueryCalls, "单批次快照仅发起单次聚合查询且不包含群聊");
+        assertEquals(2, deliveryRepository.lastQueryCount, "仅查询 2 个单聊对端，不查群聊");
+
+        ConversationReadSnapshotPage paged =
+                syncService.getConversationReadSnapshotsPage("uA", allIds, null, 10);
+        assertEquals(15L, paged.getSnapshots().get(singleAb).getPeerDeliveredSeq());
+        assertEquals(0L, paged.getSnapshots().get(singleAc).getPeerDeliveredSeq());
+        assertEquals(0L, paged.getSnapshots().get(groupConv).getPeerDeliveredSeq());
+    }
+
+    @Test
+    void coldCacheMissingHotUnreadBatchWithMaxSeq11AndReadSeq0ShouldRecountExact11AndWarmCache() {
+        ConversationService conversationService = mock(ConversationService.class);
+        UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+
+        String c1 = "s:u100:u200";
+        String c2 = "s:u100:u300";
+        List<String> convIds = List.of(c1, c2);
+        UserConversation uc1 = new UserConversation();
+        uc1.setOwnerUserId("u100");
+        uc1.setConversationId(c1);
+        UserConversation uc2 = new UserConversation();
+        uc2.setOwnerUserId("u100");
+        uc2.setConversationId(c2);
+        when(conversationService.getConversations("u100", convIds)).thenReturn(List.of(uc1, uc2));
+        when(stateStore.getUserReadSeqBatch("u100", convIds)).thenReturn(Map.of(c1, 0L, c2, 3L));
+        when(stateStore.getUserMaxSeqBatch("u100", convIds)).thenReturn(Map.of(c1, 11L, c2, 3L));
+        // Redis 热未读缺失（例えば冷缓存下稀疏重放仅推进 m=11 未写入 u）
+        when(stateStore.getUnreadOrNullBatch("u100", convIds)).thenReturn(Map.of());
+        when(syncPointRepo.findByIds("u100", convIds)).thenReturn(List.of());
+        when(historyQueryService.countUnreadMessages(c1, "u100", 0L, 11L)).thenReturn(11L);
+
+        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
+                conversationService,
+                syncPointRepo,
+                stateStore,
+                historyQueryService,
+                mock(ReadStateService.class));
+
+        Map<String, ConversationReadSnapshot> snapshots = service.getConversationReadSnapshots("u100", convIds);
+
+        ConversationReadSnapshot snap1 = snapshots.get(c1);
+        assertEquals(11L, snap1.getMaxSeq());
+        assertEquals(0L, snap1.getReadSeq());
+        assertEquals(11L, snap1.getUnreadCount());
+        assertFalse(snap1.isUnreadPendingCalibration());
+        verify(historyQueryService).countUnreadMessages(c1, "u100", 0L, 11L);
+        verify(stateStore).warmUnreadState("u100", c1, 11L, 0L, 11);
+        verify(stateStore).warmUnreadState("u100", c2, 3L, 3L, 0);
+    }
+
+    private static final class InMemoryDeviceDeliveryRepository implements DeviceConversationDeliveryRepository {
+        private final Map<String, Long> deliveredByUserDeviceConv = new ConcurrentHashMap<>();
+        int batchQueryCalls;
+        int lastQueryCount;
+
+        @Override
+        public void updateDeliveredSeq(String userId, String deviceId, String conversationId, long deliveredSeq) {
+            deliveredByUserDeviceConv.merge(
+                    userId + "\0" + deviceId + "\0" + conversationId,
+                    deliveredSeq,
+                    Math::max);
+        }
+
+        @Override
+        public Map<String, Long> findMaxDeliveredSeqByUserConversations(List<UserConversationQuery> queries) {
+            batchQueryCalls++;
+            lastQueryCount = queries == null ? 0 : queries.size();
+            if (queries == null || queries.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, Long> maxByConv = new LinkedHashMap<>();
+            for (UserConversationQuery query : queries) {
+                if (query == null || query.userId() == null || query.conversationId() == null) {
+                    continue;
+                }
+                String prefix = query.userId() + "\0";
+                String suffix = "\0" + query.conversationId();
+                for (Map.Entry<String, Long> entry : deliveredByUserDeviceConv.entrySet()) {
+                    if (entry.getKey().startsWith(prefix) && entry.getKey().endsWith(suffix)) {
+                        maxByConv.merge(query.conversationId(), entry.getValue(), Math::max);
+                    }
+                }
+            }
+            return maxByConv;
+        }
     }
 
     private static SeqRangeRequest range(String conversationId, long beginSeq, long endSeq) {

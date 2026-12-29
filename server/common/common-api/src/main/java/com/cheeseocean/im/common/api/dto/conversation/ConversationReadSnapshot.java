@@ -34,4 +34,6 @@ public class ConversationReadSnapshot implements Serializable {
      * 标识当前未读数是否因冷回源预算耗尽或扫描期间状态变更而处于待校准状态（非精确值）。
      */
     private boolean unreadPendingCalibration;
+    /** 单聊对端跨设备最高已送达位点（群聊或无送达记录时为 0）。 */
+    private long peerDeliveredSeq;
 }

@@ -484,6 +484,43 @@ public abstract class AbstractBusinessP3ContractTest {
     }
 
     @Test
+    void findMaxDeliveredSeqByUserConversationsShouldAggregateDevicesAndIsolateUsersAndConversations() {
+        DeviceConversationDeliveryRepository deviceRepo =
+                new JdbcDeviceConversationDeliveryRepository(dsl(), transactionTemplate());
+
+        deviceRepo.updateDeliveredSeqBatch(List.of(
+                // 对端 u2 在单聊 s:u1:u2 多设备送达：ios=15, android=9 -> 聚合 15
+                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "ios", "s:u1:u2", 15L),
+                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "android", "s:u1:u2", 9L),
+                // 同一会话中本端 u1 的送达水位更高（99），查询对端 u2 时必须严格按 userId 隔离不能混入
+                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u1", "mac", "s:u1:u2", 99L),
+                // 对端 u2 在另一会话 s:u2:u9 的送达水位（88），不得串入 s:u1:u2
+                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "ios", "s:u2:u9", 88L),
+                // 另一对端 u3 在 s:u1:u3 的单设备送达水位（7）
+                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u3", "web", "s:u1:u3", 7L)));
+
+        List<DeviceConversationDeliveryRepository.UserConversationQuery> queries = new ArrayList<>();
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u2", "s:u1:u2"));
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u2", "s:u1:u2"));
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u3", "s:u1:u3"));
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u4", "s:u1:u4"));
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery(" ", "s:u1:u5"));
+        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u5", ""));
+        queries.add(null);
+
+        Map<String, Long> maxDelivered = deviceRepo.findMaxDeliveredSeqByUserConversations(queries);
+        assertThat(maxDelivered)
+                .containsOnly(
+                        Map.entry("s:u1:u2", 15L),
+                        Map.entry("s:u1:u3", 7L))
+                .doesNotContainKey("s:u1:u4")
+                .doesNotContainKey("s:u2:u9");
+
+        assertThat(deviceRepo.findMaxDeliveredSeqByUserConversations(List.of())).isEmpty();
+        assertThat(deviceRepo.findMaxDeliveredSeqByUserConversations(null)).isEmpty();
+    }
+
+    @Test
     void groupFanoutJobStoreShouldEnforceLeaseGenerationFencingAndCleanup() {
         JdbcGroupFanoutJobStore store = new JdbcGroupFanoutJobStore(
                 dsl(), transactionTemplate(), 604_800L);

@@ -8,7 +8,12 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Mongo 设备送达水位实现，只允许使用 $max 前进。
@@ -60,6 +65,42 @@ public class DeviceConversationDeliveryRepositoryImpl implements DeviceConversat
         if (accepted > 0) {
             bulk.execute();
         }
+    }
+
+    @Override
+    public Map<String, Long> findMaxDeliveredSeqByUserConversations(List<UserConversationQuery> queries) {
+        if (queries == null || queries.isEmpty()) {
+            return Map.of();
+        }
+        Set<UserConversationQuery> unique = new LinkedHashSet<>(queries.size());
+        for (UserConversationQuery query : queries) {
+            if (query != null
+                    && query.userId() != null && !query.userId().isBlank()
+                    && query.conversationId() != null && !query.conversationId().isBlank()) {
+                unique.add(query);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Map.of();
+        }
+        List<Criteria> pairs = new ArrayList<>(unique.size());
+        for (UserConversationQuery query : unique) {
+            pairs.add(Criteria.where("userId").is(query.userId())
+                    .and("conversationId").is(query.conversationId()));
+        }
+        Criteria filter = new Criteria().orOperator(pairs.toArray(Criteria[]::new));
+        List<DeviceConversationDeliveryDoc> docs = mongoTemplate.find(
+                Query.query(filter), DeviceConversationDeliveryDoc.class);
+        if (docs == null || docs.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (DeviceConversationDeliveryDoc doc : docs) {
+            if (doc != null && doc.getConversationId() != null) {
+                result.merge(doc.getConversationId(), doc.getDeliveredSeq(), Math::max);
+            }
+        }
+        return result;
     }
 
     private static Update buildMaxUpdate(

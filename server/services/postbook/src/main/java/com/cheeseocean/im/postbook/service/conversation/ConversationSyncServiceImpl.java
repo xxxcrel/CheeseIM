@@ -13,6 +13,7 @@ import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
+import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -20,8 +21,10 @@ import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPo
 import com.cheeseocean.im.common.core.history.MessagePullBudget;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -63,6 +66,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     private final ConversationStateStore conversationStateStore;
     private final ReadStateService readStateService;
     private final ConversationVisibilityResolver visibilityResolver;
+    private final DeviceConversationDeliveryRepository deviceDeliveryRepository;
     private final int maxTotalPulledBytes;
 
     @DubboReference(check = false, retries = 0)
@@ -73,9 +77,29 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             ConversationService conversationService,
             ConversationStateStore conversationStateStore,
             ReadStateService readStateService,
+            ConversationVisibilityResolver visibilityResolver,
+            ObjectProvider<DeviceConversationDeliveryRepository> deviceDeliveryRepositoryProvider) {
+        this(
+                conversationService,
+                conversationStateStore,
+                readStateService,
+                visibilityResolver,
+                deviceDeliveryRepositoryProvider == null ? null : deviceDeliveryRepositoryProvider.getIfAvailable(),
+                DEFAULT_MAX_TOTAL_PULLED_BYTES);
+    }
+
+    ConversationSyncServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver) {
-        this(conversationService, conversationStateStore, readStateService,
-                visibilityResolver, DEFAULT_MAX_TOTAL_PULLED_BYTES);
+        this(
+                conversationService,
+                conversationStateStore,
+                readStateService,
+                visibilityResolver,
+                null,
+                DEFAULT_MAX_TOTAL_PULLED_BYTES);
     }
 
     ConversationSyncServiceImpl(
@@ -84,10 +108,27 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver,
             int maxTotalPulledBytes) {
+        this(
+                conversationService,
+                conversationStateStore,
+                readStateService,
+                visibilityResolver,
+                null,
+                maxTotalPulledBytes);
+    }
+
+    ConversationSyncServiceImpl(
+            ConversationService conversationService,
+            ConversationStateStore conversationStateStore,
+            ReadStateService readStateService,
+            ConversationVisibilityResolver visibilityResolver,
+            DeviceConversationDeliveryRepository deviceDeliveryRepository,
+            int maxTotalPulledBytes) {
         this.conversationService = conversationService;
         this.conversationStateStore = conversationStateStore;
         this.readStateService = readStateService;
         this.visibilityResolver = visibilityResolver;
+        this.deviceDeliveryRepository = deviceDeliveryRepository;
         this.maxTotalPulledBytes = Math.max(1024, maxTotalPulledBytes);
     }
 
@@ -99,9 +140,27 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             ReadStateService readStateService) {
         this(
                 conversationService,
+                syncPointRepository,
+                conversationStateStore,
+                messageHistoryQueryService,
+                readStateService,
+                null);
+    }
+
+    ConversationSyncServiceImpl(
+            ConversationService conversationService,
+            UserConversationSyncPointRepository syncPointRepository,
+            ConversationStateStore conversationStateStore,
+            MessageHistoryQueryService messageHistoryQueryService,
+            ReadStateService readStateService,
+            DeviceConversationDeliveryRepository deviceDeliveryRepository) {
+        this(
+                conversationService,
                 conversationStateStore,
                 readStateService,
-                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository));
+                ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
+                deviceDeliveryRepository,
+                DEFAULT_MAX_TOTAL_PULLED_BYTES);
         this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
@@ -123,7 +182,9 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
                         syncPointRepository,
                         groupRepository,
                         groupMemberRepository,
-                        groupMemberEpochRepository));
+                        groupMemberEpochRepository),
+                null,
+                DEFAULT_MAX_TOTAL_PULLED_BYTES);
         this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
@@ -370,6 +431,7 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
         Set<String> validWarmIds = coldWarmCandidates.isEmpty()
                 ? Set.of()
                 : visibilityResolver.validateWarmSnapshotsBatch(userId, coldWarmCandidates);
+        Map<String, Long> peerDeliveredByConv = loadPeerDeliveredSeqBatch(userId, visibleConversationIds, visibleByConv);
 
         int coldRecounts = 0;
         for (String conversationId : visibleConversationIds) {
@@ -437,9 +499,36 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             snapshot.setMaxSeq(maxSeq);
             snapshot.setUnreadCount(unread);
             snapshot.setUnreadPendingCalibration(pendingCalibration);
+            snapshot.setPeerDeliveredSeq(Math.max(0L, peerDeliveredByConv.getOrDefault(conversationId, 0L)));
             snapshots.put(conversationId, snapshot);
         }
         return snapshots;
+    }
+
+    private Map<String, Long> loadPeerDeliveredSeqBatch(
+            String userId,
+            List<String> visibleConversationIds,
+            Map<String, ConversationVisibilityResolver.VisibleConversationRange> visibleByConv) {
+        if (deviceDeliveryRepository == null || visibleConversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<DeviceConversationDeliveryRepository.UserConversationQuery> peerQueries = new ArrayList<>();
+        for (String conversationId : visibleConversationIds) {
+            ConversationVisibilityResolver.VisibleConversationRange visible = visibleByConv.get(conversationId);
+            if (visible == null || !visible.authorized()) {
+                continue;
+            }
+            String peerUserId = ConversationIdUtil.peerUser(conversationId, userId);
+            if (!isBlank(peerUserId)) {
+                peerQueries.add(new DeviceConversationDeliveryRepository.UserConversationQuery(
+                        peerUserId, conversationId));
+            }
+        }
+        if (peerQueries.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> resolved = deviceDeliveryRepository.findMaxDeliveredSeqByUserConversations(peerQueries);
+        return resolved == null ? Map.of() : resolved;
     }
 
     private ConversationPageSlice sliceConversationsForPage(

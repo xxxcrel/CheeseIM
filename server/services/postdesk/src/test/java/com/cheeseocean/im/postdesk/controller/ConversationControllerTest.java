@@ -11,6 +11,8 @@ import com.cheeseocean.im.postdesk.model.request.SetConversationsRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsHashResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
@@ -266,6 +268,44 @@ class ConversationControllerTest {
                         .header("Authorization", "Bearer token"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(ErrorCode.MESSAGE_REVOKE_WINDOW_EXPIRED.getCode()));
+    }
+
+    @Test
+    void readSnapshotsAndPageShouldSerializePeerDeliveredSeq() throws Exception {
+        ConversationFacade facade = mock(ConversationFacade.class);
+        ConversationReadSnapshotResponse snap = new ConversationReadSnapshotResponse();
+        snap.setConversationId("s:u100:u200");
+        snap.setReadSeq(5L);
+        snap.setMaxSeq(12L);
+        snap.setUnreadCount(3L);
+        snap.setUnreadPendingCalibration(false);
+        snap.setPeerDeliveredSeq(11L);
+        when(facade.getConversationReadSnapshots(any(SessionPrincipal.class), any()))
+                .thenReturn(List.of(snap));
+
+        ConversationReadSnapshotPageResponse page = new ConversationReadSnapshotPageResponse();
+        page.setItems(List.of(snap));
+        page.setNextCursor("100|s:u100:u200");
+        page.setHasMore(true);
+        when(facade.getConversationReadSnapshotsPage(any(SessionPrincipal.class), any(), any(), any(Integer.class)))
+                .thenReturn(page);
+
+        MockMvc mockMvc = mockMvc(facade);
+
+        mockMvc.perform(get("/api/im/conversations/read-snapshots")
+                        .param("conversationIds", "s:u100:u200")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].conversationId").value("s:u100:u200"))
+                .andExpect(jsonPath("$[0].peerDeliveredSeq").value(11));
+
+        mockMvc.perform(get("/api/im/conversations/read-snapshots/page")
+                        .param("limit", "20")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].conversationId").value("s:u100:u200"))
+                .andExpect(jsonPath("$.items[0].peerDeliveredSeq").value(11))
+                .andExpect(jsonPath("$.hasMore").value(true));
     }
 
     private static MockMvc mockMvc(ConversationFacade conversationFacade) {

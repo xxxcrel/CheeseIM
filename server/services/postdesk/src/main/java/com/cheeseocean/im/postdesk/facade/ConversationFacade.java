@@ -444,6 +444,7 @@ public class ConversationFacade {
         response.setMaxSeq(snapshot.getMaxSeq());
         response.setUnreadCount(snapshot.getUnreadCount());
         response.setUnreadPendingCalibration(snapshot.isUnreadPendingCalibration());
+        response.setPeerDeliveredSeq(snapshot.getPeerDeliveredSeq());
         return response;
     }
 
