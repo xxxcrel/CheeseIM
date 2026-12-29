@@ -43,7 +43,7 @@ cheeseim:
     kafka:
       # 可显式设为包含 pod/节点唯一部分的前缀；留空时代码生成随机实例 ID，避免 producer fencing。
       transaction-id-prefix: ${KAFKA_TRANSACTION_ID_PREFIX:}
-      # 集群默认关闭 2PC 事务，保留幂等 producer + acks=all，由 Redis inbox 与存储层唯一索引兜底精确幂等。
+      # 集群默认关闭 2PC 事务，保留幂等 producer + acks=all，由确定性消息身份与存储层唯一索引兜底精确幂等。
       transactional-send: ${KAFKA_TRANSACTIONAL_SEND:false}
       # 单条监听提交模式：BATCH（集群默认按 poll 批提交）或 RECORD（逐条同步提交）。
       single-consumer-ack-mode: ${KAFKA_SINGLE_CONSUMER_ACK_MODE:BATCH}
@@ -74,11 +74,7 @@ cheeseim:
       poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:16}
       batch-size: ${CHEESEIM_CONTROL_EVENT_BATCH_SIZE:200}
       poll-interval-ms: ${CHEESEIM_CONTROL_EVENT_POLL_INTERVAL_MS:500}
-  # 集群高吞吐默认缩短按消息粒度的 Redis 幂等、推送状态与投递去重 TTL，远期唯一性由存储层唯一索引兜底。
-  message-send-inbox:
-    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:180}
-  ingress-inbox:
-    ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:180}
+  # 集群高吞吐默认缩短按消息粒度的推送状态与投递去重 TTL，远期唯一性由存储层唯一索引兜底。
   push-state:
     ttl-seconds: ${CHEESEIM_PUSH_STATE_TTL_SECONDS:300}
   delivery:

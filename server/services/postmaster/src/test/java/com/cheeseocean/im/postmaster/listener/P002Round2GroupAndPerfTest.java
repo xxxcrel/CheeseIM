@@ -26,7 +26,6 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -546,7 +545,6 @@ class P002Round2GroupAndPerfTest {
             when(fanoutJobStore.complete(anyString(), anyString(), anyLong(), anyLong()))
                     .thenReturn(true);
 
-            IngressMessageInboxStore inbox = new SimpleInboxStore();
             MessageProducer messageProducer = new MessageProducer(queue, new ObjectMapper(), 786432);
             GroupFanoutPlanner planner = new GroupFanoutPlanner(Math.min(200, memberPageSize), 50, 524_288);
             this.ingressListener = new IngressEventListener(
@@ -555,7 +553,6 @@ class P002Round2GroupAndPerfTest {
                     new DefaultMessagePolicyEngine(),
                     stateStore,
                     writer,
-                    inbox,
                     historyRepository,
                     true);
             ReflectionTestUtils.setField(this.ingressListener, "conversationService", conversationService);
@@ -581,25 +578,6 @@ class P002Round2GroupAndPerfTest {
             while (drainedFanoutIndex < emittedFanouts.size()) {
                 fanoutListener.handle(emittedFanouts.get(drainedFanoutIndex++));
             }
-        }
-    }
-
-    private static final class SimpleInboxStore implements IngressMessageInboxStore {
-        @Override
-        public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
-            List<Claim> claims = new ArrayList<>(requests.size());
-            for (ClaimRequest req : requests) {
-                claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, nowMillis + 60_000L));
-            }
-            return claims;
-        }
-
-        @Override
-        public void completeBatch(List<String> keys, String ownerToken) {
-        }
-
-        @Override
-        public void releaseBatch(List<String> keys, String ownerToken) {
         }
     }
 

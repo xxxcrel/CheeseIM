@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
@@ -13,7 +14,6 @@ import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import org.mockito.ArgumentCaptor;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
@@ -22,14 +22,16 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
@@ -49,8 +51,7 @@ class ChatMessageHandlerAsyncTest {
         CompletableFuture<Void> brokerAck = new CompletableFuture<>();
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(brokerAck);
 
-        MessageSendInboxStore inboxStore = mockInboxStore();
-        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -66,11 +67,13 @@ class ChatMessageHandlerAsyncTest {
             CompletableFuture<MessageHandler.HandleResult> future = handler.handleAsync(conn, envelope);
             ArgumentCaptor<byte[]> payload = ArgumentCaptor.forClass(byte[].class);
             verify(queueAdapter, timeout(1000)).sendAsync(anyString(), anyString(), payload.capture());
-            assertEquals(1234L, QueueMessageMapper.parse(payload.getValue()).getGatewayRecvAtMs());
+            Message queuedMsg = QueueMessageMapper.parse(payload.getValue());
+            assertEquals(1234L, queuedMsg.getGatewayRecvAtMs());
+            assertNotNull(queuedMsg.getServerMsgId());
+            assertTrue(queuedMsg.getServerMsgId().startsWith("msg_"));
 
             assertFalse(future.isDone());
             assertEquals(1, conn.getInflightSendCount());
-            verify(inboxStore, never()).markAccepted(anyString(), anyString(), anyString(), anyLong());
 
             brokerAck.complete(null);
             MessageHandler.HandleResult result = future.join();
@@ -78,20 +81,18 @@ class ChatMessageHandlerAsyncTest {
             assertTrue(result.isSuccess());
             assertEquals(CommandType.CHAT_SEND_ACK, result.getResponseEnvelope().getCommand());
             assertEquals(0, conn.getInflightSendCount());
-            verify(inboxStore).markAccepted(anyString(), anyString(), anyString(), anyLong());
         } finally {
             localSend.shutdown();
         }
     }
 
     @Test
-    void asyncSendFailureShouldReleaseInboxAndInflightWithoutClosingConnection() {
+    void asyncSendFailureShouldReleaseInflightWithoutClosingConnection() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         CompletableFuture<Void> brokerAck = new CompletableFuture<>();
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(brokerAck);
 
-        MessageSendInboxStore inboxStore = mockInboxStore();
-        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -107,7 +108,6 @@ class ChatMessageHandlerAsyncTest {
             assertFalse(result.isShouldClose());
             assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
             assertEquals(0, conn.getInflightSendCount());
-            verify(inboxStore).release(anyString(), anyString());
         } finally {
             localSend.shutdown();
         }
@@ -119,8 +119,7 @@ class ChatMessageHandlerAsyncTest {
         CompletableFuture<Void> firstAck = new CompletableFuture<>();
         when(queueAdapter.sendAsync(anyString(), anyString(), any(byte[].class))).thenReturn(firstAck);
 
-        MessageSendInboxStore inboxStore = mockInboxStore();
-        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, inboxStore);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
@@ -160,31 +159,66 @@ class ChatMessageHandlerAsyncTest {
 
         MessageHandler.HandleResult result = handler.handleAsync(conn, envelope(message("user-2", "c-rej-1"))).join();
         assertFalse(result.isSuccess());
+        assertFalse(result.isShouldClose());
         assertEquals(CommandType.ERROR, result.getResponseEnvelope().getCommand());
+        assertEquals(
+                ErrorCode.SERVICE_UNAVAILABLE.getCode(),
+                ((Number) ((Map<?, ?>) result.getResponseEnvelope().getBody()).get("code")).intValue());
         assertEquals(0, conn.getInflightSendCount());
     }
 
-    private static MessageSendInboxStore mockInboxStore() {
-        MessageSendInboxStore store = mock(MessageSendInboxStore.class);
-        when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
-                .thenReturn(new MessageSendInboxStore.Claim(
-                        MessageSendInboxStore.ClaimStatus.ACQUIRED,
-                        "srv-1",
-                        1000L,
-                        0L,
-                        null));
-        when(store.bindEffectiveOfflinePush(anyString(), anyString(), anyBoolean())).thenReturn(true);
-        when(store.markAccepted(anyString(), anyString(), anyString(), anyLong())).thenReturn(new MessageSendInboxStore.Acceptance(2000L, true));
-        return store;
+    @Test
+    void completionPoolBackpressureShouldRejectBeforeTouchingQueue() {
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        ServerProperties properties = new ServerProperties();
+        properties.getBusiness().setSendCompletionQueueCapacity(1000);
+        GatewayMessageSender localSend = createGatewayMessageSender(queueAdapter, properties);
+        ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
+        doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
+
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
+        UserConnection conn = connection();
+        ThreadPoolExecutor completionPool =
+                (ThreadPoolExecutor) ReflectionTestUtils.getField(localSend, "completionExecutor");
+        BlockingQueue<Runnable> queue = completionPool.getQueue();
+        try {
+            // 填充至 90% 高水位（capacity=1000, reserve=100），触发入口反压保护。
+            for (int i = 0; i < 900; i++) {
+                queue.add(() -> {
+                });
+            }
+            assertTrue(localSend.isCompletionPoolBackpressured());
+
+            MessageHandler.HandleResult rejected =
+                    handler.handleAsync(conn, envelope(message("user-2", "c-bp-1"))).join();
+            assertFalse(rejected.isSuccess());
+            assertFalse(rejected.isShouldClose());
+            assertEquals(CommandType.ERROR, rejected.getResponseEnvelope().getCommand());
+            assertEquals(
+                    ErrorCode.SERVICE_UNAVAILABLE.getCode(),
+                    ((Number) ((Map<?, ?>) rejected.getResponseEnvelope().getBody()).get("code")).intValue());
+            assertEquals(0, conn.getInflightSendCount());
+            verify(queueAdapter, never()).sendAsync(anyString(), anyString(), any(byte[].class));
+
+            // 排空后恢复正常接收。
+            queue.clear();
+            assertFalse(localSend.isCompletionPoolBackpressured());
+        } finally {
+            queue.clear();
+            localSend.shutdown();
+        }
+    }
+
+    private static GatewayMessageSender createGatewayMessageSender(QueueAdapter queueAdapter) {
+        return createGatewayMessageSender(queueAdapter, new ServerProperties());
     }
 
     private static GatewayMessageSender createGatewayMessageSender(
             QueueAdapter queueAdapter,
-            MessageSendInboxStore inboxStore) {
+            ServerProperties properties) {
         GatewayMessageSender service = new GatewayMessageSender(
                 queueAdapter,
-                inboxStore,
-                new ServerProperties(),
+                properties,
                 null,
                 null);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);

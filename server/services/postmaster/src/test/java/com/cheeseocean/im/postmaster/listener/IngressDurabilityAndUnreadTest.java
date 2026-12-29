@@ -28,7 +28,6 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.mutation.MessageMutationServiceImpl;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
@@ -57,7 +56,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -80,7 +78,6 @@ class IngressDurabilityAndUnreadTest {
                 .thenThrow(new IllegalStateException("history store down"));
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        IngressMessageInboxStore inbox = acquiredInbox();
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
                         new MessageProducer(queue, new ObjectMapper(), 786432),
@@ -89,7 +86,6 @@ class IngressDurabilityAndUnreadTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                inbox,
                 historyRepository,
                 false);
 
@@ -98,7 +94,6 @@ class IngressDurabilityAndUnreadTest {
 
         verifyNoInteractions(state, writer);
         verify(queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
-        verify(inbox).releaseBatch(anyList(), anyString());
     }
 
     @Test
@@ -110,7 +105,6 @@ class IngressDurabilityAndUnreadTest {
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         ConversationService conversationService = mock(ConversationService.class);
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
-        IngressMessageInboxStore inbox = acquiredInbox();
 
         MessageSlot originalSlot = new MessageSlot();
         originalSlot.setSeq(42L);
@@ -154,7 +148,6 @@ class IngressDurabilityAndUnreadTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                inbox,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -177,17 +170,15 @@ class IngressDurabilityAndUnreadTest {
         Message delivered = QueueMessageMapper.parse(deliveryCaptor.getValue().get(0).payload());
         assertArrayEquals("original-committed-body".getBytes(StandardCharsets.UTF_8), delivered.getContent());
         assertEquals(42L, delivered.getSeq());
-        verify(inbox).completeBatch(anyList(), anyString());
     }
 
     @Test
-    void replayedRevokedAndExpiredShouldSkipDeliveryViewAndUnreadButCompleteInbox() {
+    void replayedRevokedAndExpiredShouldSkipDeliveryViewAndUnread() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         ConversationService conversationService = mock(ConversationService.class);
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
-        IngressMessageInboxStore inbox = acquiredInbox();
 
         when(historyRepository.commitBatch(anyList())).thenAnswer(inv -> {
             List<HistoryCommitInput> inputs = inv.getArgument(0);
@@ -218,7 +209,6 @@ class IngressDurabilityAndUnreadTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                inbox,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -229,7 +219,6 @@ class IngressDurabilityAndUnreadTest {
 
         verifyNoInteractions(conversationService, state, writer);
         verify(queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
-        verify(inbox).completeBatch(anyList(), anyString());
     }
 
     @Test
@@ -246,7 +235,6 @@ class IngressDurabilityAndUnreadTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                acquiredInbox(),
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -366,19 +354,6 @@ class IngressDurabilityAndUnreadTest {
             return results;
         });
         return repo;
-    }
-
-    private static IngressMessageInboxStore acquiredInbox() {
-        IngressMessageInboxStore store = mock(IngressMessageInboxStore.class);
-        when(store.claimBatch(anyList(), anyString(), anyLong())).thenAnswer(inv -> {
-            List<IngressMessageInboxStore.ClaimRequest> requests = inv.getArgument(0);
-            long leaseUntil = inv.<Long>getArgument(2) + 30_000L;
-            return requests.stream()
-                    .map(req -> new IngressMessageInboxStore.Claim(
-                            req.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, leaseUntil))
-                    .toList();
-        });
-        return store;
     }
 
     private static Message privateMessage(String id, String sender, String receiver, boolean needUnread) {

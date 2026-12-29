@@ -96,6 +96,27 @@ public final class RedisClusterSafeBatchExecutor {
     }
 
     /**
+     * 批量读取多个 HASH 键的同一指定字段，返回结果与入参 {@code keys} 一一对应（缺失 key 或字段位置为 {@code null}）。
+     */
+    public static List<String> executeHashFieldGets(
+            StringRedisTemplate redisTemplate,
+            List<String> keys,
+            String field) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        Objects.requireNonNull(field, "field");
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        byte[] fieldBytes = utf8(field);
+        List<String> result = executeByMode(
+                redisTemplate,
+                async -> executeAsyncHashFieldGets(async, keys, fieldBytes),
+                cluster -> executeClusterSyncHashFieldGets(cluster, keys, fieldBytes),
+                standalone -> executeStandaloneHashFieldGets(standalone, keys, fieldBytes));
+        return result == null ? Collections.nCopies(keys.size(), null) : result;
+    }
+
+    /**
      * 批量写入字符串键值；当 {@code ttl} 大于 0 时附带毫秒级 TTL，否则写入永久 key。
      */
     public static void executeSets(
@@ -127,6 +148,26 @@ public final class RedisClusterSafeBatchExecutor {
                 async -> { executeAsyncDeletes(async, keys); return null; },
                 cluster -> { executeClusterSyncDeletes(cluster, keys); return null; },
                 standalone -> { executeStandaloneDeletes(standalone, keys); return null; });
+    }
+
+    /**
+     * 批量删除多个 HASH 键的同一指定字段，仅移除目标字段而不误删整个 HASH 键。
+     */
+    public static void executeHashFieldDeletes(
+            StringRedisTemplate redisTemplate,
+            List<String> keys,
+            String field) {
+        Objects.requireNonNull(redisTemplate, "redisTemplate");
+        Objects.requireNonNull(field, "field");
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        byte[] fieldBytes = utf8(field);
+        executeByMode(
+                redisTemplate,
+                async -> { executeAsyncHashFieldDeletes(async, keys, fieldBytes); return null; },
+                cluster -> { executeClusterSyncHashFieldDeletes(cluster, keys, fieldBytes); return null; },
+                standalone -> { executeStandaloneHashFieldDeletes(standalone, keys, fieldBytes); return null; });
     }
 
     /**
@@ -261,6 +302,60 @@ public final class RedisClusterSafeBatchExecutor {
         return values;
     }
 
+    @SuppressWarnings("unchecked")
+    private static List<String> executeAsyncHashFieldGets(
+            RedisClusterAsyncCommands<?, ?> rawAsync,
+            List<String> keys,
+            byte[] fieldBytes) {
+        RedisClusterAsyncCommands<byte[], byte[]> async =
+                (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+        List<RedisFuture<byte[]>> futures = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            futures.add(async.hget(utf8(key), fieldBytes));
+        }
+        long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+        List<String> values = new ArrayList<>(keys.size());
+        for (RedisFuture<byte[]> future : futures) {
+            try {
+                values.add(decodeUtf8(awaitFuture(future, deadlineNanos)));
+            } catch (ExecutionException exception) {
+                throw new IllegalStateException("Redis 异步批量 HGET 失败", exception.getCause());
+            }
+        }
+        return values;
+    }
+
+    private static List<String> executeClusterSyncHashFieldGets(
+            RedisClusterConnection connection,
+            List<String> keys,
+            byte[] fieldBytes) {
+        List<String> values = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            values.add(decodeUtf8(connection.hashCommands().hGet(utf8(key), fieldBytes)));
+        }
+        return values;
+    }
+
+    private static List<String> executeStandaloneHashFieldGets(
+            RedisConnection connection,
+            List<String> keys,
+            byte[] fieldBytes) {
+        if (keys.size() == 1) {
+            return Collections.singletonList(
+                    decodeUtf8(connection.hashCommands().hGet(utf8(keys.get(0)), fieldBytes)));
+        }
+        List<Object> raw = runStandalonePipeline(connection, () -> {
+            for (String key : keys) {
+                connection.hashCommands().hGet(utf8(key), fieldBytes);
+            }
+        });
+        List<String> values = new ArrayList<>(keys.size());
+        for (Object item : raw) {
+            values.add(decodeUtf8(item));
+        }
+        return values;
+    }
+
     private static Map<String, String> decodeHash(Object raw) {
         if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
             return Map.of();
@@ -373,6 +468,51 @@ public final class RedisClusterSafeBatchExecutor {
         runStandalonePipeline(connection, () -> {
             for (String key : keys) {
                 connection.keyCommands().del(utf8(key));
+            }
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void executeAsyncHashFieldDeletes(
+            RedisClusterAsyncCommands<?, ?> rawAsync,
+            List<String> keys,
+            byte[] fieldBytes) {
+        RedisClusterAsyncCommands<byte[], byte[]> async =
+                (RedisClusterAsyncCommands<byte[], byte[]>) rawAsync;
+        List<RedisFuture<Long>> futures = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            futures.add(async.hdel(utf8(key), fieldBytes));
+        }
+        long deadlineNanos = System.nanoTime() + DEFAULT_BATCH_TIMEOUT.toNanos();
+        for (RedisFuture<Long> future : futures) {
+            try {
+                awaitFuture(future, deadlineNanos);
+            } catch (ExecutionException exception) {
+                throw new IllegalStateException("Redis 异步批量 HDEL 失败", exception.getCause());
+            }
+        }
+    }
+
+    private static void executeClusterSyncHashFieldDeletes(
+            RedisClusterConnection connection,
+            List<String> keys,
+            byte[] fieldBytes) {
+        for (String key : keys) {
+            connection.hashCommands().hDel(utf8(key), fieldBytes);
+        }
+    }
+
+    private static void executeStandaloneHashFieldDeletes(
+            RedisConnection connection,
+            List<String> keys,
+            byte[] fieldBytes) {
+        if (keys.size() == 1) {
+            connection.hashCommands().hDel(utf8(keys.get(0)), fieldBytes);
+            return;
+        }
+        runStandalonePipeline(connection, () -> {
+            for (String key : keys) {
+                connection.hashCommands().hDel(utf8(key), fieldBytes);
             }
         });
     }

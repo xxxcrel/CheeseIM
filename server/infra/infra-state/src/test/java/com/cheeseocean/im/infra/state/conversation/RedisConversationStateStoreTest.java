@@ -8,6 +8,7 @@ import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -16,13 +17,15 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -40,14 +43,13 @@ import static org.mockito.Mockito.when;
 class RedisConversationStateStoreTest {
 
     @Test
-    void advanceUserMaxShouldAtomicallyUpdateMaxUnreadAndTtl() {
+    void advanceUserMaxShouldAtomicallyUpdateSingleHashMaxUnreadAndTtl() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
 
         store.advanceUserMaxSeq("u1", "g:crew", 11L, 1L, List.of(11L));
 
-        verify(redisTemplate).execute(any(), eq(List.of(
-                        RedisKeys.userMaxSeq("u1", "g:crew"), RedisKeys.userUnread("u1", "g:crew"))),
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.userConvState("u1", "g:crew"))),
                 eq("11"), eq("3600"), eq("1"), eq("11"));
     }
 
@@ -78,10 +80,16 @@ class RedisConversationStateStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void scalarWritesShouldApplyConfiguredTtlAndSkipWhenDisabled() {
+    void scalarHashWritesAndReadsShouldUseSingleHashFieldsAndConfiguredTtl() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         ValueOperations<String, String> valueOps = mock(ValueOperations.class);
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        String stateKey = RedisKeys.userConvState("u1", "g:crew");
+        when(hashOps.get(stateKey, "m")).thenReturn("42");
+        when(hashOps.get(stateKey, "r")).thenReturn("40");
+        when(hashOps.get(stateKey, "u")).thenReturn("2");
 
         RedisConversationStateStore withTtl = new RedisConversationStateStore(redisTemplate, 604_800L);
         withTtl.setConversationMaxSeq("g:crew", 42L);
@@ -90,24 +98,70 @@ class RedisConversationStateStoreTest {
         withTtl.setUnread("u1", "g:crew", 2);
         withTtl.incrementUnread("u1", "g:crew");
 
+        assertEquals(42L, withTtl.getUserMaxSeq("u1", "g:crew"));
+        assertEquals(40L, withTtl.getUserReadSeq("u1", "g:crew"));
+        assertEquals(2, withTtl.getUnread("u1", "g:crew"));
+        assertEquals(Integer.valueOf(2), withTtl.getUnreadOrNull("u1", "g:crew"));
+
         verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("42"), eq("604800"));
-        verify(valueOps).set(RedisKeys.userMaxSeq("u1", "g:crew"), "42", Duration.ofSeconds(604_800L));
-        verify(valueOps).set(RedisKeys.userReadSeq("u1", "g:crew"), "40", Duration.ofSeconds(604_800L));
-        verify(valueOps).set(RedisKeys.userUnread("u1", "g:crew"), "2", Duration.ofSeconds(604_800L));
-        verify(redisTemplate).expire(RedisKeys.userUnread("u1", "g:crew"), Duration.ofSeconds(604_800L));
+        verify(hashOps).put(stateKey, "m", "42");
+        verify(hashOps).put(stateKey, "r", "40");
+        verify(hashOps).put(stateKey, "u", "2");
+        verify(hashOps).increment(stateKey, "u", 1L);
+        verify(redisTemplate, times(4)).expire(stateKey, Duration.ofSeconds(604_800L));
+
+        when(hashOps.get(stateKey, "u")).thenReturn(null);
+        assertNull(withTtl.getUnreadOrNull("u1", "g:crew"));
+        assertEquals(0, withTtl.getUnread("u1", "g:crew"));
 
         RedisConversationStateStore noTtl = new RedisConversationStateStore(redisTemplate, 0L);
         noTtl.setConversationMaxSeq("g:crew", 43L);
+        noTtl.setUserMaxSeq("u1", "g:crew", 43L);
         verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.convMaxSeq("g:crew"))), eq("43"), eq("0"));
+        verify(redisTemplate, times(4)).expire(stateKey, Duration.ofSeconds(604_800L));
     }
 
     @Test
-    void advanceReadStateShouldPassAllKeysAndBootstrapValuesToSingleScript() {
+    @SuppressWarnings("unchecked")
+    void batchReadsAndBatchUnreadInvalidationShouldUseClusterSafeHashFieldCommands() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        List<String> keys = List.of(
-                RedisKeys.userReadSeq("u1", "g:crew"),
-                RedisKeys.userMaxSeq("u1", "g:crew"),
-                RedisKeys.userUnread("u1", "g:crew"));
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        RedisFuture<byte[]> m1 = wrapFuture(CompletableFuture.completedFuture("15".getBytes(StandardCharsets.UTF_8)));
+        RedisFuture<byte[]> m2 = wrapFuture(CompletableFuture.completedFuture(null));
+        RedisFuture<byte[]> r1 = wrapFuture(CompletableFuture.completedFuture("10".getBytes(StandardCharsets.UTF_8)));
+        RedisFuture<byte[]> r2 = wrapFuture(CompletableFuture.completedFuture("8".getBytes(StandardCharsets.UTF_8)));
+        RedisFuture<byte[]> u1 = wrapFuture(CompletableFuture.completedFuture("5".getBytes(StandardCharsets.UTF_8)));
+        RedisFuture<byte[]> u2 = wrapFuture(CompletableFuture.completedFuture(null));
+        RedisFuture<Long> delOk = wrapFuture(CompletableFuture.completedFuture(1L));
+
+        when(async.hget(any(byte[].class), any(byte[].class))).thenReturn(m1, m2, r1, r2, u1, u2);
+        when(async.hdel(any(byte[].class), any(byte[][].class))).thenReturn(delOk);
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+        List<String> convIds = List.of("s:u1:u2", "g:crew");
+        assertEquals(Map.of("s:u1:u2", 15L), store.getUserMaxSeqBatch("u1", convIds));
+        assertEquals(Map.of("s:u1:u2", 10L, "g:crew", 8L), store.getUserReadSeqBatch("u1", convIds));
+        assertEquals(Map.of("s:u1:u2", 5), store.getUnreadOrNullBatch("u1", convIds));
+
+        store.invalidateUnreadBatch(List.of("u1", "u2"), "g:crew");
+
+        verify(clusterConn, never()).openPipeline();
+        verify(async, times(6)).hget(any(byte[].class), any(byte[].class));
+        verify(async, times(2)).hdel(any(byte[].class), any(byte[][].class));
+        verify(async, never()).del(any(byte[][].class));
+    }
+
+    @Test
+    void advanceReadStateShouldPassSingleHashKeyAndBootstrapValuesToScript() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        List<String> keys = List.of(RedisKeys.userConvState("u1", "g:crew"));
         when(redisTemplate.execute(any(), eq(keys), eq("9"), eq("4"), eq("8"),
                 eq(String.valueOf(RedisConversationStateStore.DEFAULT_TTL_SECONDS))))
                 .thenReturn(List.of(8L, 0L, 1L));
@@ -142,18 +196,18 @@ class RedisConversationStateStoreTest {
 
         store.advanceUserMaxSeq("u1", "s:u1:u2", 12L, 10L, List.of(10L, 12L));
 
-        verify(redisTemplate).execute(any(), eq(List.of(
-                        RedisKeys.userMaxSeq("u1", "s:u1:u2"), RedisKeys.userUnread("u1", "s:u1:u2"))),
+        verify(redisTemplate).execute(any(), eq(List.of(RedisKeys.userConvState("u1", "s:u1:u2"))),
                 eq("12"), eq("3600"), eq("10"), eq("10"), eq("12"));
     }
 
     @Test
-    void advanceReadStateWithExactUnreadAndWarmInvalidateShouldUseAtomicLuaAndDelete() {
+    @SuppressWarnings("unchecked")
+    void advanceReadStateWithExactUnreadAndWarmInvalidateShouldUseSingleHashAndHdelUnreadOnly() {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
-        List<String> keys = List.of(
-                RedisKeys.userReadSeq("u1", "g:crew"),
-                RedisKeys.userMaxSeq("u1", "g:crew"),
-                RedisKeys.userUnread("u1", "g:crew"));
+        HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+        when(redisTemplate.opsForHash()).thenReturn(hashOps);
+        String stateKey = RedisKeys.userConvState("u1", "g:crew");
+        List<String> keys = List.of(stateKey);
         when(redisTemplate.execute(any(), eq(keys), eq("6"), eq("2"), eq("10"), eq("3600"), eq("2")))
                 .thenReturn(List.of(6L, 2L, 1L));
 
@@ -161,12 +215,15 @@ class RedisConversationStateStoreTest {
         ConversationStateStore.ReadState result = store.advanceReadState("u1", "g:crew", 6L, 2L, 10L, 2);
         store.warmUnreadState("u1", "g:crew", 10L, 6L, 2);
         store.invalidateUnread("u1", "g:crew");
+        store.invalidateUnreadBatch(List.of("u2"), "g:crew");
 
         assertEquals(6L, result.readSeq());
         assertEquals(2, result.unread());
         assertTrue(result.changed());
         verify(redisTemplate).execute(any(), eq(keys), eq("6"), eq("10"), eq("2"), eq("3600"));
-        verify(redisTemplate).delete(RedisKeys.userUnread("u1", "g:crew"));
+        verify(hashOps).delete(stateKey, "u");
+        verify(hashOps).delete(RedisKeys.userConvState("u2", "g:crew"), "u");
+        verify(redisTemplate, never()).delete(any(String.class));
     }
 
     @Test
@@ -275,7 +332,7 @@ class RedisConversationStateStoreTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void publishedProgressAndReadSeqOnlyShouldUseSingleSlotAtomicScripts() throws Exception {
+    void publishedProgressAndSingleHashLuaScriptsShouldPreserveAllInvariants() throws Exception {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         ValueOperations<String, String> valueOps = mock(ValueOperations.class);
         when(redisTemplate.opsForValue()).thenReturn(valueOps);
@@ -286,9 +343,7 @@ class RedisConversationStateStoreTest {
                 eq("101"), eq("4"), eq("604800")))
                 .thenReturn(1L);
         when(redisTemplate.execute(any(),
-                eq(List.of(RedisKeys.userReadSeq("u1", "g:super"),
-                        RedisKeys.userMaxSeq("u1", "g:super"),
-                        RedisKeys.userUnread("u1", "g:super"))),
+                eq(List.of(RedisKeys.userConvState("u1", "g:super"))),
                 eq("101"), eq("90"), eq("101"), eq("604800")))
                 .thenReturn(List.of(101L, 0L, 1L));
 
@@ -310,13 +365,41 @@ class RedisConversationStateStoreTest {
         assertTrue(pubScript.getScriptAsString().contains("reqSeq > curSeq"),
                 "published state 脚本必须按 seq 单调推进");
 
+        Field advanceMaxField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT");
+        advanceMaxField.setAccessible(true);
+        DefaultRedisScript<?> advanceMaxScript = (DefaultRedisScript<?>) advanceMaxField.get(null);
+        String advanceMaxLua = advanceMaxScript.getScriptAsString();
+        assertTrue(advanceMaxLua.contains("HMGET") && advanceMaxLua.contains("HINCRBY"),
+                "advanceUserMaxSeq 必须在单 HASH 上执行 HMGET m u 与 HINCRBY u");
+
+        Field readStateField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_READ_STATE_SCRIPT");
+        readStateField.setAccessible(true);
+        DefaultRedisScript<?> readStateScript = (DefaultRedisScript<?>) readStateField.get(null);
+        String readStateLua = readStateScript.getScriptAsString();
+        assertTrue(readStateLua.contains("HMGET") && readStateLua.contains("HDEL"),
+                "advanceReadState 必须在单 HASH 上执行 HMGET r m u 并按需 HDEL u");
+
         Field readOnlyField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_READ_SEQ_ONLY_SCRIPT");
         readOnlyField.setAccessible(true);
         DefaultRedisScript<?> readOnlyScript = (DefaultRedisScript<?>) readOnlyField.get(null);
-        assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', maxKey)"),
-                "超级群已读推进必须清理遗留 uc:max");
-        assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('DEL', unreadKey)"),
-                "超级群已读推进必须清理遗留 uc:unread");
+        assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('HDEL', stateKey, 'm', 'u')"),
+                "超级群已读推进必须清理遗留字段 m 与 u 且保留 r");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> RedisFuture<T> wrapFuture(CompletableFuture<T> delegate) {
+        RedisFuture<T> future = mock(RedisFuture.class);
+        try {
+            when(future.get(anyLong(), any(TimeUnit.class))).thenAnswer(inv -> {
+                try {
+                    return delegate.get(inv.getArgument(0), inv.getArgument(1));
+                } catch (ExecutionException e) {
+                    throw e;
+                }
+            });
+        } catch (Exception exception) {
+            throw new AssertionError(exception);
+        }
+        return future;
     }
 }
-

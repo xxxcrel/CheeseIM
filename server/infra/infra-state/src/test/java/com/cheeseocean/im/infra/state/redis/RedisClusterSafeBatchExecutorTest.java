@@ -9,6 +9,7 @@ import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisClusterConnection;
 import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisHashCommands;
 import org.springframework.data.redis.connection.RedisScriptingCommands;
 import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.RedisCallback;
@@ -17,6 +18,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +119,61 @@ class RedisClusterSafeBatchExecutorTest {
         verify(clusterConn, never()).openPipeline();
         verify(async, times(2)).set(any(byte[].class), any(byte[].class), any(SetArgs.class));
         verify(async, times(2)).del(any(byte[][].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void hashFieldGetsAndDeletesShouldSupportClusterAsyncAndStandalonePipeline() {
+        StringRedisTemplate clusterTemplate = mock(StringRedisTemplate.class);
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(clusterTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        RedisFuture<byte[]> hf1 = completedFuture("12".getBytes(StandardCharsets.UTF_8));
+        RedisFuture<byte[]> hf2 = completedFuture(null);
+        RedisFuture<Long> hdelOk = completedFuture(1L);
+        when(async.hget(any(byte[].class), any(byte[].class))).thenReturn(hf1, hf2);
+        when(async.hdel(any(byte[].class), any(byte[][].class))).thenReturn(hdelOk);
+
+        List<String> clusterGets = RedisClusterSafeBatchExecutor.executeHashFieldGets(
+                clusterTemplate, List.of("uc:s:u1:c1", "uc:s:u1:c2"), "m");
+        assertEquals(2, clusterGets.size());
+        assertEquals("12", clusterGets.get(0));
+        assertNull(clusterGets.get(1));
+
+        RedisClusterSafeBatchExecutor.executeHashFieldDeletes(
+                clusterTemplate, List.of("uc:s:u1:c1", "uc:s:u2:c1"), "u");
+        verify(clusterConn, never()).openPipeline();
+        verify(async, times(2)).hget(any(byte[].class), any(byte[].class));
+        verify(async, times(2)).hdel(any(byte[].class), any(byte[][].class));
+
+        StringRedisTemplate standaloneTemplate = mock(StringRedisTemplate.class);
+        RedisConnection standaloneConn = mock(RedisConnection.class);
+        RedisHashCommands hashCommands = mock(RedisHashCommands.class);
+        when(standaloneConn.hashCommands()).thenReturn(hashCommands);
+        when(standaloneTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(standaloneConn);
+        });
+        when(standaloneConn.closePipeline())
+                .thenReturn(Arrays.asList("9".getBytes(StandardCharsets.UTF_8), null))
+                .thenReturn(List.of(1L, 1L));
+
+        List<String> standaloneGets = RedisClusterSafeBatchExecutor.executeHashFieldGets(
+                standaloneTemplate, List.of("uc:s:u1:c1", "uc:s:u1:c2"), "r");
+        assertEquals(2, standaloneGets.size());
+        assertEquals("9", standaloneGets.get(0));
+        assertNull(standaloneGets.get(1));
+
+        RedisClusterSafeBatchExecutor.executeHashFieldDeletes(
+                standaloneTemplate, List.of("uc:s:u1:c1", "uc:s:u2:c1"), "u");
+        verify(standaloneConn, times(2)).openPipeline();
+        verify(hashCommands, times(2)).hGet(any(byte[].class), any(byte[].class));
+        verify(hashCommands, times(2)).hDel(any(byte[].class), any(byte[][].class));
     }
 
     @Test

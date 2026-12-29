@@ -25,9 +25,6 @@ cheeseim:
       completed-retention-seconds: ${CHEESEIM_DELIVERY_GROUP_FANOUT_COMPLETED_RETENTION_SECONDS:691200}
     super-group:
       nudge-threads: ${CHEESEIM_DELIVERY_SUPER_GROUP_NUDGE_THREADS:16}
-  ingress-inbox:
-    ttl-seconds: ${CHEESEIM_INGRESS_INBOX_TTL_SECONDS:604800}
-    lease-seconds: ${CHEESEIM_INGRESS_INBOX_LEASE_SECONDS:15}
 
 logging:
   level:

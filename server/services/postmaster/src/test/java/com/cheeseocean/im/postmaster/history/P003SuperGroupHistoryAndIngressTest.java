@@ -22,7 +22,6 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.listener.IngressEventListener;
 import com.cheeseocean.im.postmaster.listener.IngressPostCommitFanoutCoordinator;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
@@ -178,15 +177,6 @@ class P003SuperGroupHistoryAndIngressTest {
 
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        IngressMessageInboxStore inbox = mock(IngressMessageInboxStore.class);
-        when(inbox.claimBatch(anyList(), anyString(), anyLong())).thenAnswer(inv -> {
-            List<IngressMessageInboxStore.ClaimRequest> requests = inv.getArgument(0);
-            long leaseUntil = inv.<Long>getArgument(2) + 30_000L;
-            return requests.stream()
-                    .map(req -> new IngressMessageInboxStore.Claim(
-                            req.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, leaseUntil))
-                    .toList();
-        });
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
@@ -196,7 +186,6 @@ class P003SuperGroupHistoryAndIngressTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                inbox,
                 historyRepo,
                 false);
 

@@ -24,9 +24,7 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
-import com.cheeseocean.im.common.core.util.IdGenerator;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
@@ -61,7 +59,6 @@ public class IngressEventListener {
     private final MessagePolicyEngine messagePolicyEngine;
     private final ConversationViewReadyCoordinator viewReadyCoordinator;
     private final IngressHotStateUpdater hotStateUpdater;
-    private final IngressInboxCoordinator inboxCoordinator;
     private final MessageHistoryRepository messageHistoryRepository;
     private final IngressSendRejectionNotifier sendRejectionNotifier;
     private final boolean crossConversationBatchEnabled;
@@ -78,7 +75,6 @@ public class IngressEventListener {
             MessagePolicyEngine messagePolicyEngine,
             ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
-            IngressInboxCoordinator inboxCoordinator,
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<IngressSendRejectionNotifier> sendRejectionNotifierProvider,
             @Value("${cheeseim.postmaster.ingress.cross-conversation-batch-enabled:true}")
@@ -89,7 +85,6 @@ public class IngressEventListener {
                 messagePolicyEngine,
                 viewReadyCoordinator,
                 hotStateUpdater,
-                inboxCoordinator,
                 messageHistoryRepository,
                 sendRejectionNotifierProvider == null ? null : sendRejectionNotifierProvider.getIfAvailable(),
                 crossConversationBatchEnabled);
@@ -104,7 +99,6 @@ public class IngressEventListener {
             MessagePolicyEngine messagePolicyEngine,
             ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
-            IngressInboxCoordinator inboxCoordinator,
             MessageHistoryRepository messageHistoryRepository,
             boolean crossConversationBatchEnabled) {
         this(
@@ -113,7 +107,6 @@ public class IngressEventListener {
                 messagePolicyEngine,
                 viewReadyCoordinator,
                 hotStateUpdater,
-                inboxCoordinator,
                 messageHistoryRepository,
                 (IngressSendRejectionNotifier) null,
                 crossConversationBatchEnabled);
@@ -128,7 +121,6 @@ public class IngressEventListener {
             MessagePolicyEngine messagePolicyEngine,
             ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
-            IngressInboxCoordinator inboxCoordinator,
             MessageHistoryRepository messageHistoryRepository,
             IngressSendRejectionNotifier sendRejectionNotifier,
             boolean crossConversationBatchEnabled) {
@@ -137,14 +129,13 @@ public class IngressEventListener {
         this.messagePolicyEngine = messagePolicyEngine;
         this.viewReadyCoordinator = viewReadyCoordinator;
         this.hotStateUpdater = hotStateUpdater;
-        this.inboxCoordinator = inboxCoordinator;
         this.messageHistoryRepository = messageHistoryRepository;
         this.sendRejectionNotifier = sendRejectionNotifier;
         this.crossConversationBatchEnabled = crossConversationBatchEnabled;
     }
 
     /**
-     * 兼容直接传入底层状态、异步写回与收件箱端口的测试构造器。
+     * 兼容直接传入底层状态与异步写回端口的测试构造器。
      */
     public IngressEventListener(
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
@@ -152,7 +143,6 @@ public class IngressEventListener {
             MessagePolicyEngine messagePolicyEngine,
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             boolean crossConversationBatchEnabled) {
         this(
@@ -161,7 +151,6 @@ public class IngressEventListener {
                 messagePolicyEngine,
                 conversationStateStore,
                 userMaxSeqPersistenceWriter,
-                ingressMessageInboxStore,
                 messageHistoryRepository,
                 null,
                 crossConversationBatchEnabled);
@@ -176,7 +165,6 @@ public class IngressEventListener {
             MessagePolicyEngine messagePolicyEngine,
             ConversationStateStore conversationStateStore,
             UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
-            IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             IngressSendRejectionNotifier sendRejectionNotifier,
             boolean crossConversationBatchEnabled) {
@@ -186,7 +174,6 @@ public class IngressEventListener {
                 messagePolicyEngine,
                 new ConversationViewReadyCoordinator(conversationStateStore),
                 new IngressHotStateUpdater(conversationStateStore, userMaxSeqPersistenceWriter),
-                new IngressInboxCoordinator(ingressMessageInboxStore),
                 messageHistoryRepository,
                 sendRejectionNotifier,
                 crossConversationBatchEnabled);
@@ -197,7 +184,6 @@ public class IngressEventListener {
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            IngressMessageInboxStore ingressMessageInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             ConversationService conversationService) {
         this(
@@ -206,7 +192,6 @@ public class IngressEventListener {
                 messagePolicyEngine,
                 (ConversationStateStore) null,
                 null,
-                ingressMessageInboxStore,
                 messageHistoryRepository,
                 false);
         this.conversationService = conversationService;
@@ -216,7 +201,7 @@ public class IngressEventListener {
      * 消费 {@code INGRESS} 批次，按规范会话身份分流并在历史库本地事务内完成定序与持久化。
      *
      * <p>队列 key 只保证分区顺序，不能代表批次内每条消息的领域会话身份；
-     * 内部已按 canonical 会话分组并批量 claim inbox，设为 {@code groupByKey=false}
+     * 内部已按 canonical 会话分组并在历史库 {@code commitBatch} 原子判重定序，设为 {@code groupByKey=false}
      * 避免框架把整批拆碎成单条调用。</p>
      */
     @QueueListener(topic = TopicNames.INGRESS, group = "postmaster-ingress", concurrency = 1, batch = true, batchSize = 500, batchIntervalMs = 5, groupByKey = false)
@@ -245,18 +230,8 @@ public class IngressEventListener {
         recordQueueWaitMetrics(accepted);
 
         PreparedBatch prepared = prepareUniqueBatch(accepted);
-        if (prepared.uniqueEntries().isEmpty()) {
-            if (prepared.earliestFailure() != null) {
-                throw prepared.earliestFailure().toException();
-            }
-            return;
-        }
-
-        String ownerToken = IdGenerator.generateUUID();
-        ClaimOutcome claimOutcome = claimUniqueEntries(prepared.uniqueEntries(), ownerToken);
-        DeterministicFailure earliestFailure = earlierFailure(
-                prepared.earliestFailure(), claimOutcome.conflictFailure());
-        List<IngressEntry> processingEntries = claimOutcome.acquiredEntries();
+        DeterministicFailure earliestFailure = prepared.earliestFailure();
+        List<IngressEntry> processingEntries = prepared.uniqueEntries();
         if (processingEntries.isEmpty()) {
             if (earliestFailure != null) {
                 throw earliestFailure.toException();
@@ -264,31 +239,19 @@ public class IngressEventListener {
             return;
         }
 
-        Set<String> pendingKeys = new LinkedHashSet<>(processingEntries.size());
-        for (IngressEntry entry : processingEntries) {
-            pendingKeys.add(entry.inboxKey());
+        GroupPermissionOutcome permissionOutcome = validateGroupSendPermissions(processingEntries);
+        if (permissionOutcome.earliestFailure() != null) {
+            earliestFailure = earlierFailure(earliestFailure, permissionOutcome.earliestFailure());
+            processingEntries = trimEntriesBeforeCutoff(processingEntries, earliestFailure.originalIndex());
         }
-        try {
-            GroupPermissionOutcome permissionOutcome = validateGroupSendPermissions(processingEntries);
-            if (permissionOutcome.earliestFailure() != null) {
-                earliestFailure = earlierFailure(earliestFailure, permissionOutcome.earliestFailure());
-                processingEntries = trimEntriesBeforeCutoffAndReleaseSuffix(
-                        processingEntries, earliestFailure.originalIndex(), pendingKeys, ownerToken);
-            }
-            if (!processingEntries.isEmpty()) {
-                long orchestrateStart = ImMetrics.startTimer();
-                handleClaimed(
-                        processingEntries,
-                        permissionOutcome.permissions(),
-                        permissionOutcome.replayOnlyInboxKeys(),
-                        ownerToken,
-                        pendingKeys);
-                ImMetrics.messageStageLatency(
-                        OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
-            }
-        } catch (RuntimeException exception) {
-            inboxCoordinator.releaseKeysQuietly(pendingKeys, ownerToken, exception);
-            throw exception;
+        if (!processingEntries.isEmpty()) {
+            long orchestrateStart = ImMetrics.startTimer();
+            handleEntries(
+                    processingEntries,
+                    permissionOutcome.permissions(),
+                    permissionOutcome.replayOnlyDedupKeys());
+            ImMetrics.messageStageLatency(
+                    OpsConstants.STAGE_POSTMASTER_ORCHESTRATE, System.nanoTime() - orchestrateStart);
         }
         if (earliestFailure != null) {
             if (earliestFailure.rejectedSend() != null && sendRejectionNotifier != null) {
@@ -322,51 +285,22 @@ public class IngressEventListener {
         }
     }
 
-    private ClaimOutcome claimUniqueEntries(List<IngressEntry> uniqueEntries, String ownerToken) {
-        List<IngressInboxCoordinator.ClaimCandidate> candidates = new ArrayList<>(uniqueEntries.size());
-        Map<String, IngressEntry> entriesByKey = new LinkedHashMap<>(uniqueEntries.size());
-        for (IngressEntry entry : uniqueEntries) {
-            candidates.add(new IngressInboxCoordinator.ClaimCandidate(
-                    entry.inboxKey(), entry.payloadFingerprint(), entry.firstOriginalIndex()));
-            entriesByKey.put(entry.inboxKey(), entry);
-        }
-        IngressInboxCoordinator.ClaimBatchResult result = inboxCoordinator.claimBatch(candidates, ownerToken);
-        List<IngressEntry> acquired = new ArrayList<>(result.acquiredCandidates().size());
-        for (IngressInboxCoordinator.ClaimCandidate candidate : result.acquiredCandidates()) {
-            acquired.add(entriesByKey.get(candidate.inboxKey()));
-        }
-        DeterministicFailure conflictFailure = result.conflictFailure() == null
-                ? null
-                : new DeterministicFailure(
-                        result.conflictFailure().originalIndex(),
-                        result.conflictFailure().reason());
-        return new ClaimOutcome(acquired, conflictFailure);
-    }
-
-    private List<IngressEntry> trimEntriesBeforeCutoffAndReleaseSuffix(
+    private static List<IngressEntry> trimEntriesBeforeCutoff(
             List<IngressEntry> entries,
-            int cutoffOriginalIndex,
-            Set<String> pendingKeys,
-            String ownerToken) {
+            int cutoffOriginalIndex) {
         List<IngressEntry> prefixEntries = new ArrayList<>(entries.size());
-        List<String> suffixKeys = new ArrayList<>();
         for (IngressEntry entry : entries) {
             if (entry.firstOriginalIndex() < cutoffOriginalIndex) {
                 prefixEntries.add(entry);
-            } else {
-                suffixKeys.add(entry.inboxKey());
             }
         }
-        inboxCoordinator.releaseKeys(suffixKeys, ownerToken, pendingKeys);
         return prefixEntries;
     }
 
-    private void handleClaimed(
+    private void handleEntries(
             List<IngressEntry> processingEntries,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            Set<String> replayOnlyInboxKeys,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Set<String> replayOnlyDedupKeys) {
         Map<String, List<List<EventCtx>>> groups = new LinkedHashMap<>();
         for (IngressEntry entry : processingEntries) {
             Message msg = entry.message();
@@ -381,33 +315,30 @@ public class IngressEventListener {
                 lastRun = new ArrayList<>();
                 runs.add(lastRun);
             }
-            boolean replayOnly = replayOnlyInboxKeys != null && replayOnlyInboxKeys.contains(entry.inboxKey());
+            boolean replayOnly = replayOnlyDedupKeys != null && replayOnlyDedupKeys.contains(entry.dedupKey());
             lastRun.add(new EventCtx(
                     msg,
                     convId,
                     decision,
-                    entry.inboxKey(),
                     entry.firstOriginalIndex(),
                     entry.payloadFingerprint(),
                     replayOnly));
         }
         List<List<EventCtx>> runs = groups.values().stream().flatMap(List::stream).toList();
         if (crossConversationBatchEnabled && runs.size() > 1) {
-            handleRuns(runs, groupPermissions, ownerToken, pendingKeys);
+            handleRuns(runs, groupPermissions);
             return;
         }
-        executeSequentialRuns(runs, groupPermissions, ownerToken, pendingKeys);
+        executeSequentialRuns(runs, groupPermissions);
     }
 
     private void executeSequentialRuns(
             List<List<EventCtx>> runs,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         for (int i = 0; i < runs.size(); i++) {
             List<EventCtx> group = runs.get(i);
             try {
-                handleRuns(List.of(group), groupPermissions, ownerToken, pendingKeys);
+                handleRuns(List.of(group), groupPermissions);
             } catch (BatchMessageProcessingException conflictEx) {
                 int conflictIndex = conflictEx.getFailedIndex();
                 List<List<EventCtx>> earlierRemaining = new ArrayList<>();
@@ -423,7 +354,7 @@ public class IngressEventListener {
                     }
                 }
                 if (!earlierRemaining.isEmpty()) {
-                    executeSequentialRuns(earlierRemaining, groupPermissions, ownerToken, pendingKeys);
+                    executeSequentialRuns(earlierRemaining, groupPermissions);
                 }
                 throw conflictEx;
             }
@@ -432,9 +363,7 @@ public class IngressEventListener {
 
     private void handleRuns(
             List<List<EventCtx>> runs,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         List<RunBatch> batches = new ArrayList<>(runs.size());
         for (List<EventCtx> group : runs) {
             List<EventCtx> storageMsgList = new ArrayList<>();
@@ -451,20 +380,18 @@ public class IngressEventListener {
             }
             batches.add(new RunBatch(group, storageMsgList, storageNotificationList, transientList));
         }
-        processRunBatches(batches, groupPermissions, ownerToken, pendingKeys);
+        processRunBatches(batches, groupPermissions);
     }
 
     /**
-     * 统一提交与投递管线：事务定序落盘 -> 维护会话视图 -> 推进热状态 -> 扇出投递并完成收件箱。
+     * 统一提交与投递管线：事务定序落盘 -> 维护会话视图 -> 推进热状态 -> 扇出投递。
      *
-     * <p>遇到历史身份冲突时在本循环内按严格递减的 {@code cutoffOriginalIndex} 释放后缀租约并截断前缀继续推进，
+     * <p>遇到历史身份冲突时在本循环内按严格递减的 {@code cutoffOriginalIndex} 截断前缀继续推进，
      * 避免由存储提交函数反向递归驱动投递。</p>
      */
     private void processRunBatches(
             List<RunBatch> initialBatches,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         List<RunBatch> currentBatches = initialBatches;
         int currentCutoff = Integer.MAX_VALUE;
         CommitBatchOutcome.Conflict earliestConflict = null;
@@ -486,7 +413,6 @@ public class IngressEventListener {
                             conflict.exception());
                 }
                 earliestConflict = conflict;
-                releaseSuffixKeys(currentBatches, conflictOriginalIndex, pendingKeys, ownerToken);
                 currentCutoff = conflictOriginalIndex;
                 currentBatches = filterBatchesBeforeIndex(currentBatches, conflictOriginalIndex);
                 continue;
@@ -494,8 +420,7 @@ public class IngressEventListener {
 
             Set<Integer> suppressedOriginalIndices =
                     ((CommitBatchOutcome.Committed) outcome).suppressedOriginalIndices();
-            runPostCommitPipeline(
-                    currentBatches, suppressedOriginalIndices, groupPermissions, ownerToken, pendingKeys);
+            runPostCommitPipeline(currentBatches, suppressedOriginalIndices, groupPermissions);
             break;
         }
         if (earliestConflict != null) {
@@ -508,19 +433,17 @@ public class IngressEventListener {
 
     /**
      * 历史提交成功后的固定顺序管线：
-     * 应用权威快照并过滤撤回/过期项 → 维护必要会话视图 → 推进热状态 → 发布投递/群扩散并等待确认 → 完成收件箱。
-     * 瞬时消息（{@code transientList}）不参与历史提交、视图创建与热状态推进，仅在发布阶段按 {@code sendDelivery} 投递并收口。
+     * 应用权威快照并过滤撤回/过期项 → 维护必要会话视图 → 推进热状态 → 发布投递/群扩散并等待确认。
+     * 瞬时消息（{@code transientList}）不参与历史提交、视图创建与热状态推进，仅在发布阶段按 {@code sendDelivery} 投递。
      */
     private void runPostCommitPipeline(
             List<RunBatch> committedBatches,
             Set<Integer> suppressedOriginalIndices,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         List<RunBatch> activeBatches = buildActiveBatches(committedBatches, suppressedOriginalIndices);
         Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(activeBatches, groupPermissions);
         advanceHotState(activeBatches);
-        publishAndComplete(activeBatches, groupPermissions, viewReadyTokens, ownerToken, pendingKeys);
+        publishAll(activeBatches, groupPermissions, viewReadyTokens);
     }
 
     private CommitBatchOutcome commitPersistentMessages(
@@ -649,15 +572,12 @@ public class IngressEventListener {
         hotStateUpdater.advanceHotState(hotBatches, activeBatches.size() > 1);
     }
 
-    private void publishAndComplete(
+    private void publishAll(
             List<RunBatch> activeBatches,
             Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            Map<String, String> viewReadyTokens,
-            String ownerToken,
-            Set<String> pendingKeys) {
+            Map<String, String> viewReadyTokens) {
         List<KeyedMessage<Message>> allDeliveries = new ArrayList<>();
         List<KeyedMessage<GroupFanoutEvent>> allFanoutJobs = new ArrayList<>();
-        List<String> allCompletedKeys = new ArrayList<>();
         for (RunBatch batch : activeBatches) {
             for (EventCtx ctx : batch.transientList) {
                 if (ctx.decision().sendDelivery()) {
@@ -701,28 +621,8 @@ public class IngressEventListener {
                         committedVersion,
                         createGroupConversation);
             });
-            for (EventCtx ctx : batch.group) {
-                allCompletedKeys.add(ctx.inboxKey());
-            }
         }
         fanoutCoordinator.publishAll(allDeliveries, allFanoutJobs);
-        inboxCoordinator.completeKeys(allCompletedKeys, ownerToken, pendingKeys);
-    }
-
-    private void releaseSuffixKeys(
-            List<RunBatch> batches,
-            int cutoffOriginalIndex,
-            Set<String> pendingKeys,
-            String ownerToken) {
-        List<String> suffixKeys = new ArrayList<>();
-        for (RunBatch batch : batches) {
-            for (EventCtx ctx : batch.group) {
-                if (ctx.originalIndex() >= cutoffOriginalIndex) {
-                    suffixKeys.add(ctx.inboxKey());
-                }
-            }
-        }
-        inboxCoordinator.releaseKeys(suffixKeys, ownerToken, pendingKeys);
     }
 
     private List<RunBatch> filterBatchesBeforeIndex(List<RunBatch> batches, int cutoffOriginalIndex) {
@@ -820,6 +720,10 @@ public class IngressEventListener {
                 convId, message.getSenderId(), message.getClientMsgId());
     }
 
+    private static String buildDedupKey(Message message) {
+        return MessageSendFingerprint.serverMessageIdHash(message.getServerMsgId());
+    }
+
     /**
      * 按入口升序去重并记录首次原始位置；同时按 {@code serverMsgId} 与业务三元组
      * {@code (canonicalConversationId, senderId, clientMsgId)} 检测批内重放与载荷冲突，
@@ -860,7 +764,7 @@ public class IngressEventListener {
                     break;
                 }
             }
-            String key = inboxCoordinator.inboxKey(message);
+            String key = buildDedupKey(message);
             String fingerprint = MessageSendFingerprint.resolvePayloadFingerprint(message);
             MessageHistoryRepository.ClientMessageIdentity clientIdentity = buildClientIdentity(convId, message);
             IngressEntry existing = uniqueByKey.get(key);
@@ -902,7 +806,7 @@ public class IngressEventListener {
             entriesByGroup.computeIfAbsent(message.getGroupId(), ignored -> new ArrayList<>()).add(entry);
         }
         Map<String, GroupMessageSendPermissionResult> results = new LinkedHashMap<>();
-        Set<String> replayOnlyInboxKeys = new LinkedHashSet<>();
+        Set<String> replayOnlyDedupKeys = new LinkedHashSet<>();
         for (Map.Entry<String, List<IngressEntry>> groupEntry : entriesByGroup.entrySet()) {
             String groupId = groupEntry.getKey();
             List<IngressEntry> groupEntries = groupEntry.getValue();
@@ -934,19 +838,19 @@ public class IngressEventListener {
             }
 
             earliestDenied = resolveDeniedGroupEntries(
-                    groupId, result, deniedCandidates, replayOnlyInboxKeys, earliestDenied);
+                    groupId, result, deniedCandidates, replayOnlyDedupKeys, earliestDenied);
         }
-        return new GroupPermissionOutcome(results, replayOnlyInboxKeys, earliestDenied);
+        return new GroupPermissionOutcome(results, replayOnlyDedupKeys, earliestDenied);
     }
 
     private DeterministicFailure resolveDeniedGroupEntries(
             String groupId,
             GroupMessageSendPermissionResult result,
             List<IngressEntry> deniedCandidates,
-            Set<String> replayOnlyInboxKeys,
+            Set<String> replayOnlyDedupKeys,
             DeterministicFailure earliestDenied) {
         List<MessageHistoryRepository.ClientMessageIdentity> deniedIdentities = new ArrayList<>();
-        Map<String, MessageHistoryRepository.ClientMessageIdentity> identityByInboxKey =
+        Map<String, MessageHistoryRepository.ClientMessageIdentity> identityByDedupKey =
                 new LinkedHashMap<>(deniedCandidates.size());
         for (IngressEntry candidate : deniedCandidates) {
             if (!candidate.decision().persistHistory()) {
@@ -956,7 +860,7 @@ public class IngressEventListener {
                     buildClientIdentity(candidate.conversationId(), candidate.message());
             if (identity != null) {
                 deniedIdentities.add(identity);
-                identityByInboxKey.put(candidate.inboxKey(), identity);
+                identityByDedupKey.put(candidate.dedupKey(), identity);
             }
         }
         Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> existingMappings =
@@ -966,7 +870,7 @@ public class IngressEventListener {
 
         for (IngressEntry candidate : deniedCandidates) {
             MessageHistoryRepository.ClientMessageIdentity identity =
-                    identityByInboxKey.get(candidate.inboxKey());
+                    identityByDedupKey.get(candidate.dedupKey());
             MessageIdMapping mapping = identity == null ? null : existingMappings.get(identity);
             if (mapping == null) {
                 String senderId = candidate.message().getSenderId();
@@ -999,7 +903,7 @@ public class IngressEventListener {
                                         + candidate.conversationId() + ", serverMsgId=" + mapping.getServerMsgId()));
                 continue;
             }
-            replayOnlyInboxKeys.add(candidate.inboxKey());
+            replayOnlyDedupKeys.add(candidate.dedupKey());
         }
         return earliestDenied;
     }
@@ -1091,7 +995,7 @@ public class IngressEventListener {
     }
 
     private record IngressEntry(
-            String inboxKey,
+            String dedupKey,
             String payloadFingerprint,
             String conversationId,
             MessageRouteDecision decision,
@@ -1117,14 +1021,9 @@ public class IngressEventListener {
             DeterministicFailure earliestFailure) {
     }
 
-    private record ClaimOutcome(
-            List<IngressEntry> acquiredEntries,
-            DeterministicFailure conflictFailure) {
-    }
-
     private record GroupPermissionOutcome(
             Map<String, GroupMessageSendPermissionResult> permissions,
-            Set<String> replayOnlyInboxKeys,
+            Set<String> replayOnlyDedupKeys,
             DeterministicFailure earliestFailure) {
     }
 
@@ -1141,7 +1040,6 @@ public class IngressEventListener {
             Message msg,
             String convId,
             MessageRouteDecision decision,
-            String inboxKey,
             int originalIndex,
             String payloadFingerprint,
             boolean replayOnly) {

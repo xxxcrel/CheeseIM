@@ -2,8 +2,6 @@ package com.cheeseocean.im.infra.state.config;
 
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
-import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
@@ -11,10 +9,6 @@ import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
 import com.cheeseocean.im.infra.state.delivery.RedisDeliveryStateStore;
-import com.cheeseocean.im.infra.state.idempotency.ingress.IngressMessageInboxProperties;
-import com.cheeseocean.im.infra.state.idempotency.ingress.RedisIngressMessageInboxStore;
-import com.cheeseocean.im.infra.state.idempotency.message.MessageSendInboxProperties;
-import com.cheeseocean.im.infra.state.idempotency.message.RedisMessageSendInboxStore;
 import com.cheeseocean.im.infra.state.lock.RedisDistributedLeaseLock;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
 import com.cheeseocean.im.infra.state.route.RedisOnlineRouteService;
@@ -40,11 +34,7 @@ import java.time.Duration;
 @AutoConfiguration(afterName = "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration")
 @ConditionalOnProperty(prefix = "cheeseim.state", name = "auto-config-enabled",
         havingValue = "true", matchIfMissing = true)
-@EnableConfigurationProperties({
-        StateStoreProperties.class,
-        MessageSendInboxProperties.class,
-        IngressMessageInboxProperties.class
-})
+@EnableConfigurationProperties(StateStoreProperties.class)
 public class StateStoreAutoConfigurer {
 
     @Bean
@@ -76,24 +66,6 @@ public class StateStoreAutoConfigurer {
             @Value("${cheeseim.postoffice.login-lease.ttl-ms:180000}") long ttlMs,
             @Value("${cheeseim.postoffice.login-lease.key-grace-ms:60000}") long keyGraceMs) {
         return new RedisLoginLeaseStore(redisTemplate, objectMapper, ttlMs, keyGraceMs);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public MessageSendInboxStore redisMessageSendInboxStore(
-            StringRedisTemplate redisTemplate,
-            MessageSendInboxProperties properties) {
-        return new RedisMessageSendInboxStore(redisTemplate, properties);
-    }
-
-    @Bean
-    @ConditionalOnMissingBean
-    @Conditional(RedisConfigurationConditions.RedisConfigured.class)
-    public IngressMessageInboxStore redisIngressMessageInboxStore(
-            StringRedisTemplate redisTemplate,
-            IngressMessageInboxProperties properties) {
-        return new RedisIngressMessageInboxStore(redisTemplate, properties);
     }
 
     @Bean

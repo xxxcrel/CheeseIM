@@ -24,7 +24,6 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -210,23 +209,6 @@ class P002GroupAndDeleteIndependentAuditTest {
                     return true;
                 });
 
-        IngressMessageInboxStore inbox = new IngressMessageInboxStore() {
-            @Override
-            public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
-                return requests.stream()
-                        .map(r -> new Claim(r.key(), ClaimStatus.ACQUIRED, nowMillis + 30_000L))
-                        .toList();
-            }
-
-            @Override
-            public void completeBatch(List<String> keys, String ownerToken) {
-            }
-
-            @Override
-            public void releaseBatch(List<String> keys, String ownerToken) {
-            }
-        };
-
         when(historyRepository.commitBatch(anyList())).thenAnswer(inv -> {
             List<HistoryCommitInput> inputs = inv.getArgument(0);
             List<HistoryCommitResult> results = new ArrayList<>(inputs.size());
@@ -293,7 +275,6 @@ class P002GroupAndDeleteIndependentAuditTest {
                 new DefaultMessagePolicyEngine(),
                 stateStore,
                 writer,
-                inbox,
                 historyRepository,
                 true);
         ReflectionTestUtils.setField(ingress, "conversationService", conversationService);

@@ -12,23 +12,18 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecisi
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.HistoryCommitInput;
 import com.cheeseocean.im.common.core.history.HistoryCommitResult;
 import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.HistoryIdentityConflictException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
-import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
-import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
-import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -38,13 +33,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -93,7 +85,6 @@ class IngressCrossConversationBatchTest {
                 "s:u3:u4", 1L,
                 "s:u5:u6", 1L));
         verify(f.queue, times(1)).sendBatch(eq(TopicNames.DELIVERY), anyList());
-        verify(f.inbox, times(1)).completeBatch(anyList(), anyString());
         assertEquals(3, f.histories.size());
         assertEquals(3, f.deliveries.size());
     }
@@ -112,7 +103,6 @@ class IngressCrossConversationBatchTest {
         assertEquals(2L, notice.getSeq());
         assertEquals(3L, flagged2.getSeq());
         assertEquals(List.of(1L, 2L, 3L), f.deliveries.stream().map(d -> d.payload().getSeq()).toList());
-        verify(f.inbox, times(1)).completeBatch(anyList(), anyString());
     }
 
     @Test
@@ -127,8 +117,6 @@ class IngressCrossConversationBatchTest {
 
         verifyNoInteractions(f.state, f.writer);
         verify(f.queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
-        f.inbox.assertReleased(m1);
-        f.inbox.assertReleased(m2);
         assertTrue(f.histories.isEmpty());
 
         f.failHistoryBatch = false;
@@ -139,11 +127,10 @@ class IngressCrossConversationBatchTest {
         assertEquals(1L, replay1.getSeq());
         assertEquals(1L, replay2.getSeq());
         assertEquals(2, f.histories.size());
-        f.inbox.assertCompleted(replay1, replay2);
     }
 
     @Test
-    void shouldRecoverPersistedSeqInsideCommitBatchWhenIngressInboxExpired() {
+    void shouldRecoverPersistedSeqInsideCommitBatchOnReplay() {
         Fixture f = new Fixture();
         long agedSendTime = System.currentTimeMillis() - 600_000L;
         Message seeded = message("srv-aged", ChatType.PRIVATE, "u1", "u2", false, agedSendTime);
@@ -197,13 +184,12 @@ class IngressCrossConversationBatchTest {
         assertTrue(failure.isNonRetryable());
         assertEquals(1L, m1.getSeq());
         assertEquals(1L, m2.getSeq());
-        f.inbox.assertCompleted(origB, m1, m2);
-        f.inbox.assertReleased(m3);
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
         assertEquals(List.of("conflict-b", "m1", "m2"),
                 f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
 
         f.listener.onMessage(List.of(m3));
-        f.inbox.assertCompleted(origB, m1, m2, m3);
+        assertEquals(1L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
         assertEquals(List.of("conflict-b", "m1", "m2", "m3"),
                 f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
     }
@@ -227,9 +213,9 @@ class IngressCrossConversationBatchTest {
                 () -> f.listener.onMessage(List.of(m1, m2, conflictingB, m3)));
 
         assertNull(BatchMessageProcessingException.unwrap(systemFailure));
-        f.inbox.assertReleased(m1);
-        f.inbox.assertReleased(m2);
-        f.inbox.assertReleased(m3);
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u1:u2"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u3:u4"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
         assertEquals(List.of("conflict-b"),
                 f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
 
@@ -244,17 +230,16 @@ class IngressCrossConversationBatchTest {
         assertTrue(conflictFailure.isNonRetryable());
         assertEquals(1L, replayM1.getSeq());
         assertEquals(1L, replayM2.getSeq());
-        f.inbox.assertCompleted(origB, replayM1, replayM2);
-        f.inbox.assertReleased(m3);
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
         assertEquals(List.of("conflict-b", "m1", "m2"),
                 f.deliveries.stream().map(d -> d.payload().getServerMsgId()).toList());
 
         f.listener.onMessage(List.of(m3));
-        f.inbox.assertCompleted(origB, replayM1, replayM2, m3);
+        assertEquals(1L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
     }
 
     @Test
-    void shouldIterativelyRecoverNestedPrefixConflictsAndReleaseEachSuffixOnce() {
+    void shouldIterativelyRecoverNestedPrefixConflicts() {
         Fixture f = new Fixture();
         long now = System.currentTimeMillis();
         Message a = message("m-a", ChatType.PRIVATE, "u1", "u2", false, now);
@@ -281,13 +266,11 @@ class IngressCrossConversationBatchTest {
         assertEquals(1, ex.getFailedIndex());
         assertTrue(ex.isNonRetryable());
         assertEquals(List.of("m-a"), f.deliveries.stream().map(x -> x.payload().getServerMsgId()).toList());
-        f.inbox.assertCompleted(a);
-        f.inbox.assertReleased(b);
-        f.inbox.assertReleased(c);
-        f.inbox.assertReleased(d);
+        assertEquals(1L, f.historyRepository.findCommittedMaxSeq("s:u1:u2"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u3:u4"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u5:u6"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u7:u8"));
         verify(f.historyRepository, times(3)).commitBatch(anyList());
-        verify(f.inbox, times(1)).releaseBatch(eq(List.of(inboxKey(c), inboxKey(d))), anyString());
-        verify(f.inbox, times(1)).releaseBatch(eq(List.of(inboxKey(b))), anyString());
     }
 
     @Test
@@ -315,9 +298,9 @@ class IngressCrossConversationBatchTest {
         assertNull(BatchMessageProcessingException.unwrap(ex));
         assertTrue(ex.getMessage().contains("did not strictly decrease"));
         assertTrue(f.deliveries.isEmpty());
-        f.inbox.assertReleased(a);
-        f.inbox.assertReleased(b);
-        f.inbox.assertReleased(c);
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u1:u2"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u3:u4"));
+        assertEquals(0L, f.historyRepository.findCommittedMaxSeq("s:u5:u6"));
     }
 
     private static Message message(
@@ -350,10 +333,6 @@ class IngressCrossConversationBatchTest {
         return message;
     }
 
-    private static String inboxKey(Message message) {
-        return RedisKeys.ingressMessageInbox(MessageSendFingerprint.serverMessageIdHash(message.getServerMsgId()));
-    }
-
     private static final class Fixture {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
@@ -362,7 +341,6 @@ class IngressCrossConversationBatchTest {
         final ConversationStateStore state = mock(ConversationStateStore.class);
         final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final InMemoryHistoryRepo historyRepository = spy(new InMemoryHistoryRepo(this));
-        final StatefulInbox inbox = spy(new StatefulInbox());
         final GroupFanoutPlanner planner = new GroupFanoutPlanner(200, 10, 524288);
         final List<HistoryCommitResult> histories = new ArrayList<>();
         final List<GroupFanoutEvent> fanouts = new ArrayList<>();
@@ -413,7 +391,6 @@ class IngressCrossConversationBatchTest {
                     new DefaultMessagePolicyEngine(),
                     state,
                     writer,
-                    inbox,
                     historyRepository,
                     true);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
@@ -472,70 +449,6 @@ class IngressCrossConversationBatchTest {
                 out.add(res);
             }
             return out;
-        }
-    }
-
-    private static class StatefulInbox implements IngressMessageInboxStore {
-        final Map<String, State> states = new LinkedHashMap<>();
-
-        @Override
-        public List<Claim> claimBatch(List<ClaimRequest> requests, String owner, long now) {
-            List<Claim> claims = new ArrayList<>();
-            for (ClaimRequest request : requests) {
-                State state = states.computeIfAbsent(request.key(), ignored -> new State(request.payloadFingerprint()));
-                ClaimStatus status;
-                if (!state.fingerprint.equals(request.payloadFingerprint())) {
-                    status = ClaimStatus.CONFLICT;
-                } else if (state.completed) {
-                    status = ClaimStatus.COMPLETED;
-                } else {
-                    state.owner = owner;
-                    status = ClaimStatus.ACQUIRED;
-                }
-                claims.add(new Claim(request.key(), status, now + 30_000L));
-            }
-            return claims;
-        }
-
-        @Override
-        public void completeBatch(List<String> keys, String owner) {
-            keys.forEach(key -> {
-                State state = states.get(key);
-                state.completed = true;
-                state.owner = null;
-            });
-        }
-
-        @Override
-        public void releaseBatch(List<String> keys, String owner) {
-            keys.forEach(key -> {
-                State state = states.get(key);
-                if (state != null && owner.equals(state.owner)) {
-                    state.owner = null;
-                }
-            });
-        }
-
-        void assertCompleted(Message... messages) {
-            for (Message message : messages) {
-                State state = states.get(inboxKey(message));
-                assertTrue(state.completed);
-            }
-        }
-
-        void assertReleased(Message message) {
-            State state = states.get(inboxKey(message));
-            assertEquals(null, state.owner);
-        }
-
-        private static final class State {
-            final String fingerprint;
-            String owner;
-            boolean completed;
-
-            State(String fingerprint) {
-                this.fingerprint = fingerprint;
-            }
         }
     }
 }

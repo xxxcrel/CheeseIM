@@ -2,9 +2,6 @@
 cheeseim:
   runtime:
     mode: standalone
-  message-send-inbox:
-    ttl-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_TTL_SECONDS:604800}
-    lease-seconds: ${CHEESEIM_MESSAGE_SEND_INBOX_LEASE_SECONDS:30}
   queue:
     consumer:
       # max-attempts 包含首次调用；需确保总退避跨度大于直推熔断恢复窗口，避免瞬态抖动直接落入 DLT。

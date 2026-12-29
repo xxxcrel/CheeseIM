@@ -29,7 +29,6 @@ import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -55,7 +54,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -343,7 +341,6 @@ class IngressSendRejectionConvergenceTest {
                 new DefaultMessagePolicyEngine(),
                 mock(ConversationStateStore.class),
                 mock(UserMaxSeqPersistenceWriter.class),
-                acquiredInbox(),
                 historyRepo,
                 notifier,
                 false);
@@ -382,19 +379,6 @@ class IngressSendRejectionConvergenceTest {
         options.setNotification(false);
         msg.setOptions(options);
         return msg;
-    }
-
-    private static IngressMessageInboxStore acquiredInbox() {
-        IngressMessageInboxStore inbox = mock(IngressMessageInboxStore.class);
-        when(inbox.claimBatch(anyList(), anyString(), anyLong())).thenAnswer(inv -> {
-            List<IngressMessageInboxStore.ClaimRequest> requests = inv.getArgument(0);
-            long leaseUntil = inv.<Long>getArgument(2) + 30_000L;
-            return requests.stream()
-                    .map(r -> new IngressMessageInboxStore.Claim(
-                            r.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, leaseUntil))
-                    .toList();
-        });
-        return inbox;
     }
 
     private static MessageHistoryRepository stubSequentialRepo() {

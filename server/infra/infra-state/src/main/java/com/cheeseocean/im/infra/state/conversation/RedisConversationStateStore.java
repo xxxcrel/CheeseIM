@@ -24,7 +24,9 @@ import java.util.function.Function;
 /**
  * 基于 Redis 的会话热水位状态存储。
  *
- * <p>活跃会话水位（{@code uc:*} 与 {@code conv:maxSeq:*}）默认携带 7 天 TTL，冷读缺失时回源主存储；
+ * <p>单用户单会话状态收敛于单 HASH {@code uc:s:<userId>:<conversationId>}（字段 {@code r}=readSeq、
+ * {@code m}=maxSeq、{@code u}=unread），天然单槽零 {@code CROSSSLOT}；活跃会话水位
+ * （{@code uc:s:*} 与 {@code conv:maxSeq:*}）默认携带 7 天 TTL，冷读缺失时回源主存储；
  * {@code conv:view_ready:*} 独立使用较短 TTL（默认 600 秒），配合删除预占位 {@code DEL:*}、
  * 冷未命中探针 {@code P:*} 与版本化 CAS 防止陈旧就绪态长期驻留。</p>
  *
@@ -39,6 +41,10 @@ public class RedisConversationStateStore implements ConversationStateStore {
     /** 删除事务进行中预占位令牌与冷未命中探针令牌的短 TTL 上限（30 秒 / 60 秒）。 */
     static final long DELETE_PENDING_TTL_SECONDS = 30L;
     static final long PROBE_TOKEN_TTL_SECONDS = 60L;
+
+    static final String FIELD_READ_SEQ = "r";
+    static final String FIELD_MAX_SEQ = "m";
+    static final String FIELD_UNREAD = "u";
 
     private static final DefaultRedisScript<List<?>> ADVANCE_READ_STATE_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(advanceReadStateLua());
@@ -70,27 +76,21 @@ public class RedisConversationStateStore implements ConversationStateStore {
             return curSeq
             """, Long.class);
     private static final DefaultRedisScript<Long> ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT = new DefaultRedisScript<>("""
-            local maxKey = KEYS[1]
-            local unreadKey = KEYS[2]
+            local stateKey = KEYS[1]
             local requested = tonumber(ARGV[1]) or 0
             local ttlSeconds = tonumber(ARGV[2]) or 0
             local minBatchSeq = tonumber(ARGV[3]) or 0
-            local rawMax = redis.call('GET', maxKey)
+            local vals = redis.call('HMGET', stateKey, 'm', 'u')
+            local rawMax = vals[1]
+            local rawUnread = vals[2]
             local current = tonumber(rawMax) or 0
-            local rawUnread = redis.call('GET', unreadKey)
             if requested <= current then
-                if ttlSeconds > 0 then
-                    redis.call('EXPIRE', maxKey, ttlSeconds)
-                    if rawUnread ~= false and rawUnread ~= nil then
-                        redis.call('EXPIRE', unreadKey, ttlSeconds)
-                    end
+                if ttlSeconds > 0 and redis.call('EXISTS', stateKey) == 1 then
+                    redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 return current
             end
-            redis.call('SET', maxKey, requested)
-            if ttlSeconds > 0 then
-                redis.call('EXPIRE', maxKey, ttlSeconds)
-            end
+            redis.call('HSET', stateKey, 'm', requested)
             local delta = 0
             for i = 4, #ARGV do
                 local seq = tonumber(ARGV[i]) or 0
@@ -100,18 +100,15 @@ public class RedisConversationStateStore implements ConversationStateStore {
             end
             if rawUnread ~= false and rawUnread ~= nil then
                 if delta > 0 then
-                    redis.call('INCRBY', unreadKey, delta)
-                end
-                if ttlSeconds > 0 then
-                    redis.call('EXPIRE', unreadKey, ttlSeconds)
+                    redis.call('HINCRBY', stateKey, 'u', delta)
                 end
             elseif rawMax == false or rawMax == nil then
                 if minBatchSeq == 1 then
-                    redis.call('SET', unreadKey, delta)
-                    if ttlSeconds > 0 then
-                        redis.call('EXPIRE', unreadKey, ttlSeconds)
-                    end
+                    redis.call('HSET', stateKey, 'u', delta)
                 end
+            end
+            if ttlSeconds > 0 then
+                redis.call('EXPIRE', stateKey, ttlSeconds)
             end
             return requested
             """, Long.class);
@@ -129,34 +126,36 @@ public class RedisConversationStateStore implements ConversationStateStore {
             return current
             """, Long.class);
     private static final DefaultRedisScript<Long> WARM_UNREAD_STATE_SCRIPT = new DefaultRedisScript<>("""
-            local readKey = KEYS[1]
-            local maxKey = KEYS[2]
-            local unreadKey = KEYS[3]
+            local stateKey = KEYS[1]
             local expectedReadSeq = tonumber(ARGV[1]) or 0
             local expectedMaxSeq = tonumber(ARGV[2]) or 0
             local exactUnread = tonumber(ARGV[3]) or 0
             local ttlSeconds = tonumber(ARGV[4]) or 0
-            local currentRead = tonumber(redis.call('GET', readKey)) or 0
-            local currentMax = tonumber(redis.call('GET', maxKey)) or 0
+            local vals = redis.call('HMGET', stateKey, 'r', 'm')
+            local rawRead = vals[1]
+            local rawMax = vals[2]
+            local currentRead = tonumber(rawRead) or 0
+            local currentMax = tonumber(rawMax) or 0
             if currentMax > expectedMaxSeq or currentRead > expectedReadSeq then
                 return 0
             end
-            if expectedReadSeq > currentRead then
-                redis.call('SET', readKey, expectedReadSeq)
-            end
-            if expectedMaxSeq > currentMax then
-                redis.call('SET', maxKey, expectedMaxSeq)
-            end
+            local nextRead = currentRead
+            if expectedReadSeq > nextRead then nextRead = expectedReadSeq end
+            local nextMax = currentMax
+            if expectedMaxSeq > nextMax then nextMax = expectedMaxSeq end
             if exactUnread < 0 then exactUnread = 0 end
-            redis.call('SET', unreadKey, exactUnread)
+            local args = {'u', exactUnread}
+            if nextRead > 0 or (rawRead ~= false and rawRead ~= nil) then
+                table.insert(args, 'r')
+                table.insert(args, nextRead)
+            end
+            if nextMax > 0 or (rawMax ~= false and rawMax ~= nil) then
+                table.insert(args, 'm')
+                table.insert(args, nextMax)
+            end
+            redis.call('HSET', stateKey, unpack(args))
             if ttlSeconds > 0 then
-                if expectedReadSeq > 0 or currentRead > 0 then
-                    redis.call('EXPIRE', readKey, ttlSeconds)
-                end
-                if expectedMaxSeq > 0 or currentMax > 0 then
-                    redis.call('EXPIRE', maxKey, ttlSeconds)
-                end
-                redis.call('EXPIRE', unreadKey, ttlSeconds)
+                redis.call('EXPIRE', stateKey, ttlSeconds)
             end
             return 1
             """, Long.class);
@@ -388,7 +387,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public void setUserMaxSeq(String userId, String conversationId, long seq) {
-        setWithOptionalTtl(RedisKeys.userMaxSeq(userId, conversationId), String.valueOf(seq));
+        setHashFieldWithOptionalTtl(RedisKeys.userConvState(userId, conversationId), FIELD_MAX_SEQ, String.valueOf(seq));
     }
 
     @Override
@@ -401,7 +400,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
         List<String> args = seqAwareAdvanceArgs(maxSeq, minBatchSeq, unreadSeqs);
         redisTemplate.execute(
                 ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT,
-                List.of(RedisKeys.userMaxSeq(userId, conversationId), RedisKeys.userUnread(userId, conversationId)),
+                List.of(RedisKeys.userConvState(userId, conversationId)),
                 args.toArray(Object[]::new));
     }
 
@@ -415,9 +414,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             if (update == null || update.userId() == null || update.conversationId() == null) {
                 continue;
             }
-            List<String> keys = List.of(
-                    RedisKeys.userMaxSeq(update.userId(), update.conversationId()),
-                    RedisKeys.userUnread(update.userId(), update.conversationId()));
+            List<String> keys = List.of(RedisKeys.userConvState(update.userId(), update.conversationId()));
             invocations.add(new LuaInvocation(
                     keys,
                     seqAwareAdvanceArgs(update.maxSeq(), update.minBatchSeq(), update.unreadSeqs())));
@@ -430,7 +427,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public Long getUserMaxSeq(String userId, String conversationId) {
-        return parseLong(redisTemplate.opsForValue().get(RedisKeys.userMaxSeq(userId, conversationId)));
+        return parseLong(getHashFieldValue(RedisKeys.userConvState(userId, conversationId), FIELD_MAX_SEQ));
     }
 
     @Override
@@ -438,17 +435,17 @@ public class RedisConversationStateStore implements ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        return batchGetLongs(conversationIds, convId -> RedisKeys.userMaxSeq(userId, convId));
+        return batchGetHashFieldLongs(conversationIds, convId -> RedisKeys.userConvState(userId, convId), FIELD_MAX_SEQ);
     }
 
     @Override
     public void setUserReadSeq(String userId, String conversationId, long seq) {
-        setWithOptionalTtl(RedisKeys.userReadSeq(userId, conversationId), String.valueOf(seq));
+        setHashFieldWithOptionalTtl(RedisKeys.userConvState(userId, conversationId), FIELD_READ_SEQ, String.valueOf(seq));
     }
 
     @Override
     public Long getUserReadSeq(String userId, String conversationId) {
-        return parseLong(redisTemplate.opsForValue().get(RedisKeys.userReadSeq(userId, conversationId)));
+        return parseLong(getHashFieldValue(RedisKeys.userConvState(userId, conversationId), FIELD_READ_SEQ));
     }
 
     @Override
@@ -456,7 +453,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        return batchGetLongs(conversationIds, convId -> RedisKeys.userReadSeq(userId, convId));
+        return batchGetHashFieldLongs(conversationIds, convId -> RedisKeys.userConvState(userId, convId), FIELD_READ_SEQ);
     }
 
     @Override
@@ -477,10 +474,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             long knownReadSeq,
             long knownMaxSeq,
             Integer exactUnreadAfterRead) {
-        List<String> keys = List.of(
-                RedisKeys.userReadSeq(userId, conversationId),
-                RedisKeys.userMaxSeq(userId, conversationId),
-                RedisKeys.userUnread(userId, conversationId));
+        List<String> keys = List.of(RedisKeys.userConvState(userId, conversationId));
         List<?> result = exactUnreadAfterRead == null
                 ? redisTemplate.execute(
                         ADVANCE_READ_STATE_SCRIPT,
@@ -513,10 +507,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             long requestedReadSeq,
             long knownReadSeq,
             long knownMaxSeq) {
-        List<String> keys = List.of(
-                RedisKeys.userReadSeq(userId, conversationId),
-                RedisKeys.userMaxSeq(userId, conversationId),
-                RedisKeys.userUnread(userId, conversationId));
+        List<String> keys = List.of(RedisKeys.userConvState(userId, conversationId));
         List<?> result = redisTemplate.execute(
                 ADVANCE_READ_SEQ_ONLY_SCRIPT,
                 keys,
@@ -535,8 +526,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public void incrementUnread(String userId, String conversationId) {
-        String key = RedisKeys.userUnread(userId, conversationId);
-        redisTemplate.opsForValue().increment(key);
+        String key = RedisKeys.userConvState(userId, conversationId);
+        redisTemplate.opsForHash().increment(key, FIELD_UNREAD, 1L);
         if (ttlSeconds > 0L) {
             redisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
         }
@@ -550,7 +541,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public Integer getUnreadOrNull(String userId, String conversationId) {
-        Long value = parseLong(redisTemplate.opsForValue().get(RedisKeys.userUnread(userId, conversationId)));
+        Long value = parseLong(getHashFieldValue(RedisKeys.userConvState(userId, conversationId), FIELD_UNREAD));
         return value == null ? null : (int) Math.min(Integer.MAX_VALUE, Math.max(0L, value));
     }
 
@@ -559,7 +550,8 @@ public class RedisConversationStateStore implements ConversationStateStore {
         if (userId == null || conversationIds == null || conversationIds.isEmpty()) {
             return Map.of();
         }
-        Map<String, Long> raw = batchGetLongs(conversationIds, convId -> RedisKeys.userUnread(userId, convId));
+        Map<String, Long> raw = batchGetHashFieldLongs(
+                conversationIds, convId -> RedisKeys.userConvState(userId, convId), FIELD_UNREAD);
         if (raw.isEmpty()) {
             return Map.of();
         }
@@ -599,6 +591,36 @@ public class RedisConversationStateStore implements ConversationStateStore {
         return result;
     }
 
+    private Map<String, Long> batchGetHashFieldLongs(
+            List<String> conversationIds,
+            Function<String, String> keyBuilder,
+            String field) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinctIds = new ArrayList<>(conversationIds.size());
+        List<String> keys = new ArrayList<>(conversationIds.size());
+        Set<String> seen = new HashSet<>(conversationIds.size());
+        for (String convId : conversationIds) {
+            if (convId != null && seen.add(convId)) {
+                distinctIds.add(convId);
+                keys.add(keyBuilder.apply(convId));
+            }
+        }
+        if (keys.isEmpty()) {
+            return Map.of();
+        }
+        List<String> values = RedisClusterSafeBatchExecutor.executeHashFieldGets(redisTemplate, keys, field);
+        Map<String, Long> result = new LinkedHashMap<>(distinctIds.size());
+        for (int i = 0; i < distinctIds.size() && i < values.size(); i++) {
+            Long parsed = parseLong(values.get(i));
+            if (parsed != null) {
+                result.put(distinctIds.get(i), parsed);
+            }
+        }
+        return result;
+    }
+
     @Override
     public void warmUnreadState(
             String userId,
@@ -608,10 +630,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
             int exactUnread) {
         redisTemplate.execute(
                 WARM_UNREAD_STATE_SCRIPT,
-                List.of(
-                        RedisKeys.userReadSeq(userId, conversationId),
-                        RedisKeys.userMaxSeq(userId, conversationId),
-                        RedisKeys.userUnread(userId, conversationId)),
+                List.of(RedisKeys.userConvState(userId, conversationId)),
                 String.valueOf(Math.max(0L, expectedReadSeq)),
                 String.valueOf(Math.max(0L, expectedMaxSeq)),
                 String.valueOf(Math.max(0, exactUnread)),
@@ -620,7 +639,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     @Override
     public void invalidateUnread(String userId, String conversationId) {
-        redisTemplate.delete(RedisKeys.userUnread(userId, conversationId));
+        redisTemplate.opsForHash().delete(RedisKeys.userConvState(userId, conversationId), FIELD_UNREAD);
     }
 
     @Override
@@ -631,23 +650,24 @@ public class RedisConversationStateStore implements ConversationStateStore {
         List<String> keys = new ArrayList<>(userIds.size());
         for (String userId : userIds) {
             if (userId != null && !userId.isBlank()) {
-                keys.add(RedisKeys.userUnread(userId, conversationId));
+                keys.add(RedisKeys.userConvState(userId, conversationId));
             }
         }
         if (keys.isEmpty()) {
             return;
         }
         if (keys.size() == 1) {
-            redisTemplate.delete(keys.get(0));
+            redisTemplate.opsForHash().delete(keys.get(0), FIELD_UNREAD);
             return;
         }
-        RedisClusterSafeBatchExecutor.executeDeletes(redisTemplate, keys);
+        RedisClusterSafeBatchExecutor.executeHashFieldDeletes(redisTemplate, keys, FIELD_UNREAD);
     }
 
     @Override
     public void setUnread(String userId, String conversationId, int unreadCount) {
-        setWithOptionalTtl(
-                RedisKeys.userUnread(userId, conversationId),
+        setHashFieldWithOptionalTtl(
+                RedisKeys.userConvState(userId, conversationId),
+                FIELD_UNREAD,
                 String.valueOf(Math.max(unreadCount, 0)));
     }
 
@@ -862,12 +882,15 @@ public class RedisConversationStateStore implements ConversationStateStore {
         return args;
     }
 
-    private void setWithOptionalTtl(String key, String value) {
+    private void setHashFieldWithOptionalTtl(String key, String field, String value) {
+        redisTemplate.opsForHash().put(key, field, value);
         if (ttlSeconds > 0L) {
-            redisTemplate.opsForValue().set(key, value, Duration.ofSeconds(ttlSeconds));
-        } else {
-            redisTemplate.opsForValue().set(key, value);
+            redisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
         }
+    }
+
+    private String getHashFieldValue(String key, String field) {
+        return decodeStringValue(redisTemplate.opsForHash().get(key, field));
     }
 
     private Long parseLong(String value) {
@@ -901,15 +924,13 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     private static String advanceReadSeqOnlyLua() {
         return """
-                local readKey = KEYS[1]
-                local maxKey = KEYS[2]
-                local unreadKey = KEYS[3]
+                local stateKey = KEYS[1]
                 local requestedReadSeq = tonumber(ARGV[1]) or 0
                 local knownReadSeq = tonumber(ARGV[2]) or 0
                 local knownMaxSeq = tonumber(ARGV[3]) or 0
                 local ttlSeconds = tonumber(ARGV[4]) or 0
 
-                local currentReadSeq = tonumber(redis.call('GET', readKey)) or knownReadSeq
+                local currentReadSeq = tonumber(redis.call('HGET', stateKey, 'r')) or knownReadSeq
                 if currentReadSeq < knownReadSeq then currentReadSeq = knownReadSeq end
 
                 local nextReadSeq = requestedReadSeq
@@ -918,11 +939,10 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 local changed = 0
                 if nextReadSeq > currentReadSeq then changed = 1 end
 
-                redis.call('SET', readKey, nextReadSeq)
-                redis.call('DEL', maxKey)
-                redis.call('DEL', unreadKey)
+                redis.call('HSET', stateKey, 'r', nextReadSeq)
+                redis.call('HDEL', stateKey, 'm', 'u')
                 if ttlSeconds > 0 then
-                    redis.call('EXPIRE', readKey, ttlSeconds)
+                    redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 local remaining = 0
                 if knownMaxSeq > nextReadSeq then
@@ -934,18 +954,17 @@ public class RedisConversationStateStore implements ConversationStateStore {
 
     private static String advanceReadStateLua() {
         return """
-                local readKey = KEYS[1]
-                local maxKey = KEYS[2]
-                local unreadKey = KEYS[3]
+                local stateKey = KEYS[1]
                 local requestedReadSeq = tonumber(ARGV[1]) or 0
                 local knownReadSeq = tonumber(ARGV[2]) or 0
                 local knownMaxSeq = tonumber(ARGV[3]) or 0
                 local ttlSeconds = tonumber(ARGV[4]) or 0
                 local exactUnread = tonumber(ARGV[5])
 
-                local currentReadSeq = tonumber(redis.call('GET', readKey)) or knownReadSeq
+                local vals = redis.call('HMGET', stateKey, 'r', 'm', 'u')
+                local currentReadSeq = tonumber(vals[1]) or knownReadSeq
                 if currentReadSeq < knownReadSeq then currentReadSeq = knownReadSeq end
-                local currentMaxSeq = tonumber(redis.call('GET', maxKey)) or knownMaxSeq
+                local currentMaxSeq = tonumber(vals[2]) or knownMaxSeq
                 if currentMaxSeq < knownMaxSeq then currentMaxSeq = knownMaxSeq end
 
                 local nextReadSeq = requestedReadSeq
@@ -954,8 +973,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 local changed = 0
                 if nextReadSeq > currentReadSeq then changed = 1 end
 
-                local rawUnread = redis.call('GET', unreadKey)
-                local storedUnread = tonumber(rawUnread)
+                local storedUnread = tonumber(vals[3])
                 local unread = storedUnread or 0
                 local writeUnread = false
                 local deleteUnread = false
@@ -983,19 +1001,16 @@ public class RedisConversationStateStore implements ConversationStateStore {
                     end
                 end
 
-                redis.call('SET', readKey, nextReadSeq)
-                redis.call('SET', maxKey, currentMaxSeq)
-                if deleteUnread then
-                    redis.call('DEL', unreadKey)
-                elseif writeUnread then
-                    redis.call('SET', unreadKey, unread)
+                if writeUnread then
+                    redis.call('HSET', stateKey, 'r', nextReadSeq, 'm', currentMaxSeq, 'u', unread)
+                else
+                    redis.call('HSET', stateKey, 'r', nextReadSeq, 'm', currentMaxSeq)
+                    if deleteUnread then
+                        redis.call('HDEL', stateKey, 'u')
+                    end
                 end
                 if ttlSeconds > 0 then
-                    redis.call('EXPIRE', readKey, ttlSeconds)
-                    redis.call('EXPIRE', maxKey, ttlSeconds)
-                    if not deleteUnread and (writeUnread or storedUnread ~= nil) then
-                        redis.call('EXPIRE', unreadKey, ttlSeconds)
-                    end
+                    redis.call('EXPIRE', stateKey, ttlSeconds)
                 end
                 return {nextReadSeq, unread, changed}
                 """;

@@ -20,7 +20,6 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -99,7 +98,6 @@ class IngressEventListenerTest {
                 new DefaultMessagePolicyEngine(),
                 stateStore,
                 writer,
-                inboxStore(),
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -375,7 +373,6 @@ class IngressEventListenerTest {
                         new GroupFanoutPlanner(500, 10, 524288)),
                 groupMembershipFacade,
                 new DefaultMessagePolicyEngine(),
-                inboxStore(),
                 historyRepository,
                 conversationService);
     }
@@ -408,21 +405,6 @@ class IngressEventListenerTest {
             return results;
         });
         return repo;
-    }
-
-    private static IngressMessageInboxStore inboxStore() {
-        IngressMessageInboxStore store = mock(IngressMessageInboxStore.class);
-        when(store.claimBatch(anyList(), anyString(), anyLong())).thenAnswer(invocation -> {
-            List<IngressMessageInboxStore.ClaimRequest> requests = invocation.getArgument(0);
-            long leaseUntil = invocation.<Long>getArgument(2) + 30_000L;
-            return requests.stream()
-                    .map(request -> new IngressMessageInboxStore.Claim(
-                            request.key(),
-                            IngressMessageInboxStore.ClaimStatus.ACQUIRED,
-                            leaseUntil))
-                    .toList();
-        });
-        return store;
     }
 
     private static Message singleMessage() {

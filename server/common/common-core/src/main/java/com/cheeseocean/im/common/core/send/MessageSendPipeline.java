@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
@@ -17,16 +16,13 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionServic
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.ops.OpsEmergencyGuard;
-import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
-import com.cheeseocean.im.common.core.util.IdGenerator;
 
 import java.util.List;
 import java.util.Objects;
@@ -44,14 +40,13 @@ import java.util.function.Supplier;
  * {@code MessageSender} RPC（承接 S2S 代发与系统通知）。
  *
  * <p>核心不变量：仅依赖 common-core port，不耦合任何存储引擎或中间件具体实现；
- * 严格执行 send-inbox 幂等、远期持久映射恢复、权限聚合校验、broker ACK 后标记 accepted。</p>
+ * 严格执行确定性消息身份计算、远期持久映射恢复、内容过滤与权限聚合校验，并在拿到 broker ACK 后返回受理结果。</p>
  *
  * @author xxxcrel
  */
 public class MessageSendPipeline {
 
     private final IngressMessagePublisher ingressMessagePublisher;
-    private final MessageSendInboxStore messageSendInboxStore;
     private final MessageHistoryRepository messageHistoryRepository;
     private final Supplier<MessageSendPermissionService> messageSendPermissionSupplier;
     private final Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier;
@@ -60,7 +55,6 @@ public class MessageSendPipeline {
 
     private MessageSendPipeline(
             IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
@@ -68,8 +62,6 @@ public class MessageSendPipeline {
             OpsEmergencyGuard emergencyGuard) {
         this.ingressMessagePublisher = Objects.requireNonNull(
                 ingressMessagePublisher, "ingressMessagePublisher must not be null");
-        this.messageSendInboxStore = Objects.requireNonNull(
-                messageSendInboxStore, "messageSendInboxStore must not be null");
         this.messageHistoryRepository = messageHistoryRepository;
         this.messageSendPermissionSupplier = messageSendPermissionSupplier;
         this.groupMessageSendPermissionSupplier = groupMessageSendPermissionSupplier;
@@ -80,19 +72,17 @@ public class MessageSendPipeline {
     /**
      * 构造网关模式发送管线。
      *
-     * <p>网关节点不直连 {@link MessageHistoryRepository}；Redis send-inbox 过期后的远期幂等
-     * 由确定性 {@code serverMsgId} 与下游历史存储唯一索引共同兜底。</p>
+     * <p>网关节点不直连 {@link MessageHistoryRepository}；幂等与载荷冲突检测由确定性
+     * {@code serverMsgId}、{@code payloadFingerprint} 与下游历史存储唯一索引共同收敛。</p>
      */
     public static MessageSendPipeline forGateway(
             IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
             MessageContentFilter messageContentFilter,
             OpsEmergencyGuard emergencyGuard) {
         return new MessageSendPipeline(
                 ingressMessagePublisher,
-                messageSendInboxStore,
                 null,
                 messageSendPermissionSupplier,
                 groupMessageSendPermissionSupplier,
@@ -103,12 +93,11 @@ public class MessageSendPipeline {
     /**
      * 构造 S2S / 远期历史恢复模式发送管线。
      *
-     * <p>要求显式装配 {@link MessageHistoryRepository}，在 Redis send-inbox 过期后回查持久映射，
-     * 复用既有 {@code serverMsgId} 并检测载荷冲突。</p>
+     * <p>要求显式装配 {@link MessageHistoryRepository}，在入队前先回查持久映射，
+     * 复用既有 {@code serverMsgId} 与 {@code sendTime} 并检测载荷冲突。</p>
      */
     public static MessageSendPipeline forDurableRecovery(
             IngressMessagePublisher ingressMessagePublisher,
-            MessageSendInboxStore messageSendInboxStore,
             MessageHistoryRepository messageHistoryRepository,
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
@@ -119,7 +108,6 @@ public class MessageSendPipeline {
                 "messageHistoryRepository must not be null for durable recovery mode");
         return new MessageSendPipeline(
                 ingressMessagePublisher,
-                messageSendInboxStore,
                 messageHistoryRepository,
                 messageSendPermissionSupplier,
                 groupMessageSendPermissionSupplier,
@@ -153,10 +141,9 @@ public class MessageSendPipeline {
                 ingressMessagePublisher.publish(ready.message());
             } catch (RuntimeException exception) {
                 result = failureResult(exception, OpsConstants.RESULT_QUEUE_FAILED);
-                releaseAfterFailure(ready.inboxKey(), ready.ownerToken(), exception);
                 throw exception;
             }
-            SendMessageResp resp = markAcceptedAndBuildResp(ready);
+            SendMessageResp resp = buildAcceptedAfterBrokerAck(ready);
             result = sendResult(resp);
             return resp;
         } catch (RuntimeException exception) {
@@ -168,8 +155,8 @@ public class MessageSendPipeline {
     }
 
     /**
-     * 异步发送消息：前置幂等抢占与权限校验仍在调用方线程顺序完成（保证同连接入队 FIFO），
-     * 仅将入口队列写入与 broker ACK 后的 accepted 落盘解耦为非阻塞 Future。
+     * 异步发送消息：前置身份计算、内容过滤与权限校验在调用方线程顺序完成（保证同连接入队 FIFO），
+     * 仅将入口队列写入与 broker ACK 后的响应构造解耦为非阻塞 Future。
      *
      * <p><b>入参所有权契约：</b>管线会原地覆写 {@code req.getMsg()} 上的服务端权威字段
      * （{@code serverMsgId}、{@code sendTime}、{@code createTime}、{@code conversationId}、
@@ -185,7 +172,7 @@ public class MessageSendPipeline {
     }
 
     /**
-     * 全链路异步发送消息：当提供独立 {@code prepareExecutor} 时，将前置 Redis inbox 抢占与权限校验
+     * 全链路异步发送消息：当提供独立 {@code prepareExecutor} 时，将前置过滤与权限校验
      * 从网关分片线程卸载至独立有界执行池，避免下游 RPC 抖动引发同分片队头阻塞。
      *
      * <p><b>入参所有权契约：</b>管线会在 {@code prepareExecutor} 与发布链路中原地覆写
@@ -231,13 +218,11 @@ public class MessageSendPipeline {
             publishFuture = ingressMessagePublisher.publishAsync(ready.message());
         } catch (RuntimeException exception) {
             failureResult.set(OpsConstants.RESULT_QUEUE_FAILED);
-            releaseAfterFailure(ready.inboxKey(), ready.ownerToken(), exception);
             return CompletableFuture.failedFuture(exception);
         }
         if (publishFuture.isDone()) {
             return publishFuture.handle((ignored, throwable) -> finalizeAfterPublish(throwable, ready, failureResult));
         }
-        // broker ACK 回调默认跑在队列 producer I/O 线程，必须切到 completionExecutor 避免 Redis 往返阻塞全节点 MQ 吞吐。
         Executor executor = completionExecutor != null ? completionExecutor : Runnable::run;
         return publishFuture.handleAsync(
                 (ignored, throwable) -> finalizeAfterPublish(throwable, ready, failureResult), executor);
@@ -246,16 +231,15 @@ public class MessageSendPipeline {
     /**
      * 按固定时序执行发送前置编排：
      * <ol>
-     *   <li>输入校验与清理</li>
-     *   <li>规范身份与静态指纹</li>
-     *   <li>send-inbox 抢占</li>
-     *   <li>远期持久映射恢复</li>
-     *   <li>动态权限与内容策略</li>
+     *   <li>输入校验与紧急开关清理</li>
+     *   <li>规范身份、静态指纹、确定性 {@code serverMsgId} 与服务端时间戳</li>
+     *   <li>远期持久映射恢复（仅 durable recovery 模式）</li>
+     *   <li>内容过滤与权限校验</li>
      *   <li>待发布封装</li>
      * </ol>
      */
     private PreparedSend prepareSend(SendMessageReq req) {
-        // 1. 输入校验与清理
+        // 1. 输入校验与紧急开关清理
         Message msg = req == null ? null : req.getMsg();
         SendMessageResp validationRejection = validateAndSanitizeInput(msg);
         if (validationRejection != null) {
@@ -263,76 +247,31 @@ public class MessageSendPipeline {
         }
         MessageOptions options = MessageOptionPolicy.fillDefaultOptions(msg);
 
-        // 2. 规范身份与静态指纹
+        // 2. 规范身份、静态指纹、确定性 serverMsgId 与服务端时间戳
         SendIdentity identity = resolveIdentityAndFingerprint(msg);
         if (identity == null) {
             return new ImmediateResult(rejectedResp(msg, ErrorCode.INVALID_PARAM));
         }
+        long nowMillis = System.currentTimeMillis();
+        msg.setServerMsgId(identity.serverMsgId());
+        msg.setSendTime(nowMillis);
+        msg.setCreateTime(nowMillis);
 
-        // 3. send-inbox 抢占
-        String ownerToken = IdGenerator.generateUUID();
-        boolean defaultOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
-        boolean inlineOfflinePushSupported = messageSendInboxStore.supportsInlineOfflinePushClaim();
-        MessageSendInboxStore.Claim claim = claimInbox(
-                identity, ownerToken, defaultOfflinePush, inlineOfflinePushSupported);
-
-        // 同身份不同载荷指纹，拒绝客户端复用旧 clientMsgId 篡改内容。
-        if (claim.status() == MessageSendInboxStore.ClaimStatus.CONFLICT) {
-            msg.setServerMsgId(null);
-            return new ImmediateResult(rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT));
-        }
-
-        msg.setServerMsgId(claim.serverMsgId());
-        // 客户端时间不参与撤回窗口和历史排序真相；重试继续使用首次 claim 固定的服务端时间。
-        msg.setSendTime(claim.createdAt());
-        msg.setCreateTime(claim.createdAt());
-
-        // send-inbox 已确认受理（BROKER_ACCEPTED，不等于历史库已提交），直接幂等返回既有 serverMsgId 与受理时间。
-        if (claim.status() == MessageSendInboxStore.ClaimStatus.ACCEPTED) {
-            return new ImmediateResult(acceptedResp(msg, claim.acceptedAt()));
-        }
-        // 前序请求仍在有效租约内执行，拒绝并发重复受理。
-        if (claim.status() == MessageSendInboxStore.ClaimStatus.IN_PROGRESS) {
-            return new ImmediateResult(rejectedResp(msg, ErrorCode.MESSAGE_IN_PROGRESS));
-        }
-
-        // 4. 远期持久映射恢复（仅 durable recovery 模式装配 messageHistoryRepository）
+        // 3. 远期持久映射恢复（仅 durable recovery 模式装配 messageHistoryRepository）
         SendMessageResp durableReplayResp = tryRecoverFromDurableMapping(
-                msg, identity.conversationId(), identity.inboxKey(), identity.payloadFingerprint(), ownerToken);
+                msg, identity.conversationId(), identity.payloadFingerprint());
         if (durableReplayResp != null) {
             return new ImmediateResult(durableReplayResp);
         }
 
-        // 5. 动态权限与内容策略
-        Boolean effectiveOfflinePush = claim.effectiveOfflinePush();
-        // 首次允许结果会固定有效推送策略；租约恢复复用该结果，不让动态配置变化改写同一消息。
-        if (effectiveOfflinePush == null) {
-            ImmediateResult blocked = evaluateContentAndPermission(
-                    msg, identity.conversationId(), identity.inboxKey(), options, ownerToken);
-            if (blocked != null) {
-                return blocked;
-            }
-            boolean resolvedOfflinePush = Boolean.TRUE.equals(options.getNeedOfflinePush());
-            try {
-                // 支持内联默认推送策略且权限决策未改写默认值时，免去第二次 Redis Lua 往返。
-                if (inlineOfflinePushSupported && resolvedOfflinePush == defaultOfflinePush) {
-                    effectiveOfflinePush = resolvedOfflinePush;
-                } else {
-                    effectiveOfflinePush = messageSendInboxStore.bindEffectiveOfflinePush(
-                            identity.inboxKey(),
-                            ownerToken,
-                            resolvedOfflinePush);
-                }
-            } catch (RuntimeException exception) {
-                releaseAfterFailure(identity.inboxKey(), ownerToken, exception);
-                throw exception;
-            }
+        // 4. 内容过滤与权限校验
+        ImmediateResult blocked = evaluateContentAndPermission(msg, identity.conversationId(), options);
+        if (blocked != null) {
+            return blocked;
         }
-        options.setNeedOfflinePush(effectiveOfflinePush);
 
-        // 6. 待发布封装
-        return new ReadyToPublish(
-                msg, identity.inboxKey(), identity.payloadFingerprint(), claim.serverMsgId(), ownerToken);
+        // 5. 待发布封装
+        return new ReadyToPublish(msg);
     }
 
     private SendMessageResp validateAndSanitizeInput(Message msg) {
@@ -371,93 +310,46 @@ public class MessageSendPipeline {
         String payloadFingerprint = MessageSendFingerprint.payload(msg);
         msg.setPayloadFingerprint(payloadFingerprint);
         msg.setConversationId(conversationId);
-        String identityHash = MessageSendFingerprint.identity(
+        String serverMsgId = MessageSendFingerprint.deterministicServerMsgId(
                 msg.getSenderId(),
                 conversationId,
                 msg.getClientMsgId());
-        String inboxKey = RedisKeys.messageSendInbox(identityHash);
-        String proposedServerMsgId = MessageSendFingerprint.deterministicServerMsgId(
-                msg.getSenderId(),
-                conversationId,
-                msg.getClientMsgId());
-        return new SendIdentity(conversationId, payloadFingerprint, inboxKey, proposedServerMsgId);
-    }
-
-    private MessageSendInboxStore.Claim claimInbox(
-            SendIdentity identity,
-            String ownerToken,
-            boolean defaultOfflinePush,
-            boolean inlineOfflinePushSupported) {
-        // ownerToken 标识本轮受理执行权租约（非 serverMsgId 租约），用于防止并发重试双写与卡顿旧线程误释放新租约。
-        long nowMillis = System.currentTimeMillis();
-        return inlineOfflinePushSupported
-                ? messageSendInboxStore.claim(
-                        identity.inboxKey(),
-                        identity.payloadFingerprint(),
-                        identity.proposedServerMsgId(),
-                        ownerToken,
-                        nowMillis,
-                        defaultOfflinePush)
-                : messageSendInboxStore.claim(
-                        identity.inboxKey(),
-                        identity.payloadFingerprint(),
-                        identity.proposedServerMsgId(),
-                        ownerToken,
-                        nowMillis);
+        return new SendIdentity(conversationId, payloadFingerprint, serverMsgId);
     }
 
     private ImmediateResult evaluateContentAndPermission(
             Message msg,
             String conversationId,
-            String inboxKey,
-            MessageOptions options,
-            String ownerToken) {
-        try {
-            if (messageContentFilter != null) {
-                MessageContentFilter.FilterDecision decision =
-                        messageContentFilter.evaluate(msg, conversationId);
-                if (decision != null && decision.isBlocked()) {
-                    messageSendInboxStore.release(inboxKey, ownerToken);
-                    msg.setServerMsgId(null);
-                    return new ImmediateResult(rejectedResp(msg, ErrorCode.MSG_CONTENT_BLOCKED));
-                }
-            }
-            SendMessageResp blocked = checkMessagePermission(msg, conversationId, options);
-            if (blocked != null) {
-                messageSendInboxStore.release(inboxKey, ownerToken);
+            MessageOptions options) {
+        if (messageContentFilter != null) {
+            MessageContentFilter.FilterDecision decision =
+                    messageContentFilter.evaluate(msg, conversationId);
+            if (decision != null && decision.isBlocked()) {
                 msg.setServerMsgId(null);
-                blocked.setServerMsgId(null);
-                return new ImmediateResult(blocked);
+                return new ImmediateResult(rejectedResp(msg, ErrorCode.MSG_CONTENT_BLOCKED));
             }
-            return null;
-        } catch (RuntimeException exception) {
-            releaseAfterFailure(inboxKey, ownerToken, exception);
-            throw exception;
         }
+        SendMessageResp blocked = checkMessagePermission(msg, conversationId, options);
+        if (blocked != null) {
+            msg.setServerMsgId(null);
+            blocked.setServerMsgId(null);
+            return new ImmediateResult(blocked);
+        }
+        return null;
     }
 
     private SendMessageResp finalizeAfterPublish(
             Throwable throwable, ReadyToPublish prepared, AtomicReference<String> failureResult) {
         if (throwable != null) {
             failureResult.set(OpsConstants.RESULT_QUEUE_FAILED);
-            RuntimeException failure = unwrapRuntime(throwable);
-            releaseAfterFailure(prepared.inboxKey(), prepared.ownerToken(), failure);
-            throw failure;
+            throw unwrapRuntime(throwable);
         }
-        return markAcceptedAndBuildResp(prepared);
+        return buildAcceptedAfterBrokerAck(prepared);
     }
 
-    private SendMessageResp markAcceptedAndBuildResp(ReadyToPublish prepared) {
-        // 必须拿到 broker ACK 确认入队后才标记 accepted；若提前标记且发队列失败，客户端重试会误命中 ACCEPTED 导致消息静默丢失。
-        MessageSendInboxStore.Acceptance acceptance = messageSendInboxStore.markAccepted(
-                prepared.inboxKey(),
-                prepared.payloadFingerprint(),
-                prepared.serverMsgId(),
-                System.currentTimeMillis());
-        if (acceptance.firstAccepted()) {
-            ImMetrics.chatSendFirstAccepted();
-        }
-        return acceptedResp(prepared.message(), acceptance.acceptedAt());
+    private SendMessageResp buildAcceptedAfterBrokerAck(ReadyToPublish prepared) {
+        ImMetrics.chatSendFirstAccepted();
+        return acceptedResp(prepared.message(), System.currentTimeMillis());
     }
 
     private static RuntimeException unwrapRuntime(Throwable throwable) {
@@ -475,8 +367,7 @@ public class MessageSendPipeline {
     private record SendIdentity(
             String conversationId,
             String payloadFingerprint,
-            String inboxKey,
-            String proposedServerMsgId) {
+            String serverMsgId) {
     }
 
     private sealed interface PreparedSend permits ImmediateResult, ReadyToPublish {
@@ -485,20 +376,13 @@ public class MessageSendPipeline {
     private record ImmediateResult(SendMessageResp response) implements PreparedSend {
     }
 
-    private record ReadyToPublish(
-            Message message,
-            String inboxKey,
-            String payloadFingerprint,
-            String serverMsgId,
-            String ownerToken) implements PreparedSend {
+    private record ReadyToPublish(Message message) implements PreparedSend {
     }
 
     private SendMessageResp tryRecoverFromDurableMapping(
             Message msg,
             String conversationId,
-            String inboxKey,
-            String payloadFingerprint,
-            String ownerToken) {
+            String payloadFingerprint) {
         if (messageHistoryRepository == null) {
             return null;
         }
@@ -511,19 +395,16 @@ public class MessageSendPipeline {
                 && !existing.getPayloadFingerprint().isBlank();
         if (hasStoredFingerprint) {
             if (!MessageSendFingerprint.matchesPersisted(payloadFingerprint, msg, existing, null)) {
-                messageSendInboxStore.release(inboxKey, ownerToken);
                 msg.setServerMsgId(null);
                 return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
             }
         } else if (existing.getSeq() != null && existing.getSeq() > 0L) {
             MessageSlot slot = messageHistoryRepository.findSlot(conversationId, existing.getSeq());
             if (slot != null && !MessageSendFingerprint.matchesPersisted(payloadFingerprint, msg, existing, slot)) {
-                messageSendInboxStore.release(inboxKey, ownerToken);
                 msg.setServerMsgId(null);
                 return rejectedResp(msg, ErrorCode.IDEMPOTENCY_CONFLICT);
             }
         }
-        String claimedServerMsgId = msg.getServerMsgId();
         msg.setServerMsgId(existing.getServerMsgId());
         if (existing.getSendTime() != null && existing.getSendTime() > 0L) {
             msg.setSendTime(existing.getSendTime());
@@ -532,20 +413,7 @@ public class MessageSendPipeline {
         long acceptedAt = existing.getSendTime() != null && existing.getSendTime() > 0L
                 ? existing.getSendTime()
                 : System.currentTimeMillis();
-        try {
-            long recordedAcceptedAt = messageSendInboxStore.markAccepted(
-                    inboxKey,
-                    payloadFingerprint,
-                    existing.getServerMsgId(),
-                    acceptedAt).acceptedAt();
-            return acceptedResp(msg, recordedAcceptedAt > 0L ? recordedAcceptedAt : acceptedAt);
-        } catch (RuntimeException exception) {
-            if (!existing.getServerMsgId().equals(claimedServerMsgId)) {
-                releaseAfterFailure(inboxKey, ownerToken, exception);
-                return acceptedResp(msg, acceptedAt);
-            }
-            throw exception;
-        }
+        return acceptedResp(msg, acceptedAt);
     }
 
     private SendMessageResp checkMessagePermission(
@@ -600,18 +468,6 @@ public class MessageSendPipeline {
             case INVALID_REQUEST -> ErrorCode.INVALID_PARAM;
             case ALLOWED -> ErrorCode.INTERNAL_ERROR;
         };
-    }
-
-    private void releaseAfterFailure(
-            String inboxKey,
-            String ownerToken,
-            RuntimeException originalFailure) {
-        try {
-            messageSendInboxStore.release(inboxKey, ownerToken);
-        } catch (RuntimeException releaseFailure) {
-            // 释放失败时租约仍会自动过期；保留原始故障，避免基础设施清理异常掩盖业务异常。
-            originalFailure.addSuppressed(releaseFailure);
-        }
     }
 
     private boolean requiresPermissionCheck(Message msg, MessageOptions options) {

@@ -134,38 +134,15 @@ public final class RedisKeys {
         return "conv:view_ready:" + conversationId;
     }
 
-    public static String userReadSeq(String userId, String conversationId) {
-        return "uc:read:{" + hashTag("uc", userId, conversationId) + "}";
-    }
-
-    public static String userMaxSeq(String userId, String conversationId) {
-        return "uc:max:{" + hashTag("uc", userId, conversationId) + "}";
-    }
-
-    public static String userUnread(String userId, String conversationId) {
-        return "uc:unread:{" + hashTag("uc", userId, conversationId) + "}";
+    /**
+     * 用户会话热状态单 HASH key（字段约定：{@code r} = readSeq、{@code m} = maxSeq、{@code u} = unread）。
+     */
+    public static String userConvState(String userId, String conversationId) {
+        return "uc:s:" + userId + ":" + conversationId;
     }
 
     public static String deviceDeliveredSeq(String userId, String deviceId, String conversationId) {
         return "uc:delivered:" + userId + ":" + deviceId + ":" + conversationId;
-    }
-
-    /**
-     * postmaster ingress inbox 单消息状态。
-     */
-    public static String ingressMessageInbox(String serverMsgIdFingerprint) {
-        return "idem:ingress-message:" + serverMsgIdFingerprint;
-    }
-
-    /**
-     * 消息发送入口 inbox 幂等键。
-     */
-    public static String messageSendInbox(String identityFingerprint) {
-        return "idem:message-send:" + identityFingerprint;
-    }
-
-    public static String deliveryIdem(String serverMsgId, String userId, String connectionId) {
-        return "idem:delivery:" + serverMsgId + ":" + userId + ":" + connectionId;
     }
 
     /**

@@ -15,9 +15,7 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentMatchers;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -43,9 +40,8 @@ class MessageSenderImplTest {
     void sendMessageShouldUseAggregatedPermissionAndDisableOfflinePushWhenDisturbed() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
-        MessageSendInboxStore inboxStore = acquiredInboxStore();
         MessageSenderImpl sender = new MessageSenderImpl(
-                queueAdapter, inboxStore, mock(MessageHistoryRepository.class), null, null);
+                queueAdapter, mock(MessageHistoryRepository.class), null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.allow(
@@ -67,7 +63,7 @@ class MessageSenderImplTest {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
         MessageSenderImpl sender = new MessageSenderImpl(
-                queueAdapter, acquiredInboxStore(), mock(MessageHistoryRepository.class), null, null);
+                queueAdapter, mock(MessageHistoryRepository.class), null, null);
         ReflectionTestUtils.setField(sender, "messageSendPermissionService", permissionService);
         when(permissionService.check(any(MessageSendPermissionRequest.class))).thenReturn(
                 MessageSendPermissionResult.blocked(
@@ -83,9 +79,8 @@ class MessageSenderImplTest {
     }
 
     @Test
-    void sendMessageShouldRecoverPersistedServerMsgIdWhenSendInboxExpired() {
+    void sendMessageShouldRecoverPersistedServerMsgIdFromHistoryMapping() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
-        MessageSendInboxStore inboxStore = acquiredInboxStore();
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         MessageIdMapping mapping = new MessageIdMapping();
         mapping.setConversationId("s:u1:u2");
@@ -98,7 +93,7 @@ class MessageSenderImplTest {
         when(historyRepository.findSlot("s:u1:u2", 7L))
                 .thenReturn(slot(7L, "srv-durable-1", "u1", "u2", "hello"));
 
-        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, historyRepository, null, null);
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, historyRepository, null, null);
         Message message = privateTextMessage();
         message.setContent("hello".getBytes());
 
@@ -108,13 +103,11 @@ class MessageSenderImplTest {
         assertEquals("srv-durable-1", response.getServerMsgId());
         assertEquals(9_999L, response.getAcceptedAt());
         verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
-        verify(inboxStore).markAccepted(anyString(), anyString(), eq("srv-durable-1"), eq(9_999L));
     }
 
     @Test
-    void sendMessageShouldRejectConflictWhenSendInboxExpiredAndPayloadDiffers() {
+    void sendMessageShouldRejectConflictWhenPersistedPayloadDiffers() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
-        MessageSendInboxStore inboxStore = acquiredInboxStore();
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         MessageIdMapping mapping = new MessageIdMapping();
         mapping.setConversationId("s:u1:u2");
@@ -127,7 +120,7 @@ class MessageSenderImplTest {
         when(historyRepository.findSlot("s:u1:u2", 7L))
                 .thenReturn(slot(7L, "srv-durable-1", "u1", "u2", "original"));
 
-        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, inboxStore, historyRepository, null, null);
+        MessageSenderImpl sender = new MessageSenderImpl(queueAdapter, historyRepository, null, null);
         Message conflicting = privateTextMessage();
         conflicting.setContent("tampered".getBytes());
 
@@ -136,13 +129,12 @@ class MessageSenderImplTest {
         assertFalse(response.isAccepted());
         assertEquals(ErrorCode.IDEMPOTENCY_CONFLICT.getCode(), response.getErrorCode());
         verify(queueAdapter, never()).send(anyString(), anyString(), any(byte[].class));
-        verify(inboxStore).release(anyString(), anyString());
     }
 
     @Test
     void constructorShouldFailFastWhenHistoryRepositoryIsMissing() {
         assertThrows(NullPointerException.class, () -> new MessageSenderImpl(
-                mock(QueueAdapter.class), acquiredInboxStore(), null, null, null));
+                mock(QueueAdapter.class), null, null, null));
     }
 
     private MessageSlot slot(
@@ -166,21 +158,5 @@ class MessageSenderImplTest {
         message.setChatType(ChatType.PRIVATE);
         message.setContentType(ContentType.TEXT);
         return message;
-    }
-
-    private MessageSendInboxStore acquiredInboxStore() {
-        MessageSendInboxStore store = mock(MessageSendInboxStore.class);
-        when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
-                .thenAnswer(invocation -> new MessageSendInboxStore.Claim(
-                        MessageSendInboxStore.ClaimStatus.ACQUIRED,
-                        invocation.getArgument(2),
-                        1_000L,
-                        0L,
-                        null));
-        when(store.bindEffectiveOfflinePush(anyString(), anyString(), ArgumentMatchers.anyBoolean()))
-                .thenAnswer(invocation -> invocation.getArgument(2));
-        when(store.markAccepted(anyString(), anyString(), anyString(), anyLong()))
-                .thenAnswer(invocation -> new MessageSendInboxStore.Acceptance(invocation.getArgument(3), true));
-        return store;
     }
 }

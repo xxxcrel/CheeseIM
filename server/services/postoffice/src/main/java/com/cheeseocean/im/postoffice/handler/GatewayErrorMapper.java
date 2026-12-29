@@ -8,6 +8,7 @@ import com.google.protobuf.InvalidProtocolBufferException;
 
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * 网关协议错误统一映射入口。
@@ -65,6 +66,9 @@ public final class GatewayErrorMapper {
         }
         if (current instanceof InvalidProtocolBufferException || current instanceof IllegalArgumentException) {
             return ErrorCode.INVALID_PARAM;
+        }
+        if (current instanceof RejectedExecutionException) {
+            return ErrorCode.SERVICE_UNAVAILABLE;
         }
         return ErrorCode.INTERNAL_ERROR;
     }

@@ -229,6 +229,49 @@ class PostCommitCacheInvalidatorTest {
         }
     }
 
+    @Test
+    void singleHashUserConvStateUnreadInvalidationRegionShouldIsolateAndRetryOnFailure() {
+        List<String> invalidatedUsers = new ArrayList<>();
+        AtomicBoolean failUnread = new AtomicBoolean(true);
+        CacheInvalidationRegion unreadRegion = new CacheInvalidationRegion() {
+            @Override
+            public String name() {
+                return "uc:s:";
+            }
+
+            @Override
+            public void evict(String key) {
+                if (failUnread.get()) {
+                    throw new RuntimeException("hdel u failed");
+                }
+                invalidatedUsers.add(key);
+            }
+
+            @Override
+            public void evictAll(Collection<String> keys) {
+                if (failUnread.get()) {
+                    throw new RuntimeException("batch hdel u failed");
+                }
+                invalidatedUsers.addAll(keys);
+            }
+        };
+
+        AtomicLong clock = new AtomicLong(3_000L);
+        try (PostCommitCacheInvalidator invalidator = new PostCommitCacheInvalidator(
+                8, 3, 200L, 1_000L, clock::get, false)) {
+            assertDoesNotThrow(() -> invalidator.evictAll(unreadRegion, List.of("u1:g:crew", "u2:g:crew")));
+            assertEquals(2, invalidator.pendingCount());
+            assertEquals(1.0, counterValue("uc:s:", "failed"));
+
+            failUnread.set(false);
+            clock.set(3_200L);
+            assertEquals(2, invalidator.drainDue());
+            assertEquals(0, invalidator.pendingCount());
+            assertEquals(2, invalidatedUsers.size());
+            assertEquals(2.0, counterValue("uc:s:", "retry_succeeded"));
+        }
+    }
+
     private double counterValue(String region, String result) {
         Collection<Counter> counters = meterRegistry.find("cheeseim.cache.invalidation")
                 .tag("region", region)

@@ -6,9 +6,10 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
+import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
 import com.cheeseocean.im.common.core.send.MessageSendPipeline;
-import com.cheeseocean.im.common.core.store.idempotency.message.MessageSendInboxStore;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -24,11 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -81,31 +80,35 @@ class ImMetricsTest {
         assertEquals(1, registry.get("cheeseim.offline.push")
                 .tags("provider", "none", "result", "suppressed").counter().count());
     }
+
     @Test
-    void shouldMeasureEachSendAttemptAndOnlyFirstAcceptance() {
+    void shouldMeasureEachSendAttemptAndBrokerAckedAcceptance() {
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
-        MessageSendInboxStore store = mock(MessageSendInboxStore.class);
+        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         MessageSendPermissionService permission = mock(MessageSendPermissionService.class);
         when(permission.check(any())).thenReturn(new MessageSendPermissionResult());
-        when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
-                .thenReturn(new MessageSendInboxStore.Claim(
-                        MessageSendInboxStore.ClaimStatus.ACQUIRED, "srv", 1000L, 0L, true));
-        when(store.markAccepted(anyString(), anyString(), anyString(), anyLong()))
-                .thenReturn(new MessageSendInboxStore.Acceptance(2000L, true))
-                .thenReturn(new MessageSendInboxStore.Acceptance(2000L, false));
         when(publisher.publishAsync(any())).thenReturn(CompletableFuture.completedFuture(null));
-        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(publisher, store, () -> permission, null, null, null);
+        MessageSendPipeline pipeline = MessageSendPipeline.forDurableRecovery(
+                publisher, historyRepo, () -> permission, null, null, null);
 
-        pipeline.sendMessage(request());
+        SendMessageReq firstReq = request();
+        pipeline.sendMessage(firstReq);
         pipeline.sendMessageAsync(request(), Runnable::run).join();
-        when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
-                .thenReturn(new MessageSendInboxStore.Claim(
-                        MessageSendInboxStore.ClaimStatus.ACCEPTED, "srv", 1000L, 2000L, true));
+
+        MessageIdMapping persisted = new MessageIdMapping();
+        persisted.setConversationId(firstReq.getMsg().getConversationId());
+        persisted.setSenderId("sender");
+        persisted.setClientMsgId("client");
+        persisted.setServerMsgId(firstReq.getMsg().getServerMsgId());
+        persisted.setSendTime(2000L);
+        persisted.setPayloadFingerprint(firstReq.getMsg().getPayloadFingerprint());
+        when(historyRepo.findMappingByClientMessageId(anyString(), anyString(), anyString()))
+                .thenReturn(persisted);
         pipeline.sendMessageAsync(request(), Runnable::run).join();
         pipeline.sendMessage(null);
 
         assertEquals(3, registry.get("cheeseim.chat.send").tag("result", "accepted").counter().count());
-        assertEquals(1, registry.get("cheeseim.chat.send.first.accepted").counter().count());
+        assertEquals(2, registry.get("cheeseim.chat.send.first.accepted").counter().count());
         assertEquals(1, registry.get("cheeseim.chat.send").tag("result", "invalid_param").counter().count());
         assertEquals(4, registry.get("cheeseim.message.stage.latency").tag("stage", "gateway_ingress").timer().count());
     }
@@ -113,14 +116,12 @@ class ImMetricsTest {
     @Test
     void shouldMeasurePublishFailureTimeoutAndExecutorRejectionOnce() {
         IngressMessagePublisher publisher = mock(IngressMessagePublisher.class);
-        MessageSendInboxStore store = mock(MessageSendInboxStore.class);
-        when(store.claim(anyString(), anyString(), anyString(), anyString(), anyLong()))
-                .thenReturn(new MessageSendInboxStore.Claim(
-                        MessageSendInboxStore.ClaimStatus.ACQUIRED, "srv", 1000L, 0L, true));
-        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(publisher, store, null, null, null, null);
+        MessageSendPermissionService permission = mock(MessageSendPermissionService.class);
+        when(permission.check(any())).thenReturn(new MessageSendPermissionResult());
+        MessageSendPipeline pipeline = MessageSendPipeline.forGateway(
+                publisher, () -> permission, null, null, null);
         doThrow(new IllegalStateException("queue failure")).when(publisher).publish(any());
         assertThrows(IllegalStateException.class, () -> pipeline.sendMessage(request()));
-        verify(store).release(anyString(), anyString());
 
         when(publisher.publishAsync(any())).thenReturn(CompletableFuture.failedFuture(new TimeoutException()));
         assertThrows(CompletionException.class, () -> pipeline.sendMessageAsync(request(), Runnable::run).join());

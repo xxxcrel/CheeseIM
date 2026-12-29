@@ -34,7 +34,6 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -100,7 +99,6 @@ class IngressP002ConversationCreationTest {
         assertEquals(1L, msg.getSeq());
         assertEquals(1, h.histories.size());
         assertEquals(1, h.deliveries.size());
-        h.inbox.assertCompleted("srv-01");
         assertTrue(h.conversationService.getConversationIds("u1").contains("s:u1:u2"));
         assertTrue(h.conversationService.getConversationIds("u2").contains("s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
@@ -127,7 +125,6 @@ class IngressP002ConversationCreationTest {
         assertEquals(2L, h.histories.get(0).seq());
         assertEquals(1, h.deliveries.size());
         assertEquals(2L, h.deliveries.get(0).payload().getSeq());
-        h.inbox.assertCompleted("srv-02");
         assertNotNull(h.conversationService.getConversation("u1", "s:u1:u2"));
         assertNotNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
@@ -144,7 +141,6 @@ class IngressP002ConversationCreationTest {
 
         assertEquals(101L, h.histories.get(0).seq());
         assertEquals(101L, h.deliveries.get(0).payload().getSeq());
-        h.inbox.assertCompleted("srv-101");
         assertTrue(h.conversationService.getConversationIds("u1").contains("s:u1:u2"));
         assertTrue(h.conversationService.getConversationIds("u2").contains("s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
@@ -159,7 +155,6 @@ class IngressP002ConversationCreationTest {
 
         Message msg = privateMessage("srv-04", "u1", "u2");
         assertThrows(IllegalStateException.class, () -> h.listener.onMessage(List.of(msg)));
-        h.inbox.assertReleased("srv-04");
         assertNull(h.conversationService.getConversation("u1", "s:u1:u2"));
         assertTrue(h.deliveries.isEmpty());
 
@@ -173,7 +168,6 @@ class IngressP002ConversationCreationTest {
         assertNotNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u2", "s:u1:u2"));
-        h.inbox.assertCompleted("srv-04");
     }
 
     @Test
@@ -191,7 +185,6 @@ class IngressP002ConversationCreationTest {
         assertTrue(tokenAfterFail05 == null
                 || tokenAfterFail05.startsWith(ConversationStateStore.VIEW_PENDING_PROBE_PREFIX),
                 "建会话失败时仅允许保留冷探针占位 P:*，绝不得标记就绪 R");
-        h.inbox.assertReleased("srv-05");
 
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
@@ -203,7 +196,6 @@ class IngressP002ConversationCreationTest {
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u2", "s:u1:u2"));
         assertEquals(ConversationStateStore.VIEW_READY_VALUE, h.stateStore.getConversationViewReadyToken("s:u1:u2"));
-        h.inbox.assertCompleted("srv-05");
     }
 
     @Test
@@ -222,9 +214,8 @@ class IngressP002ConversationCreationTest {
         assertTrue(tokenAfterFail06 == null
                 || tokenAfterFail06.startsWith(ConversationStateStore.VIEW_PENDING_PROBE_PREFIX),
                 "RPC 响应丢失时仅允许保留冷探针占位 P:*，不得提前标记就绪 R");
-        h.inbox.assertReleased("srv-06");
 
-        // 重试时库中视图已存在：0 新增 INSERT 日志，正常补完热水位、DELIVERY 与 inbox。
+        // 重试时库中视图已存在：0 新增 INSERT 日志，正常补完热水位与 DELIVERY。
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
 
@@ -233,7 +224,6 @@ class IngressP002ConversationCreationTest {
         assertEquals(1, h.conversationService.insertLogCount("u2", "s:u1:u2"));
         assertEquals(1, h.deliveries.size());
         assertEquals(ConversationStateStore.VIEW_READY_VALUE, h.stateStore.getConversationViewReadyToken("s:u1:u2"));
-        h.inbox.assertCompleted("srv-06");
     }
 
     @Test
@@ -246,7 +236,6 @@ class IngressP002ConversationCreationTest {
         assertNotNull(h.conversationService.getConversation("u1", "s:u1:u2"));
         assertNotNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertEquals(1, h.stateStore.getUnread("u2", "s:u1:u2"));
-        h.inbox.assertReleased("srv-07");
 
         Message retry = copyProto(msg);
         h.listener.onMessage(List.of(retry));
@@ -256,7 +245,6 @@ class IngressP002ConversationCreationTest {
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u2", "s:u1:u2"));
         assertEquals(1, h.stateStore.getUnread("u2", "s:u1:u2"), "重放不得重复增加接收方未读数");
-        h.inbox.assertCompleted("srv-07");
     }
 
     @Test
@@ -513,8 +501,7 @@ class IngressP002ConversationCreationTest {
         assertNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertTrue(h.stateStore.getConversationViewReadyToken("s:u1:u2").startsWith("D:"));
 
-        // 模拟 inbox 过期后旧消息 seq=1 通过已持久化历史重放：不得复活 u2 已删除会话。
-        h.inbox.states.clear();
+        // 旧消息 seq=1 通过已持久化历史重放：不得复活 u2 已删除会话。
         Message oldReplay = copyProto(m1);
         oldReplay.setSendTime(FIXED_SEND_TIME - 600_000L);
         h.listener.onMessage(List.of(oldReplay));
@@ -543,7 +530,6 @@ class IngressP002ConversationCreationTest {
 
         // u2 清空历史（minSeq=2），保留视图，再重放旧消息 seq=1。
         h.conversationService.setMinSeq("u2", "s:u1:u2", 2L);
-        h.inbox.states.clear();
 
         Message oldReplay = copyProto(m1);
         oldReplay.setSendTime(FIXED_SEND_TIME - 600_000L);
@@ -553,7 +539,6 @@ class IngressP002ConversationCreationTest {
 
         // 清空后再删除，重放旧消息 seq=1 同样不得复活且 minSeq 保持 2。
         h.conversationService.deleteConversation("u2", "s:u1:u2");
-        h.inbox.states.clear();
         h.listener.onMessage(List.of(copyProto(oldReplay)));
         assertNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertEquals(2L, h.conversationService.getMinSeq("u2", "s:u1:u2"));
@@ -653,7 +638,6 @@ class IngressP002ConversationCreationTest {
 
         assertEquals(2, ex.getFailedIndex(), "必须保留 P0-01 原始冲突下标 2");
         assertTrue(ex.isNonRetryable());
-        h.inbox.assertCompleted("srv-a");
         assertNotNull(h.conversationService.getConversation("u1", "s:u1:u2"), "前序 A 即使 seq=2 也必须建好会话");
         assertNotNull(h.conversationService.getConversation("u2", "s:u1:u2"));
         assertNull(h.conversationService.getConversation("u5", "s:u5:u6"), "冲突后的 C 不得提前执行");
@@ -676,7 +660,6 @@ class IngressP002ConversationCreationTest {
         h.conversationService.deleteConversation("u2", "s:u1:u2");
 
         // 已撤回消息通过历史重放：复用 seq=1、不复活 u2 会话、不恢复虚假热未读。
-        h.inbox.states.clear();
         h.revokedServerMsgIds.add("srv-rev-1");
         Message replay = copyProto(m1);
         replay.setSendTime(FIXED_SEND_TIME - 600_000L);
@@ -916,7 +899,6 @@ class IngressP002ConversationCreationTest {
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         final StatefulConversationStateStore stateStore = new StatefulConversationStateStore();
         final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        final StatefulInbox inbox = new StatefulInbox();
         final StatefulFanoutJobStore fanoutJobStore = new StatefulFanoutJobStore();
         final StatefulConversationService conversationService = new StatefulConversationService(stateStore);
         final Map<String, AtomicLong> nextSeqByConv = new ConcurrentHashMap<>();
@@ -1023,7 +1005,6 @@ class IngressP002ConversationCreationTest {
                     new DefaultMessagePolicyEngine(),
                     stateStore,
                     writer,
-                    inbox,
                     historyRepository,
                     crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -1103,83 +1084,6 @@ class IngressP002ConversationCreationTest {
                 out.add(committed);
             }
             return out;
-        }
-    }
-
-    private static final class StatefulInbox implements IngressMessageInboxStore {
-        final Map<String, State> states = new ConcurrentHashMap<>();
-
-        @Override
-        public List<Claim> claimBatch(List<ClaimRequest> requests, String ownerToken, long nowMillis) {
-            List<Claim> claims = new ArrayList<>(requests.size());
-            for (ClaimRequest req : requests) {
-                State state = states.computeIfAbsent(req.key(), ignored -> new State(req.payloadFingerprint()));
-                synchronized (state) {
-                    if (!state.fingerprint.equals(req.payloadFingerprint())) {
-                        claims.add(new Claim(req.key(), ClaimStatus.CONFLICT, nowMillis + 30_000L));
-                    } else if (state.completed) {
-                        claims.add(new Claim(req.key(), ClaimStatus.COMPLETED, 0L));
-                    } else {
-                        state.owner = ownerToken;
-                        claims.add(new Claim(req.key(), ClaimStatus.ACQUIRED, nowMillis + 30_000L));
-                    }
-                }
-            }
-            return claims;
-        }
-
-        @Override
-        public void completeBatch(List<String> keys, String ownerToken) {
-            for (String key : keys) {
-                State state = states.get(key);
-                synchronized (state) {
-                    state.completed = true;
-                    state.owner = null;
-                }
-            }
-        }
-
-        @Override
-        public void releaseBatch(List<String> keys, String ownerToken) {
-            for (String key : keys) {
-                State state = states.get(key);
-                if (state != null) {
-                    synchronized (state) {
-                        if (ownerToken.equals(state.owner)) {
-                            state.owner = null;
-                        }
-                    }
-                }
-            }
-        }
-
-        void assertCompleted(String serverMsgId) {
-            State state = states.get(keyFor(serverMsgId));
-            assertNotNull(state);
-            assertTrue(state.completed);
-            assertNull(state.owner);
-        }
-
-        void assertReleased(String serverMsgId) {
-            State state = states.get(keyFor(serverMsgId));
-            assertNotNull(state);
-            assertFalse(state.completed);
-            assertNull(state.owner);
-        }
-
-        private static String keyFor(String serverMsgId) {
-            return com.cheeseocean.im.common.core.constants.RedisKeys.ingressMessageInbox(
-                    MessageSendFingerprint.serverMessageIdHash(serverMsgId));
-        }
-
-        private static final class State {
-            final String fingerprint;
-            String owner;
-            boolean completed;
-
-            State(String fingerprint) {
-                this.fingerprint = fingerprint;
-            }
         }
     }
 

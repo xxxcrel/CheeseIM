@@ -25,7 +25,6 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
-import com.cheeseocean.im.common.core.store.idempotency.ingress.IngressMessageInboxStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
@@ -73,7 +72,6 @@ class P007GroupPermissionConvergenceTest {
         MessageHistoryRepository historyRepo = stubSequentialRepo();
         ConversationStateStore state = mock(ConversationStateStore.class);
         UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
-        IngressMessageInboxStore inbox = acquiredInbox();
 
         // 第一次请求：版本 10，发送者 A 允许
         GroupMessageSendPermissionResult v10 = new GroupMessageSendPermissionResult();
@@ -104,7 +102,6 @@ class P007GroupPermissionConvergenceTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 writer,
-                inbox,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -136,7 +133,6 @@ class P007GroupPermissionConvergenceTest {
                 new DefaultMessagePolicyEngine(),
                 mock(ConversationStateStore.class),
                 mock(UserMaxSeqPersistenceWriter.class),
-                acquiredInbox(),
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -245,7 +241,6 @@ class P007GroupPermissionConvergenceTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 mock(UserMaxSeqPersistenceWriter.class),
-                acquiredInbox(),
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -326,7 +321,6 @@ class P007GroupPermissionConvergenceTest {
                 new DefaultMessagePolicyEngine(),
                 state,
                 mock(UserMaxSeqPersistenceWriter.class),
-                acquiredInbox(),
                 historyRepo,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -448,18 +442,5 @@ class P007GroupPermissionConvergenceTest {
         options.setNeedUnreadCount(true);
         msg.setOptions(options);
         return msg;
-    }
-
-    private static IngressMessageInboxStore acquiredInbox() {
-        IngressMessageInboxStore store = mock(IngressMessageInboxStore.class);
-        when(store.claimBatch(anyList(), anyString(), anyLong())).thenAnswer(inv -> {
-            List<IngressMessageInboxStore.ClaimRequest> reqs = inv.getArgument(0);
-            long leaseUntil = inv.<Long>getArgument(2) + 30_000L;
-            return reqs.stream()
-                    .map(r -> new IngressMessageInboxStore.Claim(
-                            r.key(), IngressMessageInboxStore.ClaimStatus.ACQUIRED, leaseUntil))
-                    .toList();
-        });
-        return store;
     }
 }

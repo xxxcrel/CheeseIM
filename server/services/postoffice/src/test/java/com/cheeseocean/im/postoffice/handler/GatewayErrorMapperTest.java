@@ -35,6 +35,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.net.InetSocketAddress;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -141,6 +143,10 @@ class GatewayErrorMapperTest {
         assertFalse(asyncErr.isShouldClose());
         assertEquals(ErrorCode.INTERNAL_ERROR.getCode(), errorCode(asyncErr.getResponseEnvelope()));
         assertFalse(errorMessage(asyncErr.getResponseEnvelope()).contains("INTERNAL_SECRET_CAUSE"));
+
+        assertEquals(
+                ErrorCode.SERVICE_UNAVAILABLE,
+                GatewayErrorMapper.mapException(new CompletionException(new RejectedExecutionException("pool full"))));
     }
 
     @Test
