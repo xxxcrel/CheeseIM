@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 执行 1w TCP 压测套件（T0/T1/T2/T3）并自动采集 Prometheus、系统资源与 Mongo 守恒校验。
+# 执行 1w TCP 压测套件（T0/T1/T2/T3）并自动采集 Prometheus、系统资源与存储守恒校验。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,40 +71,16 @@ start_sys_sampler() {
 verify_storage_conservation() {
   local summary_file="$1"
   local out_file="$2"
+  if [[ "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "postgres" ]]; then
+    bash "${SCRIPT_DIR}/verify-postgres.sh" "${summary_file}" 2>&1 | tee "${out_file}"
+    return "${PIPESTATUS[0]}"
+  fi
+
   local prefix accepted
   prefix="$(grep -o '"clientMsgIdPrefix": *"[^"]*"' "${summary_file}" | head -n 1 | cut -d'"' -f4)"
   accepted="$(grep -o '"brokerAccepted": *[0-9]*' "${summary_file}" | head -n 1 | awk '{print $2}')"
   if [[ -z "${accepted}" || "${accepted}" == "0" ]]; then
     echo "brokerAccepted=0，跳过存储守恒核对" | tee "${out_file}"
-    return 0
-  fi
-
-  if [[ "${CHEESEIM_HISTORY_STORAGE_TYPE}" == "postgres" ]]; then
-    local psql_bin=""
-    if command -v psql >/dev/null 2>&1; then
-      psql_bin="$(command -v psql)"
-    elif [[ -x "/opt/homebrew/opt/postgresql@17/bin/psql" ]]; then
-      psql_bin="/opt/homebrew/opt/postgresql@17/bin/psql"
-    fi
-    if [[ -z "${psql_bin}" ]]; then
-      echo "[skip] 未安装 psql，跳过 PostgreSQL im_message_id_mapping 守恒核对" | tee "${out_file}"
-      return 0
-    fi
-    local pg_uri="${CHEESEIM_POSTGRES_URL#jdbc:}"
-    local pg_count
-    pg_count="$(PGPASSWORD="${CHEESEIM_POSTGRES_PASSWORD}" "${psql_bin}" "${pg_uri}" -U "${CHEESEIM_POSTGRES_USERNAME}" -tAc \
-      "SELECT COUNT(*) FROM im_message_id_mapping WHERE client_msg_id LIKE '${prefix}%';" 2>/dev/null | tr -d '[:space:]')"
-    {
-      echo "storage=postgres"
-      echo "clientMsgIdPrefix=${prefix}"
-      echo "client_brokerAccepted=${accepted}"
-      echo "pg_im_message_id_mapping=${pg_count}"
-      if [[ "${pg_count}" == "${accepted}" ]]; then
-        echo "conservation=PASS"
-      else
-        echo "conservation=MISMATCH"
-      fi
-    } | tee "${out_file}"
     return 0
   fi
 
@@ -145,7 +121,6 @@ run_one_case() {
     --run-id "${run_id}"
     --mode "${MODE}"
     --addrs "${TCP_ADDR}"
-    --token-secret "${CHEESEIM_TOKEN_SECRET}"
     --token-issuer "${CHEESEIM_TOKEN_ISSUER}"
     --summary-out "${out_dir}/summary.json"
   )
@@ -196,8 +171,12 @@ run_one_case() {
   kill "${sampler_pid}" 2>/dev/null || true
   trap - RETURN
 
-  if [[ -f "${out_dir}/summary.json" ]]; then
-    verify_storage_conservation "${out_dir}/summary.json" "${out_dir}/storage-conservation.txt"
+  if [[ ! -s "${out_dir}/summary.json" ]]; then
+    echo "缺少压测汇总，无法验收" >&2
+    return 2
+  fi
+  if [[ "${case_name}" != "T1" ]]; then
+    verify_storage_conservation "${out_dir}/summary.json" "${out_dir}/storage-conservation.txt" || exit_code=$?
   fi
 
   echo "用例 ${run_id} 结束，exit_code=${exit_code}，产物见 ${out_dir}"

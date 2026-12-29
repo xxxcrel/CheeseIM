@@ -26,15 +26,20 @@ func main() {
 		hold                 = flag.Duration("hold", 5*time.Minute, "稳态保持时长（未配置 rate-stages 时生效）")
 		drain                = flag.Duration("drain", 15*time.Second, "停止发送后的收尾排空时长")
 		rate                 = flag.Int("rate", 500, "全局目标发送速率（msg/s，0 表示纯连接心跳测试）")
+		minRateRatio         = flag.Float64("min-rate-ratio", 0.99, "每档最低发送速率达成比例")
+		maxAckP99Ms          = flag.Float64("max-ack-p99-ms", 200, "Broker ACK P99 上限（毫秒）")
+		maxE2EP99Ms          = flag.Float64("max-e2e-p99-ms", 500, "在线投递 E2E P99 上限（毫秒）")
 		rateStagesRaw        = flag.String("rate-stages", "", "阶梯速率配置，例如 500:2m,1000:2m,1500:2m,2000:2m")
 		heartbeat            = flag.Duration("heartbeat", 30*time.Second, "心跳周期（0 表示关闭心跳）")
 		dialTimeout          = flag.Duration("dial-timeout", 5*time.Second, "TCP 建连超时")
 		authTimeout          = flag.Duration("auth-timeout", 10*time.Second, "AUTH 响应超时")
 		writeTimeout         = flag.Duration("write-timeout", 3*time.Second, "单帧写入超时")
 		payloadBytes         = flag.Int("payload-bytes", 64, "单条消息 content 字节数（>=16）")
-		sendDeliveryAck      = flag.Bool("send-delivery-ack", true, "收件人是否发送 CHAT_DELIVERY ACK")
-		deliveryAckInterval  = flag.Duration("delivery-ack-interval", 0, "CHAT_DELIVERY 水位批量确认间隔（0 表示逐条立即发送；群聊建议 200ms–500ms）")
+		sendDeliveryAck      = flag.Bool("send-delivery-ack", true, "收件人是否发送单聊（s:...）CHAT_DELIVERY ACK")
+		deliveryAckInterval  = flag.Duration("delivery-ack-interval", 0, "单聊（s:...）CHAT_DELIVERY 水位批量确认间隔（0 表示逐条立即发送；建议 200ms–500ms）")
 		sendReadAck          = flag.Bool("send-read-ack", false, "收件人是否发送 CHAT_READ ACK")
+		groupReadRatio       = flag.Float64("group-read-ratio", 0, "普通群前台活跃读者占比（0..1，仅 normal-group 且 --send-read-ack=true 时生效）")
+		groupReadAckInterval = flag.Duration("group-read-ack-interval", 250*time.Millisecond, "普通群前台活跃读者 CHAT_READ 合并发送间隔（仅 normal-group 且 --send-read-ack=true 时生效）")
 		userPrefix           = flag.String("user-prefix", "tcp1w", "压测用户 ID 前缀")
 		platformID           = flag.Int("platform-id", 1, "IM Token 平台码")
 		tokenSecret          = flag.String("token-secret", envOrDefault("CHEESEIM_TOKEN_SECRET", "cheeseim-dev-token-secret-change-in-production-32bytes"), "HS256 IM Token 密钥（>=32 字节）")
@@ -92,6 +97,9 @@ func main() {
 		Drain:                *drain,
 		RatePerSec:           *rate,
 		RateStages:           stages,
+		MinRateRatio:         *minRateRatio,
+		MaxAckP99Ms:          *maxAckP99Ms,
+		MaxE2EP99Ms:          *maxE2EP99Ms,
 		Heartbeat:            *heartbeat,
 		DialTimeout:          *dialTimeout,
 		AuthTimeout:          *authTimeout,
@@ -100,6 +108,8 @@ func main() {
 		SendDeliveryAck:      *sendDeliveryAck,
 		DeliveryAckInterval:  *deliveryAckInterval,
 		SendReadAck:          *sendReadAck,
+		GroupReadRatio:       *groupReadRatio,
+		GroupReadAckInterval: *groupReadAckInterval,
 		UserPrefix:           *userPrefix,
 		PlatformID:           *platformID,
 		HotRatio:             *hotRatio,
@@ -137,8 +147,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s scenario=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d hotRatio=%.2f groupSize=%d deliveryAck=%v readAck=%v progressInterval=%s\n",
-		cfg.RunID, cfg.ModeLabel, cfg.Scenario, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.HotRatio, cfg.GroupSize, cfg.SendDeliveryAck, cfg.SendReadAck, cfg.ProgressInterval)
+	fmt.Printf("=== CheeseIM TCP Loadgen ===\nrunId=%s mode=%s scenario=%s addrs=%v conns=%d ramp=%s hold=%s rate=%d/s stages=%d hotRatio=%.2f groupSize=%d deliveryAck=%v readAck=%v groupReadRatio=%.2f groupReadAckInterval=%s progressInterval=%s\n",
+		cfg.RunID, cfg.ModeLabel, cfg.Scenario, cfg.Addrs, cfg.Connections, cfg.Ramp, cfg.Hold, cfg.RatePerSec, len(cfg.RateStages), cfg.HotRatio, cfg.GroupSize, cfg.SendDeliveryAck, cfg.SendReadAck, cfg.GroupReadRatio, cfg.GroupReadAckInterval, cfg.ProgressInterval)
 
 	summary := runner.Run(ctx)
 

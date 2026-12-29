@@ -97,11 +97,11 @@ func (c *groupAPIClient) VerifySuperGroupPull(
 	convID string,
 	expectedMinMaxSeq int64,
 	tailWindow int64,
-) (int64, int, time.Duration, error) {
+) (int64, int, int64, time.Duration, error) {
 	started := time.Now()
 	var items []maxSeqItem
 	if err := c.doJSON(ctx, http.MethodGet, "/api/im/conversations/max-seqs", nil, token, false, &items); err != nil {
-		return 0, 0, time.Since(started), fmt.Errorf("get max-seqs: %w", err)
+		return 0, 0, 0, time.Since(started), fmt.Errorf("get max-seqs: %w", err)
 	}
 	var discoveredMax int64
 	for _, it := range items {
@@ -111,7 +111,7 @@ func (c *groupAPIClient) VerifySuperGroupPull(
 		}
 	}
 	if discoveredMax < expectedMinMaxSeq {
-		return discoveredMax, 0, time.Since(started), fmt.Errorf(
+		return discoveredMax, 0, 0, time.Since(started), fmt.Errorf(
 			"discovered maxSeq=%d < expected=%d for %s", discoveredMax, expectedMinMaxSeq, convID)
 	}
 	beginSeq := int64(1)
@@ -130,7 +130,7 @@ func (c *groupAPIClient) VerifySuperGroupPull(
 	}
 	var pullResp pullResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/api/im/conversations/sync/pull", reqBody, token, false, &pullResp); err != nil {
-		return discoveredMax, 0, time.Since(started), fmt.Errorf("sync pull: %w", err)
+		return discoveredMax, 0, 0, time.Since(started), fmt.Errorf("sync pull: %w", err)
 	}
 	pulled := 0
 	var maxPulledSeq int64
@@ -146,10 +146,10 @@ func (c *groupAPIClient) VerifySuperGroupPull(
 		}
 	}
 	if expectedMinMaxSeq > 0 && maxPulledSeq < expectedMinMaxSeq {
-		return discoveredMax, pulled, time.Since(started), fmt.Errorf(
+		return discoveredMax, pulled, maxPulledSeq, time.Since(started), fmt.Errorf(
 			"pulled maxSeq=%d < expected=%d (count=%d)", maxPulledSeq, expectedMinMaxSeq, pulled)
 	}
-	return discoveredMax, pulled, time.Since(started), nil
+	return discoveredMax, pulled, maxPulledSeq, time.Since(started), nil
 }
 
 // ExecuteReconnectSync 执行重连后的标准 HTTP 同步链路（/sync/incremental + /max-seqs），返回状态码与耗时。

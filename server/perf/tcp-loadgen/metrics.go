@@ -179,9 +179,13 @@ type Metrics struct {
 	ColdChatSent         atomic.Int64
 	HotReceivedUnique    atomic.Int64
 	ColdReceivedUnique   atomic.Int64
-	DeliveryAckSent      atomic.Int64
-	DeliveryAckProcessed atomic.Int64
-	ReadAckSent          atomic.Int64
+	DeliveryAckSent           atomic.Int64
+	DeliveryAckProcessed      atomic.Int64
+	DeliveryAckRejected       atomic.Int64
+	GroupDeliveryAckAttempted atomic.Int64
+	ReadAckSent               atomic.Int64
+	ReadAckProcessed          atomic.Int64
+	ReadAckRejected           atomic.Int64
 	ProtocolErrors       atomic.Int64
 	ServerErrors         atomic.Int64
 	ForceLogouts         atomic.Int64

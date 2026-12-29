@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +88,40 @@ func TestDeliveryProgressPerConversation(t *testing.T) {
 	}
 }
 
+func TestDeliveryAckErrorResponseAccounting(t *testing.T) {
+	r := testRunner(t)
+	c := r.clients[0]
+	c.authenticated.Store(true)
+	c.pendingDelivery["d000000000000001"] = deliveryRequest{"conv", 7}
+	c.pendingDelivery["d000000000000002"] = deliveryRequest{"conv", 8}
+	r.pendingCount.Store(2)
+	r.metrics.DeliveryAckSent.Store(2)
+	errorPayload := appendInt64Field(nil, 1, 1902)
+
+	r.handleFrame(c, TCPFrame{MsgType: MsgErrorResp, RequestID: "d000000000000001", Payload: errorPayload})
+	if r.metrics.DeliveryAckRejected.Load() != 1 || r.pendingCount.Load() != 1 {
+		t.Fatal("matching delivery ACK error must be rejected and released")
+	}
+	if _, exists := c.pendingDelivery["d000000000000001"]; exists {
+		t.Fatal("rejected delivery ACK must leave the pending map")
+	}
+
+	// 重复响应和无关请求只能增加总错误数，不能重复释放在途回执。
+	r.handleFrame(c, TCPFrame{MsgType: MsgErrorResp, RequestID: "d000000000000001", Payload: errorPayload})
+	r.handleFrame(c, TCPFrame{MsgType: MsgErrorResp, RequestID: "unrelated", Payload: errorPayload})
+	if r.metrics.DeliveryAckRejected.Load() != 1 || r.pendingCount.Load() != 1 {
+		t.Fatal("unmatched error responses must not change delivery ACK accounting")
+	}
+
+	summary := r.buildSummary(time.Now(), time.Now(), nil)
+	if summary.DeliveryAckRejected != 1 || summary.DeliveryAckPending != 1 || summary.ServerErrors != 3 {
+		t.Fatalf("rejected, pending, and total error counts should remain distinct: %+v", summary)
+	}
+	if summary.Passed || !strings.Contains(strings.Join(summary.FailureReasons, " "), "rejected=1 pending=1") {
+		t.Fatalf("rejected or pending delivery ACKs must keep the run failed: %+v", summary.FailureReasons)
+	}
+}
+
 func TestReconciliationRequiresExactIdentity(t *testing.T) {
 	r := testRunner(t)
 	r.cfg.SendDeliveryAck = false
@@ -114,8 +152,9 @@ func TestReconciliationRequiresExactIdentity(t *testing.T) {
 	}
 	r.cfg.SendDeliveryAck = false
 	// 总数相等，但实际收到另一个 ID。
-	delete(recipient.received, "server")
-	recipient.received["wrong"] = receivedIdentity{"client", sender.userID, recipient.userID}
+	r.ledger = deliveryLedger{seed: r.ledger.seed}
+	r.ledger.add(ledgerEvent{Device: sender.idx, Accepted: true, ServerID: "server", ClientID: "client"})
+	r.ledger.add(ledgerEvent{Device: recipient.idx, ServerID: "wrong", ClientID: "client", Sender: sender.userID, Target: recipient.userID})
 	summary = r.buildSummary(now, now, nil)
 	if summary.Passed || summary.ReceivedMissing != 1 || summary.ReceivedUnexpected != 1 {
 		t.Fatalf("reconciliation should fail: %+v", summary)
@@ -508,7 +547,7 @@ func TestMixedReportReconciliationAndPassCriteria(t *testing.T) {
 		RatePerSec: 20, SendDeliveryAck: false,
 		MixedMultiDeviceRatio: 0.30,
 		MixedNormalGroupSize:  3, MixedNormalGroupRate: 5,
-		MixedSuperGroupSize:   3, MixedSuperGroupRate: 2,
+		MixedSuperGroupSize: 3, MixedSuperGroupRate: 2,
 		MixedReadRatio: 1.0, Token: tokCfg,
 	})
 	if err != nil {
@@ -674,5 +713,524 @@ func TestMixedReportReconciliationAndPassCriteria(t *testing.T) {
 	kicked := r.buildSummary(now, now, nil)
 	if kicked.Passed {
 		t.Fatal("mixed summary must fail when ForceLogouts > 0")
+	}
+}
+
+func readNotifyPayload(convID, readerID string, readSeq int64) []byte {
+	payload := appendStringField(nil, 1, convID)
+	payload = appendStringField(payload, 2, readerID)
+	payload = appendInt64Field(payload, 3, readSeq)
+	return appendInt64Field(payload, 4, time.Now().UnixMilli())
+}
+
+func TestGroupDeliveryAckDisabledAndZeroAttemptInvariant(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+
+	// 1) normal-group 开启 --send-delivery-ack=true 时，实时收包、周期刷新、排空强制刷新均不得发送 CHAT_DELIVERY。
+	ng, err := NewRunner(RunConfig{
+		RunID: "ng-no-deliv", Scenario: ScenarioNormalGroup, Connections: 3, GroupSize: 3, GroupID: "grp-nodeliv",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: true, DeliveryAckInterval: 100 * time.Millisecond,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ng.metrics.AuthOk.Store(3)
+	ng.metrics.ChatSent.Store(1)
+	for _, c := range ng.clients {
+		c.authenticated.Store(true)
+	}
+	now := time.Now()
+	nowNs := now.UnixNano()
+	sender := ng.clients[0]
+	sender.pending["req-1"] = pendingSend{"cli-1", nowNs - 1000}
+	ack := appendStringField(nil, 1, "srv-g1")
+	ack = appendStringField(ack, 2, "cli-1")
+	ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+	ng.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: "req-1", Payload: ack})
+
+	ng.handleRecvMessage(ng.clients[1], groupRecvPayload("cli-1", "srv-g1", sender.userID, "grp-nodeliv", 1, nowNs), nowNs)
+	ng.handleRecvMessage(ng.clients[2], groupRecvPayload("cli-1", "srv-g1", sender.userID, "grp-nodeliv", 1, nowNs), nowNs)
+	ng.flushPendingAcks(ng.clients[1], nowNs+int64(time.Second))
+	ng.flushAllPendingAcks(nowNs+int64(2*time.Second), true)
+
+	summary := ng.buildSummary(now, now, nil)
+	if !summary.Passed || summary.DeliveryAckSent != 0 || summary.GroupDeliveryAckAttempted != 0 {
+		t.Fatalf("normal-group with send-delivery-ack=true must send 0 delivery ACKs and pass: passed=%v deliv=%d groupAttempts=%d reasons=%+v",
+			summary.Passed, summary.DeliveryAckSent, summary.GroupDeliveryAckAttempted, summary.FailureReasons)
+	}
+
+	// 2) super-group 开启 --send-delivery-ack=true 时，同样保持 0 送达回执与 0 尝试。
+	sg, err := NewRunner(RunConfig{
+		RunID: "sg-no-deliv", Scenario: ScenarioSuperGroup, Connections: 3, GroupSize: 3, GroupID: "sg-nodeliv",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: true,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sg.metrics.AuthOk.Store(3)
+	sg.metrics.ChatSent.Store(1)
+	sg.clients[0].pending["req-1"] = pendingSend{"cli-sg", nowNs - 1000}
+	sgAck := appendStringField(nil, 1, "srv-sg")
+	sgAck = appendStringField(sgAck, 2, "cli-sg")
+	sgAck = appendInt64Field(sgAck, 5, ChatSendBrokerAccepted)
+	sg.handleFrame(sg.clients[0], TCPFrame{MsgType: MsgSendMsgResp, RequestID: "req-1", Payload: sgAck})
+	nudge := appendStringField(nil, 2, "nudge:g:sg-nodeliv:1")
+	nudge = appendStringField(nudge, 5, "sg-nodeliv")
+	nudge = appendInt64Field(nudge, 7, ContentTypeSeqNudge)
+	nudge = appendInt64Field(nudge, 8, ChatTypeGroup)
+	nudge = appendInt64Field(nudge, 17, 1)
+	sg.handleRecvMessage(sg.clients[1], nudge, nowNs)
+	sg.handleRecvMessage(sg.clients[2], nudge, nowNs)
+	sg.flushAllPendingAcks(nowNs+int64(time.Second), true)
+	sgSummary := sg.buildSummary(now, now, nil)
+	if !sgSummary.Passed || sgSummary.DeliveryAckSent != 0 || sgSummary.GroupDeliveryAckAttempted != 0 {
+		t.Fatalf("super-group must keep 0 delivery ACKs: passed=%v deliv=%d groupAttempts=%d reasons=%+v",
+			sgSummary.Passed, sgSummary.DeliveryAckSent, sgSummary.GroupDeliveryAckAttempted, sgSummary.FailureReasons)
+	}
+
+	// 3) 若任何代码路径尝试对非单聊会话发送 CHAT_DELIVERY，必须拦截、计入 groupDeliveryAckAttempted 并判运行失败。
+	for _, convID := range []string{"g:grp-nodeliv", "n:system", "ng:grp-nodeliv"} {
+		ng.sendDeliveryAck(ng.clients[1], convID, &conversationProgress{maxReceivedSeq: 1}, nowNs)
+	}
+	failed := ng.buildSummary(now, now, nil)
+	if failed.Passed || failed.GroupDeliveryAckAttempted != 3 || failed.DeliveryAckSent != 0 ||
+		!strings.Contains(strings.Join(failed.FailureReasons, " "), "groupDeliveryAckAttempted=3") {
+		t.Fatalf("group delivery ACK attempts must fail the run: passed=%v attempts=%d reasons=%+v",
+			failed.Passed, failed.GroupDeliveryAckAttempted, failed.FailureReasons)
+	}
+}
+
+func TestMixedDeliveryAckSingleChatOnlyAndWatermarkVerified(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+	r, err := NewRunner(RunConfig{
+		RunID: "mixdeliv", Scenario: ScenarioMixed, Connections: 12, Addrs: []string{"unused"},
+		RatePerSec: 20, SendDeliveryAck: true,
+		MixedMultiDeviceRatio: 0.30,
+		MixedNormalGroupSize:  3, MixedNormalGroupRate: 5,
+		MixedSuperGroupSize: 3, MixedSuperGroupRate: 2,
+		MixedReadRatio: 0, Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.mixedPlan
+
+	attachPipe := func(c *clientConn) chan TCPFrame {
+		cli, srv := net.Pipe()
+		c.conn = cli
+		t.Cleanup(func() {
+			_ = cli.Close()
+			_ = srv.Close()
+		})
+		ch := make(chan TCPFrame, 8)
+		go func() {
+			for {
+				f, err := ReadTCPFrame(srv)
+				if err != nil {
+					return
+				}
+				ch <- f
+			}
+		}()
+		return ch
+	}
+
+	singleSender, singleRecv := r.clients[p.singleStart], r.clients[p.singleStart+1]
+	singleCh := attachPipe(singleRecv)
+	mBase := p.multiStart
+	a1, b1, b2 := r.clients[mBase], r.clients[mBase+2], r.clients[mBase+3]
+	b1Ch := attachPipe(b1)
+	b2Ch := attachPipe(b2)
+	ng0, ng1, ng2 := r.clients[p.normalStart], r.clients[p.normalStart+1], r.clients[p.normalStart+2]
+	ng1Ch := attachPipe(ng1)
+	ng2Ch := attachPipe(ng2)
+
+	r.metrics.AuthOk.Store(12)
+	now := time.Now()
+	nowNs := now.UnixNano()
+
+	acceptMsg := func(sender *clientConn, reqID, cliID, srvID string) {
+		r.metrics.ChatSent.Add(1)
+		switch sender.cohort {
+		case cohortDirectSingle:
+			r.metrics.MixedSingleSent.Add(1)
+		case cohortDirectMulti:
+			r.metrics.MixedMultiSent.Add(1)
+		case cohortNormalGroup:
+			r.metrics.MixedNormalGroupSent.Add(1)
+		}
+		sender.pending[reqID] = pendingSend{cliID, nowNs - int64(time.Millisecond)}
+		ack := appendStringField(nil, 1, srvID)
+		ack = appendStringField(ack, 2, cliID)
+		ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+		r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: reqID, Payload: ack})
+	}
+
+	acceptMsg(singleSender, "req-s", "cli-s", "srv-s")
+	r.handleRecvMessage(singleRecv, recvPayload("cli-s", "srv-s", singleSender.userID, singleRecv.userID, 10, nowNs), nowNs)
+
+	acceptMsg(a1, "req-m", "cli-m", "srv-m")
+	multiPayload := recvPayload("cli-m", "srv-m", a1.userID, b1.userID, 20, nowNs)
+	r.handleRecvMessage(b1, multiPayload, nowNs)
+	r.handleRecvMessage(b2, multiPayload, nowNs)
+
+	acceptMsg(ng0, "req-ng", "cli-ng", "srv-ng")
+	ngPayload := groupRecvPayload("cli-ng", "srv-ng", ng0.userID, r.mixedNormalGroupID, 1, nowNs)
+	r.handleRecvMessage(ng1, ngPayload, nowNs)
+	r.handleRecvMessage(ng2, ngPayload, nowNs)
+
+	// 群成员不得发出 CHAT_DELIVERY
+	for _, ch := range []chan TCPFrame{ng1Ch, ng2Ch} {
+		select {
+		case f := <-ch:
+			t.Fatalf("normal group in mixed must not send frame, got %d", f.MsgType)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	// 单端与双端收件人发出 CHAT_DELIVERY；先仅回执 singleRecv 和 b1，留 b2 未完成 -> 必须失败。
+	respondDelivery := func(c *clientConn, ch chan TCPFrame) {
+		select {
+		case f := <-ch:
+			if f.MsgType != MsgDeliveryAckReq {
+				t.Fatalf("expected MsgDeliveryAckReq, got %d", f.MsgType)
+			}
+			req := c.pendingDelivery[f.RequestID]
+			notify := appendStringField(nil, 1, req.conversationID)
+			notify = appendStringField(notify, 2, c.userID)
+			notify = appendStringField(notify, 3, c.deviceID)
+			notify = appendInt64Field(notify, 4, req.seq)
+			r.handleFrame(c, TCPFrame{MsgType: MsgDeliveryNotify, RequestID: f.RequestID, Payload: notify})
+		case <-time.After(time.Second):
+			t.Fatal("expected single-chat CHAT_DELIVERY")
+		}
+	}
+	respondDelivery(singleRecv, singleCh)
+	respondDelivery(b1, b1Ch)
+
+	incompleteSummary := r.buildSummary(now, now, nil)
+	if incompleteSummary.Passed {
+		t.Fatal("mixed summary must fail while single-chat device b2 delivery ACK is pending")
+	}
+
+	respondDelivery(b2, b2Ch)
+	fullSummary := r.buildSummary(now, now, nil)
+	if !fullSummary.Passed {
+		t.Fatalf("mixed summary failed after all single-chat delivery ACKs processed: %+v", fullSummary.FailureReasons)
+	}
+	if fullSummary.DeliveryAckSent != 3 || fullSummary.DeliveryAckProcessed != 3 || fullSummary.GroupDeliveryAckAttempted != 0 {
+		t.Fatalf("unexpected delivery ACK counters: sent=%d proc=%d groupAttempts=%d",
+			fullSummary.DeliveryAckSent, fullSummary.DeliveryAckProcessed, fullSummary.GroupDeliveryAckAttempted)
+	}
+}
+
+func TestGroupReadFlagsValidationAndDeterministicCoalescing(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+
+	// 1) 参数校验
+	invalidConfigs := []RunConfig{
+		{RunID: "bad1", Scenario: ScenarioNormalGroup, Connections: 4, GroupSize: 4, Addrs: []string{"unused"}, GroupReadRatio: -0.1, Token: tokCfg},
+		{RunID: "bad2", Scenario: ScenarioNormalGroup, Connections: 4, GroupSize: 4, Addrs: []string{"unused"}, GroupReadRatio: 1.1, Token: tokCfg},
+		{RunID: "bad3", Scenario: ScenarioNormalGroup, Connections: 4, GroupSize: 4, Addrs: []string{"unused"}, GroupReadRatio: math.NaN(), Token: tokCfg},
+		{RunID: "bad4", Scenario: ScenarioNormalGroup, Connections: 4, GroupSize: 4, Addrs: []string{"unused"}, GroupReadAckInterval: -time.Millisecond, Token: tokCfg},
+		{RunID: "bad5", Scenario: ScenarioNormalGroup, Connections: 4, GroupSize: 4, Addrs: []string{"unused"}, SendReadAck: true, GroupReadRatio: 0.5, GroupReadAckInterval: 0, Token: tokCfg},
+	}
+	for _, cfg := range invalidConfigs {
+		if _, err := NewRunner(cfg); err == nil {
+			t.Fatalf("expected validation error for config %s", cfg.RunID)
+		}
+	}
+
+	// 2) 确定性活跃读者子集（5 成员 * 0.4 = 2 名活跃读者：clients[0], clients[1]）
+	r, err := NewRunner(RunConfig{
+		RunID: "ng-read", Scenario: ScenarioNormalGroup, Connections: 5, GroupSize: 5, GroupID: "grp-read",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: true,
+		SendReadAck: true, GroupReadRatio: 0.4, GroupReadAckInterval: 250 * time.Millisecond,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.clients[0].groupReadActive || !r.clients[1].groupReadActive ||
+		r.clients[2].groupReadActive || r.clients[3].groupReadActive || r.clients[4].groupReadActive {
+		t.Fatal("expected deterministic first 2 members as active group readers")
+	}
+
+	attachPipe := func(c *clientConn) chan TCPFrame {
+		cli, srv := net.Pipe()
+		c.conn = cli
+		c.authenticated.Store(true)
+		t.Cleanup(func() {
+			_ = cli.Close()
+			_ = srv.Close()
+		})
+		ch := make(chan TCPFrame, 16)
+		go func() {
+			for {
+				f, err := ReadTCPFrame(srv)
+				if err != nil {
+					return
+				}
+				ch <- f
+			}
+		}()
+		return ch
+	}
+
+	r0Ch := attachPipe(r.clients[0])
+	r1Ch := attachPipe(r.clients[1])
+	r2Ch := attachPipe(r.clients[2])
+	r3Ch := attachPipe(r.clients[3])
+	r4Ch := attachPipe(r.clients[4])
+
+	r.metrics.AuthOk.Store(5)
+	now := time.Now()
+	baseNs := now.UnixNano()
+
+	// 由成员 2 发送 4 条消息，确保活跃读者 0 与 1 均收到全部 4 条消息。
+	sender := r.clients[2]
+	sendAndFanout := func(idx int, seq int64, recvNs int64) {
+		reqID := "req-" + string(rune('a'+idx))
+		cliID := "cli-" + string(rune('a'+idx))
+		srvID := "srv-" + string(rune('a'+idx))
+		r.metrics.ChatSent.Add(1)
+		sender.pending[reqID] = pendingSend{cliID, recvNs - 1000}
+		ack := appendStringField(nil, 1, srvID)
+		ack = appendStringField(ack, 2, cliID)
+		ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+		r.handleFrame(sender, TCPFrame{MsgType: MsgSendMsgResp, RequestID: reqID, Payload: ack})
+		p := groupRecvPayload(cliID, srvID, sender.userID, "grp-read", seq, recvNs)
+		for _, m := range r.clients {
+			if m == sender {
+				continue
+			}
+			r.handleRecvMessage(m, p, recvNs)
+		}
+	}
+
+	// seq=1 (t=0): 首次收到 -> 立即发出 seq=1 已读回执
+	sendAndFanout(0, 1, baseNs)
+	// seq=2 (t=50ms), seq=3 (t=100ms): 在 250ms 合并窗口内 -> 节流不发
+	sendAndFanout(1, 2, baseNs+int64(50*time.Millisecond))
+	sendAndFanout(2, 3, baseNs+int64(100*time.Millisecond))
+
+	// 非活跃读者 3/4 不得发送任何帧（既无 delivery 也无 read）
+	for _, ch := range []chan TCPFrame{r2Ch, r3Ch, r4Ch} {
+		select {
+		case f := <-ch:
+			t.Fatalf("inactive reader must not send frame, got %d", f.MsgType)
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+
+	// 停发快照：排空刷新前记录停发期快照
+	r.stopSend = r.captureStopSendSnapshot(now)
+
+	// t=260ms：周期刷新应合并发送 seq=3
+	r.flushPendingAcks(r.clients[0], baseNs+int64(260*time.Millisecond))
+	r.flushPendingAcks(r.clients[1], baseNs+int64(260*time.Millisecond))
+
+	// seq=4 (t=300ms)：间隔未满 250ms 再次节流，随后由排空末次强制刷新发出 seq=4
+	sendAndFanout(3, 4, baseNs+int64(300*time.Millisecond))
+	r.flushAllPendingAcks(baseNs+int64(310*time.Millisecond), true)
+
+	convID := GroupConversationID("grp-read")
+	checkReaderFrames := func(c *clientConn, ch chan TCPFrame, wantSeqs []int64) {
+		for _, wantSeq := range wantSeqs {
+			select {
+			case f := <-ch:
+				if f.MsgType != MsgReadMsgReq {
+					t.Fatalf("expected MsgReadMsgReq, got %d", f.MsgType)
+				}
+				req := c.pendingRead[f.RequestID]
+				if req.conversationID != convID || req.seq != wantSeq {
+					t.Fatalf("unexpected read request %+v, want seq=%d", req, wantSeq)
+				}
+				r.handleFrame(c, TCPFrame{
+					MsgType:   MsgReadNotify,
+					RequestID: f.RequestID,
+					Payload:   readNotifyPayload(convID, c.userID, req.seq),
+				})
+			case <-time.After(time.Second):
+				t.Fatalf("timed out waiting for MsgReadMsgReq seq=%d on %s", wantSeq, c.userID)
+			}
+		}
+		select {
+		case extra := <-ch:
+			t.Fatalf("unexpected extra frame %d for %s", extra.MsgType, c.userID)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+
+	checkReaderFrames(r.clients[0], r0Ch, []int64{1, 3, 4})
+	checkReaderFrames(r.clients[1], r1Ch, []int64{1, 3, 4})
+
+	summary := r.buildSummary(now, now.Add(time.Second), nil)
+	if !summary.Passed {
+		t.Fatalf("normal-group read coalescing summary failed: %+v", summary.FailureReasons)
+	}
+	if summary.GroupDeliveryAckAttempted != 0 || summary.DeliveryAckSent != 0 ||
+		summary.ReadAckSent != 6 || summary.ReadAckProcessed != 6 ||
+		summary.ReadAckRejected != 0 || summary.ReadAckPending != 0 ||
+		summary.GroupReadActiveReaders != 2 {
+		t.Fatalf("unexpected read accounting: %+v", summary)
+	}
+	if summary.Group == nil || summary.Group.GroupReadActiveReaders != 2 ||
+		summary.Group.ReadAckMatchedReaders != 2 ||
+		summary.Group.ReadVisibleMinSeq != 4 || summary.Group.ReadVisibleMaxSeq != 4 ||
+		summary.Group.ReadSentMinSeq != 4 || summary.Group.ReadSentMaxSeq != 4 ||
+		summary.Group.ReadProcessedMinSeq != 4 || summary.Group.ReadProcessedMaxSeq != 4 {
+		t.Fatalf("unexpected group read watermark summary: %+v", summary.Group)
+	}
+	if summary.StopSend == nil || summary.StopSend.BrokerAccepted != 3 || summary.BrokerAccepted != 4 {
+		t.Fatalf("expected distinct stopSend vs post-drain counts: stopSend=%+v finalAccepted=%d", summary.StopSend, summary.BrokerAccepted)
+	}
+
+	// 重复 MsgReadNotify 不得重复计入 processed，需计入 ProtocolErrors
+	r.handleFrame(r.clients[0], TCPFrame{
+		MsgType:   MsgReadNotify,
+		RequestID: "a000000000000001",
+		Payload:   readNotifyPayload(convID, r.clients[0].userID, 1),
+	})
+	if r.metrics.ReadAckProcessed.Load() != 6 || r.metrics.ProtocolErrors.Load() != 1 {
+		t.Fatalf("duplicate read notify accounting mismatch: proc=%d protoErr=%d",
+			r.metrics.ReadAckProcessed.Load(), r.metrics.ProtocolErrors.Load())
+	}
+
+	// Error response 对在途 read request 计入 ReadAckRejected 并释放 pending
+	r.clients[0].pendingRead["a000000000000099"] = readRequest{convID, 5}
+	r.pendingCount.Store(1)
+	r.handleFrame(r.clients[0], TCPFrame{
+		MsgType:   MsgErrorResp,
+		RequestID: "a000000000000099",
+		Payload:   appendInt64Field(nil, 1, 1902),
+	})
+	if r.metrics.ReadAckRejected.Load() != 1 || r.pendingCount.Load() != 0 {
+		t.Fatalf("read ACK error response not released properly: rej=%d pending=%d",
+			r.metrics.ReadAckRejected.Load(), r.pendingCount.Load())
+	}
+	errSummary := r.buildSummary(now, now, nil)
+	if errSummary.Passed || !strings.Contains(strings.Join(errSummary.FailureReasons, " "), "readAckRejected=1") {
+		t.Fatalf("rejected read ACK must fail run: %+v", errSummary.FailureReasons)
+	}
+}
+
+func TestSuperGroupReadOnlyAfterAuthorizedPull(t *testing.T) {
+	tokCfg := TokenConfig{Secret: "01234567890123456789012345678901", Issuer: "test", TTLSeconds: 60}
+
+	var allowPull bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/im/conversations/max-seqs":
+			_ = json.NewEncoder(w).Encode([]maxSeqItem{{ConversationID: "g:sg-auth", MaxSeq: 5}})
+		case "/api/im/conversations/sync/pull":
+			if !allowPull {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"conversations": []map[string]any{
+					{
+						"conversationId": "g:sg-auth",
+						"endSeq":         5,
+						"completed":      true,
+						"messages": []map[string]any{
+							{"seq": 5, "serverMsgId": "srv-5"},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+
+	r, err := NewRunner(RunConfig{
+		RunID: "sg-read", Scenario: ScenarioSuperGroup, Connections: 2, GroupSize: 2, GroupID: "sg-auth",
+		Addrs: []string{"unused"}, RatePerSec: 1, SendDeliveryAck: true, SendReadAck: true,
+		APIBase: srv.URL, SuperGroupPullSample: 1,
+		Token: tokCfg,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cli, peer := net.Pipe()
+	defer cli.Close()
+	defer peer.Close()
+	reader := r.clients[1]
+	reader.conn = cli
+	reader.authenticated.Store(true)
+	readCh := make(chan TCPFrame, 4)
+	go func() {
+		for {
+			f, err := ReadTCPFrame(peer)
+			if err != nil {
+				return
+			}
+			readCh <- f
+		}
+	}()
+
+	r.metrics.AuthOk.Store(2)
+	r.metrics.ChatSent.Store(5)
+	now := time.Now()
+	nowNs := now.UnixNano()
+	r.clients[0].pending["req-5"] = pendingSend{"cli-5", nowNs - 1000}
+	ack := appendStringField(nil, 1, "srv-5")
+	ack = appendStringField(ack, 2, "cli-5")
+	ack = appendInt64Field(ack, 5, ChatSendBrokerAccepted)
+	r.handleFrame(r.clients[0], TCPFrame{MsgType: MsgSendMsgResp, RequestID: "req-5", Payload: ack})
+
+	// 1) 仅收到 SEQ_NUDGE 时不得发送 CHAT_READ
+	nudge := appendStringField(nil, 2, "nudge:g:sg-auth:5")
+	nudge = appendStringField(nudge, 5, "sg-auth")
+	nudge = appendInt64Field(nudge, 7, ContentTypeSeqNudge)
+	nudge = appendInt64Field(nudge, 8, ChatTypeGroup)
+	nudge = appendInt64Field(nudge, 17, 5)
+	r.handleRecvMessage(reader, nudge, nowNs)
+	r.flushAllPendingAcks(nowNs+int64(time.Second), true)
+	if r.metrics.ReadAckSent.Load() != 0 {
+		t.Fatalf("super-group SEQ_NUDGE must not trigger CHAT_READ, got %d", r.metrics.ReadAckSent.Load())
+	}
+
+	// 2) 授权补拉失败时同样不得发送 CHAT_READ
+	allowPull = false
+	failedPull := r.runSuperGroupPullVerification(context.Background(), "sg-auth", []*clientConn{reader}, 5)
+	if failedPull.converged != 0 || r.metrics.ReadAckSent.Load() != 0 {
+		t.Fatalf("failed super-group pull must not send CHAT_READ: converged=%d readSent=%d",
+			failedPull.converged, r.metrics.ReadAckSent.Load())
+	}
+
+	// 3) 授权补拉成功且消息实际可见后，允许发送 CHAT_READ(seq=5)
+	allowPull = true
+	r.superPull = r.runSuperGroupPullVerification(context.Background(), "sg-auth", []*clientConn{reader}, 5)
+	if r.superPull.converged != 1 || r.metrics.ReadAckSent.Load() != 1 {
+		t.Fatalf("authorized super-group pull should send 1 CHAT_READ: converged=%d readSent=%d errs=%v",
+			r.superPull.converged, r.metrics.ReadAckSent.Load(), r.superPull.errors)
+	}
+	select {
+	case f := <-readCh:
+		if f.MsgType != MsgReadMsgReq {
+			t.Fatalf("expected MsgReadMsgReq, got %d", f.MsgType)
+		}
+		req := reader.pendingRead[f.RequestID]
+		if req.seq != 5 || req.conversationID != "g:sg-auth" {
+			t.Fatalf("unexpected super-group read request: %+v", req)
+		}
+		r.handleFrame(reader, TCPFrame{
+			MsgType:   MsgReadNotify,
+			RequestID: f.RequestID,
+			Payload:   readNotifyPayload("g:sg-auth", reader.userID, 5),
+		})
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for super-group CHAT_READ after pull")
+	}
+	if r.metrics.ReadAckProcessed.Load() != 1 || r.metrics.GroupDeliveryAckAttempted.Load() != 0 {
+		t.Fatalf("unexpected super-group read/delivery counters: readProc=%d groupDeliv=%d",
+			r.metrics.ReadAckProcessed.Load(), r.metrics.GroupDeliveryAckAttempted.Load())
 	}
 }

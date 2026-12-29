@@ -38,6 +38,7 @@ const (
 	ContentTypeSeqNudge    = 7003
 	ChatTypeSingle         = 1
 	ChatTypeGroup          = 2
+	ChatTypeNotification   = 3
 	ChatSendBrokerAccepted = 1
 
 	GroupTypeNormal = 2
@@ -261,6 +262,13 @@ type DecodedDeliveryNotify struct {
 	DeliveredSeq   int64
 }
 
+type DecodedReadNotify struct {
+	ConversationID string
+	ReaderID       string
+	ReadSeq        int64
+	UpdatedAt      int64
+}
+
 // DecodeDeliveryNotify 解析 ProtoChatDeliveryNotify。
 func DecodeDeliveryNotify(data []byte) (DecodedDeliveryNotify, error) {
 	var out DecodedDeliveryNotify
@@ -292,6 +300,50 @@ func DecodeDeliveryNotify(data []byte) (DecodedDeliveryNotify, error) {
 				return out, err
 			}
 			out.DeliveredSeq = int64(value)
+			data = data[size:]
+		default:
+			size, err := skipWireField(data, wire)
+			if err != nil {
+				return out, err
+			}
+			data = data[size:]
+		}
+	}
+	return out, nil
+}
+
+// DecodeReadNotify 解析 ProtoChatReadNotify。
+func DecodeReadNotify(data []byte) (DecodedReadNotify, error) {
+	var out DecodedReadNotify
+	for len(data) > 0 {
+		tag, n := binary.Uvarint(data)
+		if n <= 0 {
+			return out, ErrInvalidProtobuf
+		}
+		data = data[n:]
+		field, wire := tag>>3, tag&7
+		switch {
+		case (field == 1 || field == 2) && wire == 2:
+			value, size, err := readProtoBytes(data)
+			if err != nil {
+				return out, err
+			}
+			if field == 1 {
+				out.ConversationID = string(value)
+			} else {
+				out.ReaderID = string(value)
+			}
+			data = data[size:]
+		case (field == 3 || field == 4) && wire == 0:
+			value, size, err := readProtoVarint(data)
+			if err != nil {
+				return out, err
+			}
+			if field == 3 {
+				out.ReadSeq = int64(value)
+			} else {
+				out.UpdatedAt = int64(value)
+			}
 			data = data[size:]
 		default:
 			size, err := skipWireField(data, wire)
