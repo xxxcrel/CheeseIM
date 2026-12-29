@@ -267,6 +267,7 @@ public class DeliveryEventListener {
             List<KeyedMessage<OfflinePushEvent>> offlineEvents) {
         FailedReceiverDelivery primaryFailure = null;
         List<FailedReceiverDelivery> retryableDeliveries = new ArrayList<>();
+        List<PendingReceiverDelivery> staleRouteCandidates = null;
         for (PendingReceiverDelivery delivery : receiverDeliveries) {
             boolean anyDelivered = false;
             NodeDispatchOutcome firstRetryable = null;
@@ -304,12 +305,79 @@ public class DeliveryEventListener {
                 }
                 continue;
             }
-            // 所有在线节点均以非可重试失败结束且无任意端送达，转入离线推送补偿。
+            // 所有在线节点均以非可重试失败结束且无任意端送达：优先驱逐本地路由缓存并回源校验一次，避免陈旧缓存误转离线。
+            if (onlineRouteService != null) {
+                if (staleRouteCandidates == null) {
+                    staleRouteCandidates = new ArrayList<>();
+                }
+                staleRouteCandidates.add(delivery);
+                continue;
+            }
             collectOfflinePushIfNeeded(
                     offlineEvents,
                     delivery.userId(),
                     delivery.message(),
                     OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+        }
+        if (staleRouteCandidates != null && !staleRouteCandidates.isEmpty()) {
+            Set<String> staleUsers = new LinkedHashSet<>(staleRouteCandidates.size());
+            for (PendingReceiverDelivery candidate : staleRouteCandidates) {
+                staleUsers.add(candidate.userId());
+            }
+            onlineRouteService.invalidateLocalRoutes(staleUsers);
+            Map<String, List<RouteSnapshot>> freshRoutesByUser = onlineRouteService.findByUsersFresh(staleUsers);
+            for (PendingReceiverDelivery candidate : staleRouteCandidates) {
+                List<RouteSnapshot> freshRoutes = freshRoutesByUser == null
+                        ? List.of()
+                        : freshRoutesByUser.getOrDefault(candidate.userId(), List.of());
+                if (freshRoutes == null || freshRoutes.isEmpty()) {
+                    collectOfflinePushIfNeeded(
+                            offlineEvents,
+                            candidate.userId(),
+                            candidate.message(),
+                            OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+                    continue;
+                }
+                Map<String, List<RouteSnapshot>> routesByNode = groupRoutesByNode(freshRoutes);
+                boolean anyDelivered = false;
+                NodeDispatchOutcome firstRetryable = null;
+                for (Map.Entry<String, List<RouteSnapshot>> entry : routesByNode.entrySet()) {
+                    DispatchMessageReq req = buildDispatchReq(candidate.userId(), entry.getValue(), candidate.message());
+                    NodeDispatchOutcome outcome = dispatchToNodeAsync(entry.getKey(), req).join();
+                    if (outcome.delivered()) {
+                        anyDelivered = true;
+                    } else if (outcome.retryableFailure() && firstRetryable == null) {
+                        firstRetryable = outcome;
+                    }
+                }
+                if (anyDelivered) {
+                    continue;
+                }
+                if (firstRetryable != null) {
+                    FailedReceiverDelivery failed = new FailedReceiverDelivery(
+                            candidate,
+                            firstRetryable.gatewayNode(),
+                            firstRetryable.failureReason(),
+                            firstRetryable.detail());
+                    retryableDeliveries.add(failed);
+                    if (primaryFailure == null) {
+                        primaryFailure = failed;
+                    }
+                    continue;
+                }
+                collectOfflinePushIfNeeded(
+                        offlineEvents,
+                        candidate.userId(),
+                        candidate.message(),
+                        OfflinePushTriggerReason.NODE_DELIVERY_FAILED);
+            }
+        }
+        if (onlineRouteService != null && !retryableDeliveries.isEmpty()) {
+            Set<String> retryableUsers = new LinkedHashSet<>(retryableDeliveries.size());
+            for (FailedReceiverDelivery failed : retryableDeliveries) {
+                retryableUsers.add(failed.delivery().userId());
+            }
+            onlineRouteService.invalidateLocalRoutes(retryableUsers);
         }
         return new ReceiverOutcomeSummary(primaryFailure, retryableDeliveries);
     }

@@ -399,6 +399,85 @@ class RedisOnlineRouteServiceTest {
         assertTrue(routes.get("u2").isEmpty());
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void findByUsersShouldCachePositiveRoutesOnlyAndRespectTtl() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        long[] now = {1_000_000L};
+        RedisOnlineRouteService cachedService = new RedisOnlineRouteService(
+                redisTemplate, mapper, TTL, () -> now[0], 2_000L, 100);
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Map<byte[], byte[]>> u1Future = mock(RedisFuture.class);
+        RedisFuture<Map<byte[], byte[]>> u2EmptyFuture = mock(RedisFuture.class);
+        RouteSnapshot u1Route = route("u1", "ios-1", 999_999L);
+        u1Route.setGatewayNode("gw-1");
+        Map<byte[], byte[]> u1Hash = new LinkedHashMap<>();
+        u1Hash.put("route:ios-1".getBytes(StandardCharsets.UTF_8),
+                mapper.writeValueAsString(u1Route).getBytes(StandardCharsets.UTF_8));
+        u1Hash.put("heartbeat:ios-1".getBytes(StandardCharsets.UTF_8),
+                "999999".getBytes(StandardCharsets.UTF_8));
+        when(u1Future.get(anyLong(), any(TimeUnit.class))).thenReturn(u1Hash);
+        when(u2EmptyFuture.get(anyLong(), any(TimeUnit.class))).thenReturn(Map.of());
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.hgetall(any(byte[].class))).thenReturn(u1Future, u2EmptyFuture);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+        when(hashOps.entries(RedisKeys.onlineUser("u2"))).thenReturn(Map.of());
+
+        Map<String, List<RouteSnapshot>> first = cachedService.findByUsers(List.of("u1", "u2"));
+        assertEquals(1, first.get("u1").size());
+        assertTrue(first.get("u2").isEmpty());
+        verify(async, times(2)).hgetall(any(byte[].class));
+
+        // 1s 后再次查询：u1 命中本地正向缓存不再访问 Redis；u2 空结果未缓存，仍回源查询。
+        now[0] += 1_000L;
+        Map<String, List<RouteSnapshot>> second = cachedService.findByUsers(List.of("u1", "u2"));
+        assertEquals(1, second.get("u1").size());
+        assertEquals("gw-1", second.get("u1").get(0).getGatewayNode());
+        assertTrue(second.get("u2").isEmpty());
+        verify(async, times(2)).hgetall(any(byte[].class));
+        verify(hashOps, times(1)).entries(RedisKeys.onlineUser("u2"));
+
+        // 过期后再次查询 u1：应重新回源 Redis。
+        now[0] += 2_000L;
+        when(hashOps.entries(RedisKeys.onlineUser("u1"))).thenReturn(Map.of(
+                "route:ios-1", mapper.writeValueAsString(u1Route),
+                "heartbeat:ios-1", "999999"));
+        Map<String, List<RouteSnapshot>> third = cachedService.findByUsers(List.of("u1"));
+        assertEquals(1, third.get("u1").size());
+        verify(hashOps, times(1)).entries(RedisKeys.onlineUser("u1"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void invalidateLocalRoutesAndFindByUsersFreshShouldBypassCache() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        long[] now = {1_000_000L};
+        RedisOnlineRouteService cachedService = new RedisOnlineRouteService(
+                redisTemplate, mapper, TTL, () -> now[0], 2_000L, 100);
+        RouteSnapshot u1Old = route("u1", "ios-1", 999_999L);
+        u1Old.setGatewayNode("gw-1");
+        RouteSnapshot u1New = route("u1", "ios-1", 1_000_000L);
+        u1New.setGatewayNode("gw-2");
+        when(hashOps.entries(RedisKeys.onlineUser("u1")))
+                .thenReturn(Map.of("route:ios-1", mapper.writeValueAsString(u1Old), "heartbeat:ios-1", "999999"))
+                .thenReturn(Map.of("route:ios-1", mapper.writeValueAsString(u1New), "heartbeat:ios-1", "1000000"))
+                .thenReturn(Map.of());
+
+        assertEquals("gw-1", cachedService.findByUsers(List.of("u1")).get("u1").get(0).getGatewayNode());
+        // findByUsersFresh 必须绕过 L1 缓存回源并刷新本地缓存。
+        assertEquals("gw-2", cachedService.findByUsersFresh(List.of("u1")).get("u1").get(0).getGatewayNode());
+        verify(hashOps, times(2)).entries(RedisKeys.onlineUser("u1"));
+
+        // invalidateLocalRoutes 立即驱逐 L1 缓存。
+        cachedService.invalidateLocalRoutes(List.of("u1"));
+        assertTrue(cachedService.findByUsers(List.of("u1")).get("u1").isEmpty());
+        verify(hashOps, times(3)).entries(RedisKeys.onlineUser("u1"));
+    }
+
     private static RedisScript<Long> anyLongScript() {
         return any();
     }

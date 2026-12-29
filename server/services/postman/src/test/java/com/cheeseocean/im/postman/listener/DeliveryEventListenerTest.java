@@ -305,6 +305,147 @@ class DeliveryEventListenerTest {
         verify(queueAdapter, never()).send(any(), any(), any(byte[].class));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void deliveryListenerShouldInvalidateAndRecoverOnStaleLocalRoute() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        OnlineRouteService directReader = mock(OnlineRouteService.class);
+
+        RouteSnapshot stale = route("userB", "ios-1");
+        stale.setGatewayNode("node-a");
+        stale.setConnectionId("conn-old");
+        RouteSnapshot fresh = route("userB", "ios-1");
+        fresh.setGatewayNode("node-b");
+        fresh.setConnectionId("conn-new");
+
+        when(directReader.findByUsers(any())).thenReturn(Map.of("userB", List.of(stale)));
+        when(directReader.findByUsersFresh(any())).thenReturn(Map.of("userB", List.of(fresh)));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenReturn(GatewayPushResult.noConn());
+        when(directPush.pushDelivery(eq("node-b"), any(DispatchMessageReq.class)))
+                .thenReturn(GatewayPushResult.delivered());
+
+        ObjectProvider<OnlineRouteService> readerProvider = mock(ObjectProvider.class);
+        when(readerProvider.getIfAvailable()).thenReturn(directReader);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc,
+                readerProvider,
+                onlineDispatcher,
+                new OfflinePushEventProducer(queueAdapter),
+                pushProvider,
+                new OfflinePushEventFactory(),
+                null);
+
+        Message m1 = message(true);
+        Message m2 = message(true);
+        m2.setServerMsgId("server-2");
+        m2.setReceiverId("userC");
+        when(directReader.findByUsers(any())).thenReturn(Map.of(
+                "userB", List.of(stale),
+                "userC", List.of()));
+
+        listener.handleBatch(List.of(m1, m2));
+
+        verify(directReader).invalidateLocalRoutes(any());
+        verify(directReader).findByUsersFresh(any());
+        verify(directPush).pushDelivery(eq("node-b"), any(DispatchMessageReq.class));
+        verify(queueAdapter, never()).send(eq(TopicNames.OFFLINE_PUSH), eq("userB"), any(byte[].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deliveryListenerShouldFallbackToOfflinePushWhenFreshRouteIsEmpty() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        GatewayPushTransport directPush = mock(GatewayPushTransport.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        OnlineRouteService directReader = mock(OnlineRouteService.class);
+
+        RouteSnapshot stale = route("userB", "ios-1");
+        stale.setGatewayNode("node-a");
+        stale.setConnectionId("conn-old");
+
+        when(directReader.findByUsers(any())).thenReturn(Map.of("userB", List.of(stale)));
+        when(directReader.findByUsersFresh(any())).thenReturn(Map.of("userB", List.of()));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.pushDelivery(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenReturn(GatewayPushResult.noConn());
+
+        ObjectProvider<OnlineRouteService> readerProvider = mock(ObjectProvider.class);
+        when(readerProvider.getIfAvailable()).thenReturn(directReader);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc,
+                readerProvider,
+                onlineDispatcher,
+                new OfflinePushEventProducer(queueAdapter),
+                pushProvider,
+                new OfflinePushEventFactory(),
+                null);
+
+        listener.handle(message(true));
+
+        verify(directReader).invalidateLocalRoutes(any());
+        verify(directReader).findByUsersFresh(any());
+        verify(queueAdapter).send(eq(TopicNames.OFFLINE_PUSH), eq("userB"), any(byte[].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void deliveryListenerShouldInvalidateLocalRoutesOnRetryableFailure() {
+        OnlineRouteQueryService routeQueryRpc = mock(OnlineRouteQueryService.class);
+        OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
+        QueueAdapter queueAdapter = mock(QueueAdapter.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OnlineRouteService directReader = mock(OnlineRouteService.class);
+        ObjectProvider<OnlineRouteService> readerProvider = mock(ObjectProvider.class);
+        ObjectProvider<GatewayPushTransport> pushProvider = mock(ObjectProvider.class);
+        when(readerProvider.getIfAvailable()).thenReturn(directReader);
+        when(pushProvider.getIfAvailable()).thenReturn(directPush);
+
+        RouteSnapshot route = route("userB", "ios-b");
+        route.setGatewayNode("node-a");
+        route.setConnectionId("conn-1");
+        when(directReader.findByUsers(any())).thenReturn(Map.of("userB", List.of(route)));
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.remainingCircuitOpenMillis("node-a")).thenReturn(10L);
+
+        AtomicInteger attempts = new AtomicInteger();
+        when(directPush.pushDeliveryAsync(eq("node-a"), any(DispatchMessageReq.class)))
+                .thenAnswer(invocation -> attempts.incrementAndGet() == 1
+                        ? CompletableFuture.completedFuture(
+                                GatewayPushResult.fallback(GatewayPushFailureReason.CIRCUIT_OPEN))
+                        : CompletableFuture.completedFuture(GatewayPushResult.delivered()));
+
+        DeliveryEventListener listener = new DeliveryEventListener(
+                routeQueryRpc,
+                readerProvider,
+                onlineDispatcher,
+                new OfflinePushEventProducer(queueAdapter),
+                pushProvider,
+                new OfflinePushEventFactory(),
+                null) {
+            @Override
+            void sleepBackpressure(long waitMs) {
+            }
+        };
+
+        listener.handleBatch(List.of(message(false)));
+
+        verify(directReader).invalidateLocalRoutes(any());
+        assertEquals(2, attempts.get());
+    }
+
     private static Message message(boolean needOfflinePush) {
         MessageOptions options = new MessageOptions();
         options.setNeedOfflinePush(needOfflinePush);
