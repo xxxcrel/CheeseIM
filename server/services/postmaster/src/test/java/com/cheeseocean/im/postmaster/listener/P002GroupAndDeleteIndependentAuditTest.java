@@ -11,6 +11,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -242,18 +243,8 @@ class P002GroupAndDeleteIndependentAuditTest {
                     .toList());
             return result;
         });
-        when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(inv -> {
-            String groupId = inv.getArgument(0);
-            List<String> members = inv.getArgument(2);
-            GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
-            result.setGroupId(groupId);
-            result.setGroupType(GroupTypeEnum.NORMAL_GROUP);
-            result.setMembershipVersion(membershipVersion.get());
-            result.setDecisions(members.stream()
-                    .map(m -> GroupMessageSendPermissionDecision.of(m, GroupSendPermissionCode.ALLOWED, 0L))
-                    .toList());
-            return result;
-        });
+        when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList()))
+                .thenAnswer(inv -> new GroupFanoutReceivePermissionResult(membershipVersion.get(), inv.getArgument(2)));
         when(membership.loadGroupMembersPage(anyString(), anyLong(), anyLong(), anyString(), anyString(), anyInt()))
                 .thenAnswer(inv -> {
                     GroupMemberPage page = new GroupMemberPage();

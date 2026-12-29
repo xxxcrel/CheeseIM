@@ -1,8 +1,9 @@
 package com.cheeseocean.im.postmaster.service;
 
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
-import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
+import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
@@ -41,17 +42,13 @@ public class GroupMembershipFacade {
     }
 
     /**
-     * 校验群写扩散成员页快照的接收授权，携带快照成员版本以在版本未变更时走快路径。
+     * 按实际读取的快照版本校验群写扩散成员页的接收授权。
      */
-    public GroupMessageSendPermissionResult checkFanoutReceivePermissions(
+    public GroupFanoutReceivePermissionResult checkFanoutReceivePermissions(
             String groupId,
-            long snapshotMembershipVersion,
+            long pageMembershipVersion,
             List<String> memberIds) {
-        GroupMessageSendPermissionRequest request = new GroupMessageSendPermissionRequest();
-        request.setGroupId(groupId);
-        request.setSnapshotMembershipVersion(snapshotMembershipVersion);
-        request.setSenderIds(memberIds);
-        return requirePermissionService().check(request);
+        return requireQueryService().checkFanoutReceivePermissions(groupId, pageMembershipVersion, memberIds);
     }
 
     /** 查询群成员 userId 列表，供群扩散或成员校验按 groupId 读取。 */

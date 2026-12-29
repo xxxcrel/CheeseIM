@@ -2,11 +2,9 @@ package com.cheeseocean.im.postmaster.listener;
 
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
-import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
-import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
-import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
@@ -28,7 +26,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -172,8 +172,8 @@ public class GroupFanoutEventListener {
                 "",
                 memberPageSize);
         if (firstPage == null || !firstPage.isHasMore()) {
-            PageOutcome outcome = processPage(event, messages, minSeq, maxSeq, firstPage);
-            if (event.isCreateConversation() && outcome.allMembersReadyForEventVersion()) {
+            boolean pageReady = processPage(event, messages, minSeq, maxSeq, event.getMembershipVersion(), firstPage);
+            if (event.isCreateConversation() && pageReady) {
                 viewReadyCoordinator.markGroupViewReadySafely(
                         event.getConversationId(), expectedViewReadyClaim, targetViewReadyValue);
             }
@@ -244,8 +244,7 @@ public class GroupFanoutEventListener {
                     }
                     return;
                 }
-                allPagesReady &= processPage(event, messages, minSeq, maxSeq, page)
-                        .allMembersReadyForEventVersion();
+                allPagesReady &= processPage(event, messages, minSeq, maxSeq, claim.membershipVersion(), page);
                 if (!page.isHasMore()) {
                     requireCompleted(event.getJobId(), ownerToken, claim.generation());
                     if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
@@ -285,39 +284,38 @@ public class GroupFanoutEventListener {
         }
     }
 
-    private PageOutcome processPage(
+    private boolean processPage(
             GroupFanoutEvent event,
             List<Message> messages,
             long minSeq,
             long maxSeq,
+            long pageMembershipVersion,
             GroupMemberPage page) {
         List<String> members = page == null ? List.of() : page.getUserIds();
         if (members.isEmpty()) {
             if (page != null && page.isHasMore()) {
                 throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
             }
-            return new PageOutcome(false);
+            return false;
         }
         // 取消息原成员版本页与当前群成员授权的交集：剔除已退群/解散成员，严禁扩大到后续新入群成员。
-        GroupMessageSendPermissionResult permissionResult =
+        GroupFanoutReceivePermissionResult permissionResult =
                 groupMembershipFacade.checkFanoutReceivePermissions(
-                        event.getGroupId(), event.getMembershipVersion(), members);
-        if (permissionResult == null || permissionResult.getDecisions() == null) {
+                        event.getGroupId(), pageMembershipVersion, members);
+        if (permissionResult == null || permissionResult.getAuthorizedMemberIds() == null) {
             throw new IllegalStateException(
                     "Group authorization provider returned incomplete result: groupId=" + event.getGroupId());
         }
-        List<String> authorizedMembers = new ArrayList<>(members.size());
-        for (String memberId : members) {
-            if (memberId == null || memberId.isBlank()) {
-                continue;
-            }
-            GroupMessageSendPermissionDecision decision = permissionResult.decisionFor(memberId);
-            if (decision != null && isAuthorizedToReceive(decision.permission())) {
-                authorizedMembers.add(memberId);
-            }
+        if (permissionResult.getCurrentMembershipVersion() <= 0L) {
+            return false;
         }
+        Set<String> authorizedIds = new HashSet<>(permissionResult.getAuthorizedMemberIds());
+        List<String> authorizedMembers = members.stream()
+                .filter(memberId -> memberId != null && !memberId.isBlank())
+                .filter(authorizedIds::contains)
+                .toList();
         if (authorizedMembers.isEmpty()) {
-            return new PageOutcome(false);
+            return false;
         }
         boolean pageReady = true;
         if (event.isCreateConversation()) {
@@ -330,16 +328,9 @@ public class GroupFanoutEventListener {
         for (List<String> batch : planner.partition(authorizedMembers)) {
             fanoutBatch(event, messages, minSeq, maxSeq, batch);
         }
-        boolean sameMembershipVersion = permissionResult.getMembershipVersion() <= 0L
-                || permissionResult.getMembershipVersion() == event.getMembershipVersion();
-        return new PageOutcome(pageReady && sameMembershipVersion && authorizedMembers.size() == members.size());
-    }
-
-    private static boolean isAuthorizedToReceive(GroupSendPermissionCode code) {
-        return code == GroupSendPermissionCode.ALLOWED || code == GroupSendPermissionCode.MEMBER_MUTED;
-    }
-
-    private record PageOutcome(boolean allMembersReadyForEventVersion) {
+        return pageReady
+                && permissionResult.getCurrentMembershipVersion() == pageMembershipVersion
+                && authorizedMembers.size() == members.size();
     }
 
     private GroupFanoutJobStore.Claim claimWithWait(

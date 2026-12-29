@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -364,15 +365,8 @@ class P007GroupPermissionConvergenceTest {
         when(membership.loadGroupMembersPage(eq("crew"), eq(10L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(v10Page);
 
-        // 当前 V11 授权：A 正常，B 被禁言但仍是群成员，C 已退群（NOT_MEMBER）
-        GroupMessageSendPermissionResult v11Auth = new GroupMessageSendPermissionResult();
-        v11Auth.setGroupId("crew");
-        v11Auth.setGroupType(GroupTypeEnum.NORMAL_GROUP);
-        v11Auth.setMembershipVersion(11L);
-        v11Auth.setDecisions(List.of(
-                GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L),
-                GroupMessageSendPermissionDecision.of("B", GroupSendPermissionCode.MEMBER_MUTED, 999999L),
-                GroupMessageSendPermissionDecision.of("C", GroupSendPermissionCode.NOT_MEMBER, 0L)));
+        GroupFanoutReceivePermissionResult v11Auth =
+                new GroupFanoutReceivePermissionResult(11L, List.of("A", "B"));
         when(membership.checkFanoutReceivePermissions("crew", 10L, List.of("A", "B", "C"))).thenReturn(v11Auth);
 
         ConversationStateStore state = mock(ConversationStateStore.class);
@@ -420,13 +414,8 @@ class P007GroupPermissionConvergenceTest {
         when(membership.loadGroupMembersPage(eq("crew"), eq(12L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(v12Page);
 
-        GroupMessageSendPermissionResult fastAllowed = new GroupMessageSendPermissionResult();
-        fastAllowed.setGroupId("crew");
-        fastAllowed.setGroupType(GroupTypeEnum.NORMAL_GROUP);
-        fastAllowed.setMembershipVersion(12L);
-        fastAllowed.setDecisions(List.of(
-                GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L),
-                GroupMessageSendPermissionDecision.of("B", GroupSendPermissionCode.ALLOWED, 0L)));
+        GroupFanoutReceivePermissionResult fastAllowed =
+                new GroupFanoutReceivePermissionResult(12L, List.of("A", "B"));
         when(membership.checkFanoutReceivePermissions("crew", 12L, List.of("A", "B"))).thenReturn(fastAllowed);
 
         GroupFanoutEventListener worker = new GroupFanoutEventListener(

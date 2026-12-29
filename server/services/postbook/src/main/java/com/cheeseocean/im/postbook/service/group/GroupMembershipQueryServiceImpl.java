@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +93,33 @@ public class GroupMembershipQueryServiceImpl implements GroupMembershipQueryServ
             page.setNextEpochId(last.getEpochId());
         }
         return page;
+    }
+
+    @Override
+    public GroupFanoutReceivePermissionResult checkFanoutReceivePermissions(
+            String groupId, long pageMembershipVersion, List<String> pageMemberIds) {
+        if (groupId == null || groupId.isBlank() || pageMembershipVersion <= 0L
+                || pageMemberIds == null || pageMemberIds.isEmpty()) {
+            return new GroupFanoutReceivePermissionResult();
+        }
+        Group group = groupRepository.findById(groupId).orElse(null);
+        if (group == null || !group.isNormal() || group.getMembershipVersion() <= 0L) {
+            return new GroupFanoutReceivePermissionResult();
+        }
+        List<String> candidates = pageMemberIds.stream()
+                .filter(memberId -> memberId != null && !memberId.isBlank())
+                .distinct()
+                .toList();
+        long currentMembershipVersion = group.getMembershipVersion();
+        if (currentMembershipVersion == pageMembershipVersion || candidates.isEmpty()) {
+            return new GroupFanoutReceivePermissionResult(currentMembershipVersion, candidates);
+        }
+        Set<String> currentMembers = new HashSet<>();
+        for (GroupMember member : groupMemberRepository.find(groupId, candidates)) {
+            currentMembers.add(member.getUserId());
+        }
+        List<String> authorizedMembers = candidates.stream().filter(currentMembers::contains).toList();
+        return new GroupFanoutReceivePermissionResult(currentMembershipVersion, authorizedMembers);
     }
 
     @Override

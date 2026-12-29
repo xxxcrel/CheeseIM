@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -677,18 +678,8 @@ class IngressCanonicalBatchTest {
                         .toList());
                 return result;
             });
-            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(call -> {
-                GroupMessageSendPermissionResult result = new GroupMessageSendPermissionResult();
-                result.setGroupId(call.getArgument(0));
-                result.setGroupType(GroupTypeEnum.NORMAL_GROUP);
-                result.setMembershipVersion(7L);
-                List<String> members = call.getArgument(2);
-                result.setDecisions(members.stream()
-                        .map(member -> GroupMessageSendPermissionDecision.of(
-                                member, GroupSendPermissionCode.ALLOWED, 0L))
-                        .toList());
-                return result;
-            });
+            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList()))
+                    .thenAnswer(call -> new GroupFanoutReceivePermissionResult(7L, call.getArgument(2)));
             doAnswer(call -> {
                 String topic = call.getArgument(0);
                 byte[] payload = call.getArgument(2);

@@ -41,6 +41,12 @@ public interface GroupMembershipQueryService {
             int limit);
 
     /**
+     * 按当前群状态与成员关系校验写扩散接收者，仅从指定版本的成员页选择目标。
+     */
+    GroupFanoutReceivePermissionResult checkFanoutReceivePermissions(
+            String groupId, long pageMembershipVersion, List<String> pageMemberIds);
+
+    /**
      * 判断指定用户是否为群成员。
      */
     boolean isGroupMember(String groupId, String userId);

@@ -5,13 +5,10 @@ import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
-import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
-import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
-import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
@@ -263,17 +260,8 @@ class IngressDurabilityAndUnreadTest {
         page.setUserIds(List.of("A", "B", "C", "D"));
         when(membership.loadGroupMembersPage(eq("crew"), eq(1L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
-        when(membership.checkFanoutReceivePermissions(eq("crew"), eq(1L), anyList())).thenAnswer(inv -> {
-            List<String> members = inv.getArgument(2);
-            GroupMessageSendPermissionResult res = new GroupMessageSendPermissionResult();
-            res.setGroupId("crew");
-            res.setGroupType(GroupTypeEnum.NORMAL_GROUP);
-            res.setMembershipVersion(1L);
-            res.setDecisions(members.stream()
-                    .map(m -> GroupMessageSendPermissionDecision.of(m, GroupSendPermissionCode.ALLOWED, 0L))
-                    .toList());
-            return res;
-        });
+        when(membership.checkFanoutReceivePermissions(eq("crew"), eq(1L), anyList()))
+                .thenAnswer(inv -> new GroupFanoutReceivePermissionResult(1L, inv.getArgument(2)));
 
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),

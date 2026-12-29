@@ -2,7 +2,9 @@ package com.cheeseocean.im.postbook.service.group;
 
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
+import com.cheeseocean.im.common.api.enums.GroupStatusEnum;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
@@ -13,20 +15,96 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 单元测试覆盖 {@link GroupMembershipQueryServiceImpl#queryGroupType(String)}：
- * 验证从 {@link GroupRepository} 读取群资料并映射出 {@link GroupTypeEnum}，
- * 用于 postmaster 在 ingress 热路径决定群消息扩散模式。
- *
- * <p>其它方法（queryConversationMembers/queryGroupMembers/isGroupMember）已有累计行为契约变更，
- * 在 P0-3 单独评审覆盖，本测试不打宽口径。
+ * 群成员查询和群写扩散接收授权测试。
  *
  * @author xxxcrel
  */
 class GroupMembershipQueryServiceImplTest {
+
+    @Test
+    void fanoutTrustsMatchingPageAfterOneGroupReadAndRechecksTheNextPage() {
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        when(groupRepo.findById("crew"))
+                .thenReturn(Optional.of(group(GroupStatusEnum.NORMAL, 10L)))
+                .thenReturn(Optional.of(group(GroupStatusEnum.DISBANDED, 10L)));
+        GroupMembershipQueryServiceImpl service = service(memberRepo, groupRepo);
+
+        GroupFanoutReceivePermissionResult allowed =
+                service.checkFanoutReceivePermissions("crew", 10L, List.of("u1", "u2"));
+        assertEquals(10L, allowed.getCurrentMembershipVersion());
+        assertEquals(List.of("u1", "u2"), allowed.getAuthorizedMemberIds());
+
+        GroupFanoutReceivePermissionResult disbanded =
+                service.checkFanoutReceivePermissions("crew", 10L, List.of("u3"));
+        assertEquals(0L, disbanded.getCurrentMembershipVersion());
+        assertEquals(List.of(), disbanded.getAuthorizedMemberIds());
+        verify(groupRepo, times(2)).findById("crew");
+        verifyNoInteractions(memberRepo);
+    }
+
+    @Test
+    void fanoutForOlderPageIntersectsWithCurrentMembersIncludingMutedMembers() {
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        when(groupRepo.findById("crew")).thenReturn(Optional.of(group(GroupStatusEnum.NORMAL, 11L)));
+        GroupMember muted = new GroupMember();
+        muted.setUserId("u2");
+        muted.setMuteEndTime(Long.MAX_VALUE);
+        GroupMember newcomer = new GroupMember();
+        newcomer.setUserId("u3");
+        when(memberRepo.find("crew", List.of("u1", "u2"))).thenReturn(List.of(muted, newcomer));
+        GroupMembershipQueryServiceImpl service = service(memberRepo, groupRepo);
+
+        GroupFanoutReceivePermissionResult result =
+                service.checkFanoutReceivePermissions("crew", 10L, List.of("u1", "u2"));
+
+        assertEquals(11L, result.getCurrentMembershipVersion());
+        assertEquals(List.of("u2"), result.getAuthorizedMemberIds());
+        verify(groupRepo).findById("crew");
+        verify(memberRepo).find("crew", List.of("u1", "u2"));
+        verifyNoMoreInteractions(groupRepo, memberRepo);
+    }
+
+    @Test
+    void fanoutDeniesMissingBannedAndUnversionedGroups() {
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        when(groupRepo.findById("missing")).thenReturn(Optional.empty());
+        when(groupRepo.findById("banned")).thenReturn(Optional.of(group(GroupStatusEnum.BANNED, 10L)));
+        when(groupRepo.findById("unversioned")).thenReturn(Optional.of(group(GroupStatusEnum.NORMAL, 0L)));
+        GroupMembershipQueryServiceImpl service = service(memberRepo, groupRepo);
+
+        for (String groupId : List.of("missing", "banned", "unversioned")) {
+            GroupFanoutReceivePermissionResult denied =
+                    service.checkFanoutReceivePermissions(groupId, 10L, List.of("u1"));
+            assertEquals(0L, denied.getCurrentMembershipVersion());
+            assertEquals(List.of(), denied.getAuthorizedMemberIds());
+            verify(groupRepo).findById(groupId);
+        }
+        verifyNoInteractions(memberRepo);
+    }
+
+    @Test
+    void fanoutPropagatesGroupReadFailure() {
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        when(groupRepo.findById("crew")).thenThrow(new IllegalStateException("storage unavailable"));
+        GroupMembershipQueryServiceImpl service = service(memberRepo, groupRepo);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.checkFanoutReceivePermissions("crew", 10L, List.of("u1")));
+        verifyNoInteractions(memberRepo);
+    }
 
     @Test
     void queryGroupTypeShouldReturnNormalGroupWhenGroupDocHasType() {
@@ -111,5 +189,12 @@ class GroupMembershipQueryServiceImplTest {
                 memberRepo,
                 mock(GroupMemberEpochRepository.class),
                 groupRepo);
+    }
+
+    private static Group group(GroupStatusEnum status, long membershipVersion) {
+        Group group = new Group();
+        group.setStatus(status);
+        group.setMembershipVersion(membershipVersion);
+        return group;
     }
 }

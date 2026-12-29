@@ -12,6 +12,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
+import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -67,6 +68,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -193,6 +195,34 @@ class P002Round2GroupAndPerfTest {
         String token = h.stateStore.getConversationViewReadyToken("g:crew");
         assertTrue(token == null || !token.equals("R:1"),
                 "分页断点续跑未从头确认全部页，绝不可写入 R:1");
+    }
+
+    @Test
+    void multiPageResumeAuthorizesWithThePersistedPageVersion() {
+        Harness h = new Harness(2);
+        h.groupMembersByVersion.put(1L, List.of("u1", "u2", "u3", "u4"));
+        h.groupMembersByVersion.put(2L, List.of("u1", "u2", "u4", "u5"));
+        h.currentGroupVersion.set(2L);
+        GroupFanoutJobStore.Claim resumedClaim = new GroupFanoutJobStore.Claim(
+                GroupFanoutJobStore.ClaimStatus.ACQUIRED,
+                1L,
+                System.currentTimeMillis() + 60_000L,
+                1L,
+                1L,
+                "u2",
+                "ep-u2");
+        when(h.fanoutJobStore.claim(anyString(), anyLong(), anyString(), anyLong(), anyLong()))
+                .thenReturn(resumedClaim);
+        when(h.membership.checkFanoutReceivePermissions("crew", 1L, List.of("u3", "u4")))
+                .thenReturn(new GroupFanoutReceivePermissionResult(2L, List.of("u4")));
+
+        h.fanoutListener.handle(fanoutEvent("job-resume", "crew", "g:crew", 2L, 10L, true));
+
+        verify(h.membership).loadGroupMembersPage("crew", 1L, 1L, "u2", "ep-u2", 2);
+        verify(h.membership).checkFanoutReceivePermissions("crew", 1L, List.of("u3", "u4"));
+        assertNull(h.conversationService.views.get("u3\0g:crew"));
+        assertNotNull(h.conversationService.views.get("u4\0g:crew"));
+        assertNull(h.conversationService.views.get("u5\0g:crew"));
     }
 
     @Test
@@ -509,18 +539,8 @@ class P002Round2GroupAndPerfTest {
                         .toList());
                 return res;
             });
-            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList())).thenAnswer(inv -> {
-                String groupId = inv.getArgument(0);
-                List<String> members = inv.getArgument(2);
-                GroupMessageSendPermissionResult res = new GroupMessageSendPermissionResult();
-                res.setGroupId(groupId);
-                res.setGroupType(currentGroupType.get());
-                res.setMembershipVersion(currentGroupVersion.get());
-                res.setDecisions(members.stream()
-                        .map(m -> GroupMessageSendPermissionDecision.of(m, GroupSendPermissionCode.ALLOWED, 0L))
-                        .toList());
-                return res;
-            });
+            when(membership.checkFanoutReceivePermissions(anyString(), anyLong(), anyList()))
+                    .thenAnswer(inv -> new GroupFanoutReceivePermissionResult(currentGroupVersion.get(), inv.getArgument(2)));
 
             when(membership.loadGroupMembersPage(anyString(), anyLong(), anyLong(), anyString(), anyString(), anyInt()))
                     .thenAnswer(inv -> {
