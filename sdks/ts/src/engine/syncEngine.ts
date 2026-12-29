@@ -803,11 +803,14 @@ export class CheeseSyncEngine {
     if (!this.session || endSeq < beginSeq) {
       return this.messagesByConv.get(conversationId) ?? [];
     }
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
     const pulled = await this.http.pullMessages(
       this.session.token,
       [{ conversationId, beginSeq, endSeq }],
       PAGE_SIZE,
     );
+    if (!this.isSameLoginSession(originEpoch, originUserId)) return [];
     const chunk = pulled.find((c) => c.conversationId === conversationId);
     const incoming = (chunk?.messages ?? []).filter((m) => !isNotificationMessage(m));
     if (incoming.length > 0) {
@@ -828,9 +831,10 @@ export class CheeseSyncEngine {
         return m;
       });
       this.appendMessages(conversationId, enriched);
-      if (isCanonicalDirectConversationId(conversationId, this.session.userId)) {
+      if (!this.isSameLoginSession(originEpoch, originUserId)) return [];
+      if (isCanonicalDirectConversationId(conversationId, originUserId)) {
         const maxPeerPulled = enriched.reduce(
-          (m, item) => (item.senderId !== this.session!.userId ? Math.max(m, item.seq) : m),
+          (m, item) => (item.senderId !== originUserId ? Math.max(m, item.seq) : m),
           0,
         );
         if (maxPeerPulled > 0) {

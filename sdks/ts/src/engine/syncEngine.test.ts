@@ -1945,6 +1945,37 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
 });
 
 describe("syncEngine CHAT_DELIVERY policy and read/unread semantics", () => {
+  it.each([null, "u1", "u2", "u3"])("discards a late history response after logout or login as %s", async (next) => {
+    const onMessagesChanged = vi.fn();
+    const sendDeliveryAck = vi.fn();
+    const engine = new CheeseSyncEngine(defaultEndpoints, { onMessagesChanged });
+    const state = engine as unknown as {
+      session: SessionState | null;
+      http: { pullMessages: () => Promise<unknown> };
+      ws: { sendDeliveryAck: typeof sendDeliveryAck };
+      messagesByConv: Map<string, MessageRecord[]>;
+      userNicknames: Map<string, string>;
+    };
+    let resolvePull!: (items: unknown[]) => void;
+    const response = new Promise<unknown[]>((resolve) => { resolvePull = resolve; });
+    state.session = makeSession("u1", "old");
+    state.http.pullMessages = () => response;
+    state.ws.sendDeliveryAck = sendDeliveryAck;
+    const pending = engine.pullLatestMessages("s:u1:u2");
+    await engine.stop();
+    if (next) state.session = makeSession(next, "new");
+    resolvePull([{
+      conversationId: "s:u1:u2",
+      messages: [makeMsg({ seq: 1, senderId: "u1", senderName: "Alice" }),
+                 makeMsg({ seq: 2, senderId: "u2", senderName: "Bob", serverMsgId: "second" })],
+    }]);
+    expect(await pending).toEqual([]);
+    expect(state.messagesByConv.size).toBe(0);
+    expect(state.userNicknames.size).toBe(0);
+    expect(onMessagesChanged).not.toHaveBeenCalled();
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+  });
+
   it("sends CHAT_DELIVERY only for canonical s: peer messages on live receive and pull, never for self-echo or invalid s:", async () => {
     const sendDeliveryAck = vi.fn();
     const sendReadWatermark = vi.fn();
