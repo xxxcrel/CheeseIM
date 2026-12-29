@@ -1,60 +1,163 @@
-# CheeseIM 容量、过载与恢复测试执行单
+# CheeseIM Linux 阶梯容量与复杂业务混合测试计划
 
-基线 `52032257`，起始日期 2026-12-29。历史对照见[压测账本](../docs/architecture/BENCHMARKS.md)，业务约束见[架构评估](../docs/architecture/ASSESSMENT.md#集群验收范围)。当前执行入口为[第 9 节，单聊送达与群投递验收](#group-delivery-plan)。第 8 节保留旧版定位证据，群回执实验退出当前验收。
+> 压测基线账本见 [BENCHMARKS.md](../docs/architecture/BENCHMARKS.md)，架构与验收约束见 [ASSESSMENT.md](../docs/architecture/ASSESSMENT.md#集群验收范围)，部署拓扑与端口见 [DEPLOYMENT.md](../../docs/DEPLOYMENT.md)。
+> 范围：Linux Epoll 环境下 **5w → 10w → 20w → 30w → 50w** 阶梯容量、三部署形态边界与复杂业务混合压测计划。`CHAT_DELIVERY` 仅适用于规范单聊 `s:<min>:<max>`，群聊与通知会话零设备送达。
 
-## 1. 执行顺序与交接
+---
 
-| 阶段 | 依赖与责任 | 交付和停止条件 | 状态 |
+## 1. 测试目标、部署形态与执行总表
+
+覆盖 `bootstrap-all`、`standalone` 与 `cluster` 三种运行形态，各形态按其架构边界执行，到达上限即停测并记录瓶颈：
+
+| 阶段 | 档位 | 覆盖形态 | 核心目标与交付 | 状态 |
+| --- | --- | --- | --- | --- |
+| **S0 准入与工具验证** | 冒烟（200–2k 连） | `bootstrap-all` / `standalone` | 压测器单测、PG 核账反例、群零送达校验、离线末条恢复回归 | 待执行 |
+| **S1 5w 阶梯基线** | **50,000** 连接 | `bootstrap-all`、`standalone`、`cluster` | 建立 Linux 5w 三形态同口径基线（纯连接、单聊阶梯、群扩散、复杂混合 C-5w） | 待执行 |
+| **S2 10w 阶梯与单机摸顶** | **100,000** 连接 | `bootstrap-all`（上限探测）、`standalone`（瓶颈探测）、`cluster` | 测出 `bootstrap-all` 与 `standalone` 在 10w 档的极限与首要瓶颈并注明；建立 `cluster` 10w 基线（含 C-10w） | 待执行 |
+| **S3 20w 集群扩容** | **200,000** 连接 | 仅 `cluster` | 多网关路由均衡、30min 长稳、单节点故障切换与复杂混合 C-20w | 待执行 |
+| **S4 30w 集群扩容** | **300,000** 连接 | 仅 `cluster` | 高在线 + 高扇出并发、重连风暴（2w–3w conn/s）、2,000 万+ 历史存量读写混合与复杂混合 C-30w | 待执行 |
+| **S5 50w 集群峰值** | **500,000** 连接 | 仅 `cluster` | 50w 峰值连接、5w/s 重连风暴、6h+ 长稳、多类故障注入与复杂混合 C-50w，评估扩容线性度 | 待执行 |
+
+> **登记规则**：**5w** 与 **10w** Linux 实测核账通过后回填 [BENCHMARKS.md](../docs/architecture/BENCHMARKS.md)；20w / 30w / 50w 集群档位按多机环境就绪顺序推进并单独归档完整报告。
+
+---
+
+## 2. 三部署形态边界、上限注明规范与瓶颈模型
+
+### 2.1 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`）
+
+- **形态构成**：单 JVM 装配全部 7 服务，内部采用 Chronicle Queue（默认 `8` 分区，本地磁盘映射）、Dubbo `injvm` 与本地 `AsyncOnlineDispatcher` 零网络直推；外部仅依赖单实例 PostgreSQL（默认 Hikari `32`）与单实例 Redis。
+- **适用档位**：**5w → 10w**（20w / 30w / 50w 不适用）。
+- **结构性上限与瓶颈**：
+  1. **单网关连接天花板（10w）**：`LocalConnectionRegistry` 默认上限 `100,000` 连接（含未认证连接）；单 JVM 同时承载 7 服务业务对象、Netty DirectBuffer 与 Chronicle 内存映射，内存按约 `19–22 KB/连接` 估算且共享同一 GC 停顿域。
+  2. **本地队列与无水平扩展**：Chronicle Queue 绑定单机本地存储且默认 8 分区，无法跨机分担负载；单会话严格顺序语义在单分区内形成吞吐上限，且无法覆盖跨节点 `DirectPush`、Consul 服务发现与 Kafka 重平衡路径。
+  3. **单实例依赖与单机内核边界**：同机 loopback 双端同时消耗 CPU、`tcp_mem` 与网卡软中断；单实例 Redis 与单连接池 PG 在高扇出或高已读占比下与单 JVM 争抢宿主机核心。
+- **达到极限值时的强制注明项**：当 `bootstrap-all` 在 5w 或 10w 档任一子用例触及极限（连接数达 `100,000`、ACK/E2E P99 超线、Young/Full GC 停顿超线、Chronicle 积压无法在停发前消化或宿主机触及资源中止线）时，**必须立即停止升档，并在报告与 `BENCHMARKS.md` 中显式注明**：
+  - 实际稳定通过的最大连接数与最大持续吞吐（`msg/s` 与 `delivery/s`）；
+  - 首个越线指标（例如 E2E P99、队列积压斜率、JVM RSS/GC、Redis ops/s 或 PG 锁等待）；
+  - 定位到的首要瓶颈组件与线程快照证据；
+  - 明确声明“`bootstrap-all` 已达单进程形态极限，不继续推至 20w/30w/50w，高阶档位由 `cluster` 承接”。
+
+### 2.2 `standalone`（`cheeseim.runtime.mode=standalone`）
+
+- **形态构成**：7 个独立 JVM 进程（`postdesk`/`postbook`/`postdepot`/`postoffice`/`postmaster`/`postman`/`postbox`）各启动 **1 个实例**，经 Consul 单节点注册发现、远程 Dubbo RPC、跨进程 Netty `DirectPush`（`:5149`）与单 Broker Kafka（`RF=1`，12–32 分区）协作；连接单实例 PostgreSQL（默认每服务连接池 `postmaster=20`、`postbook=16`、`postman=12`，合计 ≥ 48）与单实例 Redis。
+- **适用档位**：**5w → 10w**（10w 建议服务端与压测机物理分离；20w / 30w / 50w 超出单实例边界，转入 `cluster`）。
+- **核心瓶颈清单（实测时逐项量化记录）**：
+
+| 瓶颈层 | 瓶颈机制 | 典型先触发场景 | 可观测信号 |
 | --- | --- | --- | --- |
-| P0-A 工具 | 压测开发，`tcp-loadgen/`、`tcp-1w/` | 迟到及重复测试、速率和延迟门禁、PG 核账反例、真机 T0 | 已验证 |
-| P0-B 末条恢复 | 隔离 PG、Redis、Chronicle，故障验证 | 新旧会话 × 水位滞后/缺失，重启后从同步入口找回原消息 | 已验证，限第 4 节 |
-| P0-C 本机阶梯 | A、B 后，性能验证 | 单体 T11+T20、T13，六微服务同参复跑和双 PostMaster 重平衡 | 进行中，单体已测，微服务待做 |
-| P1 长稳与底表 | C 找到稳定区间后，性能与存储验证 | T4 即 T16-A，T19 另起数据集，独立报告 | 待做 |
-| P2 多机 | 压测机独立，集群验证 | T12、T14～T18，目标负载、单节点故障、恢复与扩容效率 | 待做 |
+| **1. 单 `postoffice` 接入上限** | 单网关默认 `max-connections=100,000`，单进程承载 TCP/WS 编解码、路由心跳批刷（60s / `20,000` 批）、鉴权与状态线程池 | 10w 连接建连、重连风暴、大载荷下行 | `postoffice` RSS、DirectMemory、Netty EventLoop CPU、`auth/status` 队列深度 |
+| **2. 单实例 Redis 单线程与单连接** | 无 Redis Cluster 分片；在线路由批查（`findByUsers`）、单槽 `uc:s` 更新、单聊送达、群前台已读、限流全部落单主线程与单共享 Lettuce 连接 | 500 人多群高扇出（`>4w–5w delivery/s`）、叠加群前台已读 | Redis CPU 达 100% 单核、ops/s 封顶、Lettuce 事件循环高占用、`status` 线程等待 `AsyncCommand.await` |
+| **3. 单实例 PostgreSQL 与连接池** | 无 PgBouncer 事务池、无业务/历史拆库、无 Citus 分片；多进程独立连接池争抢 `max_connections`，历史写与群权限/同步点/已读共用单库 WAL 与行锁 | 热点会话、高并发群已读/同步、存量千万行混合读写 | `pg_stat_activity` 锁等待、Hikari 借用等待、WAL 写入速率、检查点抖动 |
+| **4. 单节点 Kafka / Consul 与单进程直推** | 单 Broker `RF=1` 磁盘刷盘与分区并行度受限；单 `postmaster`/`postman` 消费线程与跨进程 `DirectPush` 单点吞吐封顶；多进程共用单 IP 访问 Consul 易触发连接限流 | 持续高吞吐（`>5k msg/s` 或高扇出）、多服务高频路由/发现 | Kafka Partition Lag、`route_and_direct_push` 均耗/P99、Consul `429` 计数 |
+| **5. 多 JVM 同机底噪（仅同机压测时）** | 7 独立 JVM 基础 RSS + 4 中间件 + 压测器共享单机内存与 CPU 调度，在 5w–10w 档提前挤压可用内存 | 单机同驻 5w/10w 长稳 | `MemAvailable < 3 GiB`、Swap 增长、整机上下文切换与尾延迟毛刺 |
 
-[首轮实测与异常记录](../docs/architecture/BENCHMARKS.md#local-52032257)包含 7k/s 单聊短档、十群回执拒绝、排空后缺口与降压复测。
+- **停测与结论规范**：`standalone` 报告必须给出单实例形态下**连接上限、纯单聊稳态上限、普通群扇出上限、混合业务稳态上限**四个数值，并标明各自首个瓶颈属于上表第几项；不强行在单实例形态下硬冲 20w+。
 
-按测试点记录镜像或 Git 版本、工作区差异、JVM 参数、机器、队列、分区、PG 与 Redis 版本、业务域和历史域实际连接、时间、命令参数、停止原因。每次只改一个负载维度。两种拓扑统一使用 PostgreSQL。单机结果只描述这台机器的服务、依赖和压测器共同负载。
+### 2.3 `cluster`（`cheeseim.runtime.mode=cluster`）
 
-## 2. 本机准入与采样
+- **形态构成**：多机 Linux Epoll 独立部署（压测集群、业务集群、中间件集群物理分离，启用 `cluster` profile、`redis-cluster`、PgBouncer Transaction Pooling、3+ Broker Kafka `RF=3` / `min.insync.replicas=2`、Consul 集群与本地 Agent）。
+- **适用档位**：**5w → 10w → 20w → 30w → 50w** 全阶梯验证。
+- **按档位推荐集群基线拓扑**（每档固定副本验收后，再做横向扩容效率对比）：
 
-- WSL2 可见 20 个逻辑 CPU，约 21.5 GiB 内存，6 GiB Swap。`tcp_mem` 实测 263013 / 350685 / 526026 页，每页 4096 B，高水位约 2.01 GiB。同机 loopback 两端都占资源。保持内核默认设置，不在共享实例清库。
-- 各轮使用专用库、独立 Redis 进程、队列目录和用户前缀。PG 导入仓库的业务与历史 DDL；校验启动摘要、PG 活动连接、Redis 端口和 readiness。核对推送厂商已禁用或只连模拟端。切换拓扑前停止原测试进程。
-- 每 2～5 秒采集 `MemAvailable`、Swap、`/proc/net/sockstat` 的 TCP mem 页数、服务与压测器 CPU/RSS、GC、FD、磁盘可用空间、临时目录、Redis ops/内存/淘汰。每 5～15 秒记录发收增量和窗口 P99。同步采集 Prometheus 分段耗时、PG 锁等待、连接池、WAL、死锁和 Kafka 各分区 lag。保留开始、峰值、回落、排空四个时点。
-- 本机建议中止线为可用内存低于 3 GiB、TCP mem 达高水位 80%、Swap 持续增长或磁盘余量低于预计剩余写入量加 10 GiB。停止发压、保留异常和排空证据。出现越权、序号复用、持续拒绝或无法排空时先查原因。延迟越线的档位计失败，可在资源有余量时完成预设的短时过载与回落。
-- 预留连接数外至少 1024 个 FD。压测器用 512 个分片，每片按 128 个事件批量写入 `TMPDIR`，排空后依次读回并按原始消息身份和设备核对。每片最多 120 万事件、192 MiB 身份字段，两者先到为准。在途发送与回执请求合计上限 25 万。达到上限、读写失败或中断均不得验收。核账峰值内存受最大分片影响，磁盘随事件数增长。
-- 先用一分钟样本测每个事件的临时空间、每条消息 PG/WAL 与队列增长。普通群每条上行产生约群人数个事件。按预计总量和最热分片预留余量；超限改为多压测机按会话拆分或分段执行。分段重连结果单列，不能计入连续长稳时长。
+| 阶梯档位 | `postoffice`（StatefulSet，按 5w–8w/节点预算） | `postmaster`（64p `ingress`/`group-fanout`） | `postman`（128p `delivery`） | `postbook` / `postdesk` / `postdepot` / `postbox` | 中间件基线 |
+| --- | ---: | ---: | ---: | --- | --- |
+| **5w** | 2 节点 | 2 副本 | 2 副本 | 2 / 2 / 2 / 2 | PG + PgBouncer、Redis Cluster 3M3S、Kafka 3 Broker |
+| **10w** | 2–3 节点 | 3–4 副本 | 4 副本 | 4 / 4 / 2 / 2 | 同上，按需开启历史库物理分离 |
+| **20w** | 4–5 节点 | 4–6 副本 | 6–8 副本 | 6 / 6 / 4 / 4 | PG 业务/历史分离 + 32 路 HASH 分区、Redis Cluster 3M3S–6M6S |
+| **30w** | 6–8 节点 | 6–8 副本 | 8–12 副本 | 8 / 8 / 4 / 6 | PG 32 路分区或 Citus、Redis Cluster 6M6S（32–64 GB） |
+| **50w** | 8–12 节点 | 8–12 副本 | 12–16 副本 | 12 / 12 / 6 / 8 | PG Citus 水平分片 + PgBouncer、Redis Cluster 6M6S+（64 GB+）、Kafka 3–6 Broker |
 
-## 3. 验收与失败分类
+---
 
-| 层次 | 正常稳态要求 | 过载和故障要求 |
+## 3. Linux 阶梯式压测矩阵（5w / 10w / 20w / 30w / 50w）
+
+每档位按以下 6 类子场景递增验证（每次只改变一个负载维度，前序子场景通过后再进入后续高强度场景）：
+
+### 3.1 基础与单维能力矩阵
+
+| 编号 | 场景 | 覆盖档位 | 核心施压模型 | 持续时长与排空 | 通过判据 |
+| --- | --- | --- | --- | --- | --- |
+| **L1** | **纯连接与心跳基线** | 5w / 10w / 20w / 30w / 50w | 分多源 IP / 多压测机爬坡建连（5w: 35s；10w: 60s；20w–50w: 2–5min），心跳周期 30s，验证路由续期批刷与零异常断连 | 稳态 5min（高档 15min） | 建连与 AUTH ≥ 99.9%，AUTH P99 ≤ 200ms，心跳 100%，记录每连接 RSS、Redis 每在线用户内存、0 Full GC |
+| **L2** | **单聊阶梯吞吐（含 `CHAT_DELIVERY`）** | 5w / 10w / 20w / 30w / 50w | 固定当前档位连接数，阶梯施加单聊上行（5w: 1k→3k→5k/s；10w: 2k→5k→8k/s；20w–50w: 3k→6k→10k→15k/s），分别测逐条送达与 250ms 合并送达，覆盖回落恢复 | 初筛每档 60s + 回落 120s；候选稳态 5min × 3 | 达成率 ≥ 99%，ACK P99 ≤ 200ms，E2E P99 ≤ 500ms，PG 100% 守恒，单聊 Redis ≤ 20 cmds/msg，`im_control_event(type=5)=0` |
+| **L3** | **普通群写扩散 + 前台已读（零群送达）** | 5w / 10w / 20w / 30w / 50w | 10–100 个 500 人普通群并行（总扇出 2w → 5w → 10w → 20w `delivery/s`），**强制关闭群送达**，前台活跃读者占比分档 `0%` / `10%` / `30%`（`250ms` 合并 `CHAT_READ`） | 初筛 60s；候选稳态 5min × 3 | `groupDeliveryAckAttempted=0`，`pg_group_delivery_rows=0`，应收 = 唯一实收，已读零越权/零溢出，E2E P99 ≤ 500ms |
+| **L4** | **超级群读扩散与拉取** | 5w / 10w / 20w / 30w / 50w | 5,000 / 10,000 / 50,000 在线成员超级群，50–500 msg/s，1% / 10% / 30% 成员并发执行 `/max-seqs` + `/sync/pull` + 授权后 `CHAT_READ` | 稳态 5min + 全量核验 | 写扩散帧 `0`，`SEQ_NUDGE` 游标全覆盖（100% 成员触达），补拉无重无漏且 P99 达标 |
+| **L5** | **断线重连风暴与增量同步** | 5w / 10w / 20w / 30w / 50w | 活跃组保持当前档位稳态 60% 流量；风暴组按档位施加 5k → 1w → 2w → 5w conn/s 集中断连重连，AUTH 后带游标调用 `/sync/incremental` + `/max-seqs` + `/sync/pull` | 2–3 轮风暴叠加活跃流量 10min | 重连 AUTH ≥ 99.9%，活跃组零断连、零丢消息、延迟不雪崩，离线末条 100% 发现并补齐 |
+| **L6** | **长稳、存量底表与故障恢复** | 5w–10w（单机/单实例 30min）；20w–50w（集群 6h / 24h） | 在 2,000 万 / 5,000 万历史存量库上执行稳定档 60%–70% 长稳混合读写；集群档逐项注入 `postoffice` / `postmaster` / `postman` 重启、Kafka 切主、Redis 故障转移、PG 慢写/切主与厂商推送 5s 慢抖 | 长稳 30min → 6h → 24h；故障逐项恢复后切换 | 无内存泄漏/GC 恶化/FD 增长，恢复后零丢消息、零重复可见、零越权，120s 内积压与位点回到基线 |
+
+---
+
+<a id="complex-mixed"></a>
+
+## 4. 复杂业务混合测试覆盖方案（Complex Mixed-Business）
+
+每个有效阶梯档位均须执行对应的**复杂业务混合场景（`C-5w` / `C-10w` / `C-20w` / `C-30w` / `C-50w`）**，覆盖状态池、路由缓存、数据库连接池、控制事件 Outbox、离线推送舱壁与 HTTP 控制面的并发竞争。
+
+### 4.1 混合业务构成模型（基准配比）
+
+| 维度 | 基准配比 / 设定 | 覆盖的系统链路与验证重点 |
 | --- | --- | --- |
-| 负载 | 每档实际写出 / (目标速率 × 计划秒数) ≥99%，AUTH ≥99.9%，无异常断连 | 分列计划、写出、受理、拒绝和未知，未打满的档位无法证明服务端上限 |
-| 延迟 | 各档和全量 ACK P99 ≤200 ms、设备解码 E2E P99 ≤500 ms，调优目标 100/200 ms | 保留冷启动和最慢窗口，分别报过载峰值、回落后首次连续 3 个 5s 窗口达标时间 |
-| 身份 | 正常持久发送与 ACK 一一对应；PG 历史和映射按会话、发送者、客户端 ID、服务端 ID、seq 双向核对 | 同 ID 重试按唯一身份去重，冲突和 ACK 后群权限拒绝单列；未知响应按原 ID 查证 |
-| 投递 | 对端预期设备集合等于去重实收集合，单聊送达回执处理水位覆盖设备已收上界，群设备送达回执为零；已读另查快照 | 允许传输重放，禁止重复可见、越权、序号复用及已承诺历史静默丢失 |
-| 资源 | 稳态积压无持续增长、零淘汰、零 DLT 增量；单聊含送达回执 ≤20 Redis 命令/消息，纯收发 ≤14 | 恢复后至少观察两个最大重试窗口，核对积压、位点和水位。120s 仍未回到基线记恢复超时 |
+| **接入协议** | **70% TCP + 30% WebSocket**（Binary Protobuf） | 验证双通道 Netty 编解码、帧限流、心跳批刷与多网关路由一致性 |
+| **设备与在离线** | **70% 单设备 + 30% 双端多设备**（`IOS` + `WEB`）；**75% 在线 + 25% 离线目标** | 验证多端同时收件、发件人跨端回显、同端互踢；25% 离线目标触发 `postman -> OFFLINE_PUSH -> postbox`（连模拟厂商端，注入 5% 慢响应验证单厂商舱壁隔离） |
+| **单聊业务（`s:`）** | 占总上行 **~70%**（含 **10%** 集中到少数热点会话对）；载荷 64B(70%) / 1KiB(25%) / 8–16KiB(5%) | 开启单聊 `CHAT_DELIVERY`（250ms 水位合并为主，抽样 20% 逐条）+ 40% 单聊 `CHAT_READ`；核对 `uc:s` `d:<deviceId>`、在线直推、离线 `peerDeliveredSeq` 与 `im_control_event(type=5)=0` |
+| **普通群业务（`g:`）** | 占总上行 **~20%**（混合 50 人 / 200 人 / 500 人群写扩散） | **严格零群设备送达**（`groupDeliveryAckAttempted=0`，`pg_group_delivery_rows=0`）；**15%–20%** 固定前台活跃读者以 `250ms` 合并上报 `CHAT_READ`，核对跨端已读、未读清零与零越权 |
+| **超级群业务（`ng:`）** | 占总上行 **~8%**（混合 1,000 人 / 5,000 人+ 超级群） | **零写扩散帧、零设备送达**；核对 `SEQ_NUDGE` 游标全覆盖、10% 活跃成员并发 `/max-seqs` + `/sync/pull` 与授权后 `CHAT_READ` |
+| **控制面与状态跃迁** | 占总操作 **~2%** 并发穿插：<br>• 消息撤回（`MESSAGE_REVOKED`）<br>• 群成员变更（加群 / 退群 / 踢人）<br>• 媒体附件预签名上传元数据（`postdepot`）<br>• 离线用户深分页历史拉取与 `/read-snapshots` 批量查询 | 验证 `im_control_event` 必达 Outbox 补偿收敛、群踢人后 `membership_version` fail-closed、网关 L1 15s 缓存窗内 ACK 后群拒收（`7004` / `type=7`）收敛、`postdepot` 不拖垮消息主链路 |
+| **局部重连扰动** | 稳态期间每分钟随机 **2%–5%** 连接平滑断连并重连（AUTH + `/sync/incremental` + `/max-seqs` + `/sync/pull`） | 验证动态路由切换、离线期间漏收消息 100% 补齐、对稳态在线消息 E2E P99 无明显劣化 |
 
-工具自动检查速率、P99、协议、设备投递与回执。纯心跳不要求消息样本，超级群按提示覆盖和补拉另验。阶段 `acceptedDelta/receivedDelta` 反映该窗口到达量，可能含上档积压；`ackLatency/e2eLatency` 按发送时刻归档并包含排空慢样本。最终重复和漏收以分片核账为准。PG 核账独立执行，正常场景要求压测器和 SQL 同时通过。仅总数相等不能替代客户端身份核对。资源、已读、权限与恢复须补充独立证据。
+### 4.2 各阶梯档位复杂混合目标参数表
 
-## 4. P0-B 末条消息冷恢复
+> 上行速率与扇出为初始校准基线；`bootstrap-all` 与 `standalone` 按第 2 节边界在到达极限时记录实际稳态吞吐并停止升档。
 
-1. 在专用实例准备两对新收件人。第一对保存空会话游标。第二对先各收一条、正常补拉 seq=1，重复请求确认 `full=false`，保留非空版本与 idHash。所有收件端断线，消除在线提示。
-2. 仅对各对中的 A 用户，在 `im_user_conversation_sync_point` 上用测试触发器延迟并拒绝高于原值的写入，留下 0 或 1。B 用户抑制该行写入，已有会话另移除测试用户原同步点。用独立序列记录触发条件确实命中。B 为人工构造的缺行边界。
-3. 每人再发一条，保存 ACK。用 PG 检查历史、映射、会话上界、授权视图和同步点。确认两个触发标志均命中，不再发送后续消息。在回写受阻时中断专属 JVM，冷重启无持久化的专属 Redis，确认空库，撤销注入并保留原 PG 和队列。
-4. 重启应用并在客户端首次请求前复查前置状态。TCP AUTH 后带原游标请求 `/api/im/conversations/sync/incremental`，再无会话过滤调用 `/max-seqs`。新会话必须从列表发现，旧会话允许列表无变化。按服务端返回范围调用 `/sync/pull`，核对 completed、seq、收发双方和 ACK 中两个 ID。直接指定已知会话查询不能证明发现成功。
-5. 仅覆盖有授权视图的单聊及上述 API 顺序。多页列表、群成员权限变化、各端 SDK 自动调度和真实集群分批故障分别验证。
+| 场景编号 | 并发连接 | 适用形态 | 目标总上行 | 预期总投递（`delivery/s`，含多端与普通群扇出） | 离线推送目标（`push/s`） | 混合控制面 QPS（同步/拉取/撤回/群管/媒体） | 稳态时长 |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| **C-5w** | **50,000** | `bootstrap-all`、`standalone`、`cluster` | `1,500–2,500 msg/s` | `~15,000–25,000 /s` | `~2,000–4,000 /s` | `~1,000–2,000 req/s` | 初筛 5min；正式 30min |
+| **C-10w** | **100,000** | `bootstrap-all`（摸顶）、`standalone`（摸顶）、`cluster` | `3,000–5,000 msg/s` | `~30,000–50,000 /s` | `~4,000–8,000 /s` | `~2,000–4,000 req/s` | 初筛 5min；正式 30min |
+| **C-20w** | **200,000** | `cluster` | `5,000–8,000 msg/s` | `~50,000–80,000 /s` | `~8,000–15,000 /s` | `~4,000–6,000 req/s` | 正式 30min；长稳 2h |
+| **C-30w** | **300,000** | `cluster` | `8,000–12,000 msg/s` | `~80,000–120,000 /s` | `~12,000–20,000 /s` | `~6,000–10,000 req/s` | 正式 30min；长稳 6h |
+| **C-50w** | **500,000** | `cluster` | `12,000–20,000 msg/s` | `~120,000–200,000 /s` | `~20,000–35,000 /s` | `~10,000–15,000 req/s` | 正式 1h；长稳 6h–24h |
 
-## 5. P0-C 短阶梯、回落和拓扑对照
+### 4.3 压测工具现状与复杂混合编排补齐项
 
-| 场景 | 预热与施压 | 判定与复验 |
+- **当前已具备能力（`server/perf/tcp-loadgen` + `tcp-1w/verify-postgres.sh`）**：
+  - 原生支持 `--scenario direct`（含 `--hot-ratio`）、`normal-group`（强制零群送达，支持 `--group-read-ratio` / `--group-read-ack-interval`）、`super-group`（`SEQ_NUDGE` + HTTP 抽样补拉）、`reconnect-storm`、`mixed`（单设备 + 双端多设备 + 普通群 + 超级群 + 已读）；
+  - 支持 `--local-ips` 多源 IP 突破单 IP 临时端口限制、512 分片磁盘落盘核账、逐档达成率与 P99 门禁、PostgreSQL 双向历史/映射/群零送达/已读越权核账。
+- **执行完整复杂混合场景前需补齐的编排项**（在工具补齐前，对应子项须在报告中标记为“未覆盖”而非默认通过）：
+  1. **TCP + WS 混合编排**：并行拉起 `tcp-loadgen`（70% TCP）与分布式 k6/Go WS 压测器（30% WS）共享同批次时间窗口并分别汇总分位数（禁止对多压测机 P99 取算术平均）；
+  2. **离线目标与模拟推送端**：新增固定比例离线收件人集合，将 `postbox` 厂商通道指向本地/独立低延迟 Mock Push Server（支持按比例注入慢响应），并统计 `cheeseim_offline_push_total` 与重连后补拉收敛；
+  3. **控制面事件注入器**：在主压测并行运行轻量 HTTP 编排器，按配置 QPS 触发消息撤回、群踢人/入群、附件元数据预签名请求与深分页历史查询，并将撤回与踢群事件纳入独立正确性断言。
+
+---
+
+## 5. 环境准入、采样、中止线与验收标准
+
+### 5.1 环境准入与隔离要求
+
+1. **Linux 内核与端口**：所有正式基线均在 Linux Epoll 下执行；压测前调优 `ulimit -n`（至少大于目标连接数 + 4096 冗余）、`net.core.somaxconn`、`net.ipv4.ip_local_port_range`、`net.ipv4.tcp_tw_reuse` 与 `tcp_mem`。5w 及以上连接使用多源 IP（`--local-ips`）或多压测机，避免单 IP 临时端口耗尽。
+2. **数据隔离**：每轮使用独立 PostgreSQL 库（导入 `distro/postgres/schema-business.sql` 与 `schema-history.sql`；20w+ 启用 `schema-history-partitioned.sql` 或 `citus-sharding.sql`）、独立 Redis 命名空间/空实例、独立 Kafka/Chronicle 数据目录与唯一 `--user-prefix` / `--run-id`。
+3. **版本与环境留痕**：每轮报告必须记录 Git Commit、工作区是否干净、部署形态（`bootstrap-all` / `standalone` / `cluster`）、OS/内核版本、CPU/内存/网卡规格、JDK 版本与 JVM 参数、PG/Redis/Kafka/Consul 版本与拓扑、连接池与分区数、完整命令行与停止原因。
+4. **物理分离要求**：`bootstrap-all` 允许同机运行（结果标注“单机同驻”）；`standalone` 在 10w 档与 `cluster` 在全部档位必须将压测机与服务端/中间件物理分离并校时（记录 NTP 误差）。
+
+### 5.2 监控采样与资源中止线
+
+- **采样频率**：每 2–5s 采集宿主机 `MemAvailable`、Swap、`/proc/net/sockstat` TCP mem、CPU/软中断、各进程 CPU/RSS/GC/FD、磁盘剩余空间、Redis ops/内存/CPU/淘汰；每 5–15s 输出压测窗口发收增量与 P99；同步抓取各服务 `/actuator/prometheus`（分段耗时 `gateway_ingress` / `history_persist` / `postmaster_orchestrate` / `delivery_queue_wait` / `route_and_direct_push`、队列深度、批写器积压）、PG 锁等待/连接池/WAL/HOT 更新率与 Kafka 分区 Lag。保留开始、峰值、回落、排空四个关键时点快照，超线档抓取至少 5 份 `jcmd <pid> Thread.print`。
+- **强制中止线**：宿主机 `MemAvailable` 低于总内存 15%（单机测试低于 3 GiB）、TCP mem 达高水位 80%、Swap 持续增长、磁盘余量低于预计剩余写入加 10 GiB，或出现**越权可见、序号复用、身份错配、PG 守恒失败、未知异常断连**时，立即停止发压并保留排空与核账证据。
+
+### 5.3 统一验收门禁
+
+| 维度 | 稳态通过门槛 | 过载与故障要求 |
 | --- | --- | --- |
-| T11 + T20 | 先跑 T0 和独立 2k/s 预热。2,000 连接，单聊 3k → 5k → 7.5k → 10k → 15k → 2k/s，首轮每档 15s，回落至少 20s | 定位首次超线档，在相邻区间按 500～1,000/s 缩小范围。候选档独立保持 5min，重复 3 次；回落延长至 120s，持续采集。再固定 1 万连接比较 |
-| T13 | 500 人全在线、关闭群设备送达回执，前台已读按第 9 节分档，40 → 60 → 100 → 20/s，每档 20～30s。另跑 10 个独立 500 人群，每群 10/s | 比较同总上行、同理论扇出 49,900/s。多群有 5,000 个在线设备，需另做 4,500 条空闲连接对照。比较锁等待、群分片、投递积压和每次投递 Redis 成本 |
-| 六微服务 | PostOffice、PostMaster、PostMan、PostBook、PostBox、PostDesk，PG、独立 Redis、Consul、真实 Kafka。先 T0，再 T11 同参至首个不稳定档，复跑 T13 | 记录 DirectPush 成功率、重试、消费组分配、分区数与单分区 lag。对照时固定机器、连接、回执和时长，报告整个拓扑差异 |
-| 双 PostMaster | 只在独立 Kafka 测试组增加第二实例，独立节点 ID、服务端口和管理端口；确认两个消费者均持有分区后以稳定档 60% 运行 | 记录故障前已提交 offset 与分配。只中断一个测试实例，观察分区易主、首条恢复时间、峰值 lag、追平时间，再重新加入。排空后查重放、历史身份和设备水位 |
+| **负载与连接** | 建连与 AUTH ≥ 99.9%，每档实际写出 / 目标 ≥ 99%，非预期断连 `= 0` | 未打满目标速率的档位不得宣称服务端上限 |
+| **端到端延迟** | 各档及全量 Broker ACK P99 ≤ 200ms，在线设备解码 E2E P99 ≤ 500ms（调优参考 100 / 200ms） | 记录峰值与降压回落后连续 3 个 5s 窗口达标的恢复耗时（> 120s 记恢复超时） |
+| **历史与身份守恒** | `verify-postgres.sh` 双向核账 100% 通过，`dup_seq=0`，`dup_identity=0` | 重试按唯一身份去重，ACK 后群拒收（`7004`）单列核验 |
+| **投递与回执语义** | 预期在线设备集合 = 去重实收集合；单聊 `CHAT_DELIVERY` 水位覆盖设备已收上界；**群设备送达尝试数 `= 0`、PG 群送达行 `= 0`**；已读无越权/无溢出；超级群 `SEQ_NUDGE` 全覆盖且补拉无重无漏 | 禁止重复可见、越权可见、序号复用与已承诺历史静默丢失 |
+| **热路径资源预算** | 稳态积压无持续增长、Redis `evicted_keys=0`、DLT 增量 `= 0`、0 Full GC；单消息新增临时 Redis Key `= 0`；单聊纯收发 ≤ 14 cmds/msg、含送达 ≤ 20 cmds/msg、`im_control_event(type=5)=0` | 故障注入恢复后观察至少两个最大重试窗口，核对积压、位点与末条消息 |
 
-发压参数示例从仓库根目录执行。先按[双模式手册](tcp-1w/README.md)准备隔离依赖、运行时密钥和服务。显式设置 `CHEESEIM_STORAGE_TYPE`、`CHEESEIM_BUSINESS_STORAGE_TYPE`、`CHEESEIM_HISTORY_STORAGE_TYPE` 为 `postgres`，设置 `CHEESEIM_POSTGRES_URL`、`CHEESEIM_POSTGRES_USERNAME`、`CHEESEIM_POSTGRES_PASSWORD` 指向本轮历史库。压测器和服务端共享测试环境的 `CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`。
+---
+
+## 6. 参考执行命令模板
+
+以下模板演示在 Linux 环境使用 `tcp-loadgen` 与 `verify-postgres.sh` 执行 5w 档基础单聊与混合用例（执行前先按 [tcp-1w/README.md](tcp-1w/README.md) 准备隔离 PG、Redis、Kafka/Consul 及运行时密钥 `CHEESEIM_TOKEN_SECRET`、`CHEESEIM_SERVER_API_SECRET`）：
 
 ```bash
 set -euo pipefail
@@ -62,209 +165,38 @@ root="$PWD"
 out="$root/server/perf/artifacts/$(git rev-parse --short HEAD)/$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$out/tmp"
 export TMPDIR="$out/tmp"
+
+# 1. 构建并校验压测器
 (cd server/perf/tcp-loadgen && go test -count=1 ./... && go build -o "$out/load" .)
-bash server/perf/tcp-1w/04-run-suite.sh all-in-one T0
 
-run_capacity_case() {
-  local id="$1" rc=0
-  shift
-  mkdir "$out/$id"
-  "$out/load" --run-id "$id" --user-prefix "$id" --ramp 4s --drain 15s \
-    --progress-interval 5s --summary-out "$out/$id/summary.json" \
-    --api-base http://127.0.0.1:18079 "$@" 2>&1 | tee "$out/$id/load.log" || rc=$?
-  bash server/perf/tcp-1w/verify-postgres.sh "$out/$id/summary.json" \
-    | tee "$out/$id/storage-conservation.txt" || return 1
-  return "$rc"
-}
-run_capacity_case "direct$(date +%s)" --connections 2000 \
-  --rate-stages 3000:15s,5000:15s,7500:15s,10000:15s,15000:15s,2000:20s
+# 2. 示例：5w 纯连接心跳（4 源 IP）
+"$out/load" --run-id "l1-5w" --user-prefix "l15w" --mode standalone \
+  --addrs "127.0.0.1:5148" --local-ips "127.0.0.1,127.0.0.2,127.0.0.3,127.0.0.4" \
+  --connections 50000 --ramp 35s --rate 0 --hold 5m --drain 10s \
+  --heartbeat 30s --progress-interval 15s \
+  --summary-out "$out/l1-5w.json" 2>&1 | tee "$out/l1-5w.log"
+
+# 3. 示例：5w 单聊阶梯（含单聊 250ms 合并送达，群零送达）
+"$out/load" --run-id "l2-5w" --user-prefix "l25w" --mode standalone \
+  --addrs "127.0.0.1:5148" --local-ips "127.0.0.1,127.0.0.2,127.0.0.3,127.0.0.4" \
+  --connections 50000 --ramp 35s --drain 20s --heartbeat 30s \
+  --send-delivery-ack=true --delivery-ack-interval 250ms --send-read-ack=false \
+  --rate-stages "1000:60s,2000:60s,3000:60s,5000:60s,1000:120s" \
+  --progress-interval 5s --api-base "http://127.0.0.1:18079" \
+  --summary-out "$out/l2-5w.json" 2>&1 | tee "$out/l2-5w.log"
+bash server/perf/tcp-1w/verify-postgres.sh "$out/l2-5w.json" | tee "$out/l2-5w-audit.txt"
+
+# 4. 示例：5w 混合基础负载（单聊 + 双端多设备 + 普通群零送达/前台已读 + 超级群）
+"$out/load" --run-id "c-5w" --user-prefix "c5w" --mode cluster \
+  --scenario mixed --addrs "gw1:5148,gw2:5148" \
+  --local-ips "10.0.1.11,10.0.1.12,10.0.1.13,10.0.1.14" \
+  --connections 50000 --ramp 45s --hold 5m --drain 30s --rate 2000 \
+  --send-delivery-ack=true --delivery-ack-interval 250ms --send-read-ack=true \
+  --mixed-multi-device-ratio 0.30 --mixed-normal-group-size 500 --mixed-normal-group-rate 20 \
+  --mixed-super-group-size 5000 --mixed-super-group-rate 50 --mixed-read-ratio 0.20 \
+  --progress-interval 10s --api-base "http://postdesk:18079" \
+  --summary-out "$out/c-5w.json" 2>&1 | tee "$out/c-5w.log"
+bash server/perf/tcp-1w/verify-postgres.sh "$out/c-5w.json" | tee "$out/c-5w-audit.txt"
 ```
 
-每次检查上一轮退出码、`failureReasons` 和 PG 结果，再单独选择下一项。上面的函数只负责发压与核账，资源采样和停测由执行者独立管理。微服务加 `--mode microservices`。十群对照并发启动十个压测进程，用户与群 ID 分离，全部停止发压后再执行 PG 核账；只汇总重叠稳态窗口，禁止平均各节点 P99。
-
-```bash
-run_capacity_case "group$(date +%s)" --scenario normal-group --connections 500 \
-  --group-size 500 --send-read-ack=false --rate-stages 40:20s,60:20s,100:20s,20:25s
-```
-
-## 6. P1 长稳和存量数据
-
-- **T4 / T16-A**　1 万连接，2,000/s 单聊、逐条送达、关闭已读，连续 30min。重点比较第 15～25 分钟与首尾 5 分钟的延迟、错误码 1005/1902、GC 后存活量、FD 和 WAL 增速。无异常再按可用资源延长至 2h。一次未复现只记录本次观察。
-- **T19**　建立空库、2,000 万、5,000 万历史的独立快照。按实际消息分布用 SQL 分批生成唯一身份、历史和映射，构造对应会话上界、成员授权视图和同步点。分批提交，校验孤儿、重复身份和上界后执行 ANALYZE，记录表与索引大小、生成耗时和 WAL。预灌不计业务写入吞吐。
-- 对每个快照依次做冷读、预热、15～30min 读写混合。写入固定 2k/s，读取按 16、64、128 并发执行 `sync/pull`、`read-snapshots`，冷热会话各半，包含百万条热点会话、深分页及长离线用户。核对权限和跨页无重无漏。保存同查询计划、缓冲区命中、磁盘读、锁等待、清理进度和 P99 比值。把预灌和长稳分开计时、分开预算。
-
-## 7. P2 独立多机验收
-
-压测与服务拆机，校时并记录误差，部署 TLS 1.3、三 Broker Kafka、Redis Cluster、PgBouncer 和带副本的 PG。固定副本与分区先建立单节点基线，再逐级扩容，报告相同 SLO 下吞吐增量及每核成本。集群容量目标采用[现行容量模型](../docs/architecture/ASSESSMENT.md#三百万-dau-容量模型与生产拓扑基线)。
-
-| 项目 | 负载及验证 |
-| --- | --- |
-| T12 | 10 万 → 20 万 → 30 万连接，每档 1k/3k/5k 上行，预热 5min、稳态 15min，测认证、心跳、路由刷新和节点间偏斜 |
-| T14 | 超级群 1 万/5 万/10 万成员，100/200/500 msg/s，1%/10%/50% 同时拉取。记录首尾提示时延、完整覆盖和最终授权水位，默认 20 人抽样仅作冒烟 |
-| T15 | 10 万连接，初始模型 TCP/WS 70/30、多设备用户 30%、离线目标 30%、已读 60%。单聊 4k/s、普通群与超级群各 100/s，按应收设备数校准至 5 万投递/s。消息体 128B～16KiB，叠加登录、撤回、群变更、附件与同步，30min 起步。分别记上行、设备、控制事件与模拟厂商推送吞吐 |
-| T17 | 正常活跃组保持稳定档 60%，另组 5k → 1 万 → 2 万 → 5 万次重连/s，要求 AUTH 后带游标同步、水位发现、补拉并恢复收发。分列 AUTH 速率与完成同步速率 |
-| T18 | 稳定档 60%～70% 下单项注入网关中断、历史提交后重放、投递后重放、Kafka 切主、Redis 故障转移、PG 慢写/切主、厂商慢响应。每次先保存基线，恢复后核对位点、授权、重复可见及最后一条消息，恢复后再切换故障 |
-| T16-B | 稳定档内 1k～2k/s 持续 6h，再 24h。先核算分片上限、磁盘与令牌有效期；以 2k/s 计每天 1.728 亿次上行。比较等负载下 GC 后内存、FD、队列、WAL 与 P99 趋势 |
-
-每轮报告分别标明负载是否达到、延迟是否达标、历史是否守恒、设备是否收齐、回执是否收敛和故障是否恢复。未采集的指标保留待验。
-
-<a id="ack-plan"></a>
-
-## 8. P0-C 回执瓶颈定位执行单
-
-基线 `52032257`，沿用[第 18 节](../docs/architecture/BENCHMARKS.md#local-52032257)压测器、2,000 TCP、单 JVM、PG 16.16、Redis 8.12.1、Chronicle 8 分片。仅在测试 PG 开启 `pg_stat_statements`，采样连接关闭 JIT。服务端代码、队列容量、线程数和持久化策略保持不变。本轮核对拒绝回执的线程池、工作线程的主要等待点及关闭回执后的投递积压，见[第十九节实测](../docs/architecture/BENCHMARKS.md#ack-diagnosis-52032257)。修复、生产定容和跨服务 RPC 耗时另行验证。
-
-| 顺序 | 任务与执行者 | 方法与证伪条件 | 状态 |
-| --- | --- | --- | --- |
-| D1 | 服务端源码复核，小额度模型 | 从命令分流到状态写入追踪线程和同步边界。若拒绝计数落在有序分片，撤回状态池假设 | 已验证 |
-| D2 | 压测端复核，小额度模型 | 区分客户端实际写出、设备收到、回执发出、处理响应和无响应。不得把收尾未决直接算作拒绝 | 已验证，新仪表用于十群组 |
-| D3 | 单聊复现与反证 | 同一进程预热后，逐条回执与关闭回执交替两轮。比较 1902、每秒实际到达量和 P99。无回执仍慢则继续沿投递阶段查找独立限制 | 已验证，两轮复现 |
-| D4 | 状态线程采样 | 同步采集线程、SQL、Redis 和队列分段。只有线程栈与独立指标一致才给出热点结论 | 已验证，等待点见第十九节 |
-| D5 | 群聊对照 | 10 个 500 人群，每群 10/s，固定设备数、分布、爬坡和排空，仅改变回执。各进程独立核账 | 已完成，三组均未达延迟门限 |
-| D6 | 后续修正验收 | 固定负载和数据，重复对照；实际速率 ≥99%，1902 为 0，回执覆盖且全部处理，设备集合和 PG 核账通过。单独报告 P99 超线 | 待做 |
-
-### 8.1 采样与判定
-
-- 先独立预热 4,000/s × 15s。单聊档使用第 5 节函数，运行 `run_capacity_case "on$(date +%s)" --connections 2000 --rate 10000 --hold 22s --drain 10s --send-delivery-ack=true`。对照只改批次名及 `--send-delivery-ack=false`。均为 4s 爬坡、5s 窗口、64B，不发送已读。程序退出码非零时先检查发压达成、业务错误与存储核账，保留失败报告。每次使用新用户前缀。
-- 以本轮启动时保存的 PID 为准。每秒取压测进程、JVM 的 CPU 时间与 RSS、Redis CPU 时间与 ops/s、TCP 页数及 PG `pg_stat_activity` 的等待类别，每约 2 秒抓取 `/actuator/prometheus`。发送期间对 JVM 取 5 次 `jcmd "$pid" Thread.print`，两种回执设置采用同一采样方式。成组并发只采一次服务端。时间序列中保留采样带来的停顿。
-- 对每个 `postoffice-status-*` 栈按正在等待的最内层操作归类。区分空闲取任务、业务 SQL、连接池借用、Redis 等待、同步 RPC 和本地执行。按请求链中最靠近等待的业务方法再分组。用 PG 语句调用数、执行时间、等待类型和 Redis 命令增量做交叉验证。线程快照比例只代表采样命中，不能等同于每条消息的耗时占比。
-- 在隔离实例按批次取计数器差值。对比 `status_queue_full`、`business_queue_full`、日志命令和错误响应；只看日志名会混淆两个线程池。回执未决以结束时在途记录为准，异常响应单列。用 `delivery_seq` 写入队列深度和同步回写次数验证写入背压；用各阶段 `Δsum/Δcount` 区分入站排队、历史、投递排队和直推。批次均值不能相加当作单消息 P99。
-- 使用第 2 节资源中止线。未经确认的异常断连、身份错配、序号复用或 PG 守恒失败立即停止。延迟、拒绝和固定排空时间内缺收属于本轮复现目标，下一组开始前检查故障后积压与资源，未恢复的批次不作独立对照。
-
-### 8.2 十群投递核账
-
-十个进程使用独立用户前缀与群 ID。现行参数见第 9 节。旧版 `g250`、`g1s` 仅用于追溯历史问题。按 499 名对端计算应收，含本人同步的内部目标数按 500 计算。各进程分别核账并报告 P99 范围。
-
-- 对每个采样时点先扣除本组开始前计数。以受理数 × 500 减 `cheeseim_group_fanout_records_total` 估算未完成扇出的目标数。用后者减 `cheeseim_message_stage_latency_seconds_count{stage="delivery_queue_wait"}` 估算已发布但未进入投递消费的数量。再与 `cheeseim_gateway_direct_push_total{result="delivered"}` 对比。仅适用于本轮固定成员、全在线、无其他流量的隔离测试；批量更新和非原子抓取有时差。
-- 压测器按当前连接与请求 ID 匹配成功通知或错误响应，收尾读取仍在途的回执数。无协议异常时核对 `deliveryAckSent = deliveryAckProcessed + deliveryAckRejected + deliveryAckPending`。错误响应仍计入 `serverErrors`，禁止重复相加。未知 ID 和重复错误单独检查；匹配的拒绝仍触发失败。单聊首批和第 18 节使用旧计数，只能按总量交叉核实。
-
-### 8.3 后续决策与停止条件
-
-| 优先级 | 实验 | 保持不变与判定 |
-| --- | --- | --- |
-| P0 | 单聊固定 10k/s，依次逐条、250ms、1s，每档独立 60s，逆序再跑 | 保持授权、送达上界、持久写入和发送方通知。按实际 ACK/s、拒绝、P99、追平耗时和设备最终水位判定。回执降频必须报告发送方看见送达的额外延迟 |
-| P0 | 对上述逐条档短时采集 Lettuce 命令从提交到首字节、完成的分位数，和 Redis 命令自身耗时、事件循环 CPU 同窗比较 | 若等待增长而命令执行稳定，优先检查客户端排队或同机调度。若 Redis 执行也变慢，按命令和 Lua 分开定位。未区分前不扩大线程池、连接数或队列 |
-| P0 | 固定十群、关闭回执，保持 8 个 Chronicle 分区，比较现有投递消费并发的 4 与 8，确认实际活跃消费者数 | 只改 `CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY`，记录扇出到消费差值斜率、各分区偏斜、Redis 访问与 Netty 写等待。并发翻倍但积压斜率不改善时，转查共享资源。此对照不作为业务通过结果 |
-| P1 | 在六微服务 Kafka + Netty DirectPush 复跑同样的两个最小失败用例及关闭回执对照 | 先单 PostMaster 稳态，再作双实例重平衡。保留存储、设备数和请求分布，额外记录跨服务耗时。两种拓扑分别出结论 |
-
-普通群下一轮固定设备与消费并发，对比在线路由批查、扇出与投递消费，按第 9 节区分前台已读负载。单聊单独验证送达水位与通知。
-
-候选改动按 3 次独立运行验收，每次 5min，冷启动另列。既要满足第 3 节正确性和延迟要求，也要确认新增积压不持续增长、发送方送达状态可通过同步恢复。对照组仅用于定位。未取得同口径复验前不调整生产默认值。
-
-<a id="group-delivery-plan"></a>
-## 9. 单聊送达与群投递验收计划
-
-### 9.1 目标与接手点
-
-只对合法单聊 `s:` 上报设备送达。普通群、超级群保留真实设备收包、授权历史补拉、缺口修复和前台已读。通知会话不产生设备送达。Broker 受理、历史提交、设备实际收到和用户已读分开核账。群发送方不显示由服务端受理推导出的设备送达状态。
-
-本轮只制定计划。工作区基于 `52032257`，已有尚未提交的压测器、直推、单聊热水位与指标改动。上轮中断时 `DeliveryStateServiceImpl.acknowledge` 已只接受单聊，群专用解析器和原先期望群送达成功的测试仍在。SDK 与压测器尚未同步。整套改动尚未验证，禁止单独发布服务端。
-
-开发数据可重置。按同一版本同步更新服务端、SDK、压测器与文档。直接使用干净测试库和客户端存储，不做数据迁移、旧策略开关、双写或群规模分支。保留单聊现有发送节奏，本轮不同时调整单聊合并周期、线程数或缓存策略。
-
-### 9.2 执行单与文件归属
-
-| 卡 | 负责人、依赖 | 工作与交付 | 状态 |
-| --- | --- | --- | --- |
-| A | 负责人，开始前 | 用 `git status --short`、`git diff HEAD --stat` 和未跟踪文件确认基线，记录版本、依赖与测试目录，保留已有优化 | 已核对中断点 |
-| B | 低额度开发 1，A 后 | Go、TS SDK 和各自测试。群收包、历史拉取、重连、补洞都不生成送达请求，单聊维持现有语义 | 已验证 |
-| C | 低额度开发 2，A 后 | PostOffice、PostBook 及模块测试。清除残余群送达分支，验证非单聊拒绝和已读不受影响 | 已验证 |
-| D | 低额度开发 3，A 后 | tcp-loadgen、套件及用例。按会话类型独立核账，分离群前台已读比例及周期 | 已验证 |
-| E | 负责人，B/C/D 后 | 复核授权、单调水位、混合场景及失败退出码。同步架构、模块说明、TCP 协议说明和账本 | 已验证 |
-| F | 低额度测试，E 后 | 集中跑离线测试、构建和真机功能回归，保留失败用例、日志及核账证据 | 已验证 |
-| G | 同一测试执行者，F 通过后 | 串行跑单体基线、负载对照和回落，汇总分档结果，最后清理本轮进程 | 已验证 |
-| H | 负责人，G 后 | 判定通过档和首个失败档，按证据选下一项实验，再排六微服务与长稳 | 已验证 |
-
-每张卡只交付改动路径、行为差异、验证命令、产物和未验事项。开发阶段不重复跑整套测试。额度不足时保留当前行状态与下一处文件，接手者从中断点继续。
-
-### 9.3 实现与回归用例
-
-- **B · Go**　检查 [engine.go](../../sdks/go/engine/engine.go) 中实时收包、`SaveIncomingWithDeliveryAck` 和 `replayPendingDeliveryAcks`。群消息仍原子写入，传空 pending，继续推进已覆盖区间、未读数、会话预览。校验内存、CheeseDesk SQLite、CheeseBox JSON 三类存储。单聊写入失败不能先 ACK，重连沿用原操作 ID，较旧 ACK 不能清除较新 pending。
-- **B · TS**　检查 [syncEngine.ts](../../sdks/ts/src/engine/syncEngine.ts) 的实时收包和历史补拉两个发送点。覆盖单聊对端、本人回显、普通群、超级群和通知。切换前后台、窗口隐藏、切换会话时核对未读数与已读水位，禁止因跳过送达而提前退出消息处理。
-- **C · 服务端**　网关 `ChatDeliveryMessageHandler` 拦截非单聊请求，返回既有 `INVALID_PARAM`，验证不会调用远端服务。PostBook 独立校验单聊归属与规范 ID。删除只供群送达使用的 `GroupAckAuth`、`authorizeGroupForAck` 和 `resolveGroupAckWatermark`，保留已读与补拉共用的成员区间校验。将群送达成功测试改为断言零写入、零通知。单聊覆盖错误设备、伪造会话、冷缓存、上界裁剪、乱序、重复和写入失败重试。单独验证共享 HASH 的 TTL 与设备字段隔离。
-- **D · 压测器**　检查 [runner.go](tcp-loadgen/runner.go) 的接收、定时刷新、结束刷新、混合分组及最终判定。`--send-delivery-ack` 仅控制单聊。群送达尝试数必须为零，混合场景独立核对单聊已处理水位。增加拟议参数 `--group-read-ratio` 和 `--group-read-ack-interval`，仅在普通群开启 `--send-read-ack` 后使用。按固定设备集合模拟前台，间隔合并同一会话的最大可见已读序号。混合场景沿用 `--mixed-read-ratio`。记录实际活跃读者、已读请求数、拒绝及最终水位，避免按每条消息随机采样。超级群仅在授权补拉成功且实际可见后计已读。
-- **E · 文档**　统一 [架构评估](../docs/architecture/ASSESSMENT.md)、[协议说明](../services/postoffice/docs/TCP_PROTOCOL.md)、SDK 与模块文档。移除“群 250ms 送达”示例及默认值，标明单聊送达离线恢复走 `peerDeliveredSeq`。不修改 protobuf 字段。仅用新实测更新[压测账本](../docs/architecture/BENCHMARKS.md)的当前群基线。
-
-### 9.4 集中验证
-
-从仓库根目录执行。安装依赖和运行环境沿用各工程说明。测试失败先按根因修复，只重跑受影响集合。
-
-```bash
-git diff --check
-(cd sdks/go && go test -count=1 ./...)
-(cd sdks/ts && npm run typecheck && npm test && npm run build)
-(cd apps/CheeseDesk && go test -count=1 ./internal/store/...)
-(cd apps/CheeseBox && go test -count=1 ./internal/store/...)
-(cd server/perf/tcp-loadgen && go test -count=1 ./... && go build -o /tmp/cheese-group-load .)
-(cd server && ./gradlew --offline :common-core:test :infra-state:test :postbook:test :postoffice:test :postman:test :bootstrap-all:bootJar)
-```
-
-复用仓库九项架构与规范门禁。构建成功、测试跳过、真实服务结果分别报告。以下用例在独立 PostgreSQL、Redis 与 Chronicle 上执行，测试数据可直接重建。
-
-| 用例 | 操作 | 必须满足 |
-| --- | --- | --- |
-| 单聊控制组 | 双设备接收，断开一端重连，再拉取已读快照 | 在线通知和离线 `peerDeliveredSeq` 收敛，重复 ACK 不回退 |
-| 群正常收发 | Go、TS 互发，含多端和本人同步。客户端前后台切换 | 群设备送达请求、PG 设备送达行、Redis 群 `d:*` 字段均为 0。后台不自动已读，前台已读跨端收敛 |
-| 非法请求 | 用测试客户端显式发送群设备送达 | 返回参数错误，无水位写入或推送。此负向用例与正常流量单列 |
-| 群缺口和末条 | 分别丢中间一条、最后一条，末条后禁止再发消息。确认历史提交，阻断提示并模拟同步点滞后，重启、冷 Redis、正常重连 | 从正常会话发现流程取得上界，补齐授权范围，身份唯一。超级群另验提示丢失与分页覆盖 |
-| 群权限变化 | 退出、被移除、重入后跨成员版本拉取并提交已读 | 离群期间不可见，已读不越权，重入只恢复允许的区间 |
-| 混合流量 | 同时运行单聊、多设备、普通群、超级群 | 群送达为 0，单聊回执覆盖，超级群提示与授权补拉独立通过 |
-
-### 9.5 本机压力矩阵与执行顺序
-
-先运行第 5 节 T0 和独立预热。固定单 JVM、PG 业务和历史、Redis、64B、Chronicle 8 分区、连接池和机器，记录实际版本。每个群独立前缀和进程，普通群每条消息计算 499 个对端。预热与正式批次分开。比较 G2/G3 时增加单群加 4,500 个空闲连接的对照。
-
-| 顺序 | 模型 | 目标对端投递/s | 前台已读 | 首轮目的 |
-| --- | --- | ---: | ---: | --- |
-| S0 | 2,000 单聊连接，10,000 msg/s × 22s | 10,000 | 0% | 逐条单聊送达复验，保留冷启动记录 |
-| G0 | 10 × 500，每群 10/s × 25s，6s 爬坡、60s 排空 | 49,900 | 0% | 对齐已有无群送达样本，分列停发时与排空后实收 |
-| G1 | 1 × 500，40/s | 19,960 | 0% | 单群起始档 |
-| G2 | 1 × 500，60、80、100/s | 29,940～49,900 | 0% | 定位单会话热点 |
-| G3 | 10 × 500，每群 4、6、8、10/s | 19,960～49,900 | 0% | 找出多群持续投递拐点 |
-| G4 | 固定 G3 最高稳定档，依次 10%、30%、100% 活跃读者 | 同稳定档 | 分档 | 分离已读权限、持久化、控制事件成本 |
-| G5 | G3 达标后，每群 12、15、20/s | 59,880～99,800 | 先 0%，后 10% | 上探至首次超线，回落每群 4/s 持续 120s |
-| G6 | 5,000 人超级群，50 msg/s × 20s | 按提示和补拉统计 | 分列 | 先抽样冒烟，再覆盖全部授权设备 |
-| G7 | 采用第 7 节混合比例，先 2,000 再 10,000 连接 | 按实际组成统计 | 分列 | 验证混合单聊回执、群补拉和共享资源竞争 |
-
-G1～G5 初筛每档 60s、排空 60s。若起始档失败，减半至通过再按每群 1/s 缩小区间。首次超线后停止升档，在同一批连接上回落。候选稳定档独立运行 5min × 3，全部通过后再进入 30min 长稳。基线无法稳定时不宣称达到理论扇出。
-
-拟议参数落地后，G4 每个群进程使用下列模板。按第 5 节准备 `out` 和密钥，每轮设置唯一 `batch`、进程序号 `i`、稳定单群速率 `rate` 和前台占比 `ratio`。十个进程并发启动，统一等待，分别保存退出码。关闭前台已读时使用 `--send-read-ack=false`。
-
-```bash
-id="${batch}${i}"
-"$out/load" --scenario normal-group --run-id "$id" --user-prefix "$id" \
-  --api-base http://127.0.0.1:18079 --connections 500 --group-size 500 \
-  --ramp 6s --rate "$rate" --hold 60s --drain 60s --progress-interval 5s \
-  --send-read-ack=true --group-read-ratio "$ratio" --group-read-ack-interval 250ms \
-  --summary-out "$out/$id.json" > "$out/$id.log" 2>&1
-```
-
-所有进程结束后对每份 JSON 运行 `bash server/perf/tcp-1w/verify-postgres.sh "$out/$id.json"`。负载失败也要保存核账结果，检查本批群会话的设备送达表、已读快照及成员授权。不能只按全库行数判定。
-
-### 9.6 判定、瓶颈定位与后续
-
-1. 沿用第 2、3 节资源线和门禁。每档发压达成率 ≥99%，认证 ≥99.9%，ACK P99 ≤200ms，普通群设备 E2E P99 ≤500ms，非预期断连、1902、群送达、未知响应、身份差异、重复可见、越权均为 0。已读开启时核对实际读者、可见水位与最终落库。任何进程失败则该组失败。
-2. 每 5s 记录累计受理、扇出、消费、唯一实收、状态队列及错误增量。固定成员全在线时，待收数为受理数 × 499 减唯一对端实收数。报告停发时待收、排空耗时、各进程 P99 范围和最慢窗口。停发后的追平不计入持续吞吐。回落后连续三个 5s 窗口达标且积压恢复基线，才记为恢复。
-3. 在首个失败档、相邻通过档各取至少 5 份发压期线程快照。无已读仍慢时，检查 `RedisOnlineRouteService.findByUsers`、批量 HGETALL、Lettuce 等待、Redis 执行耗时、分区偏斜与 Netty 写完成。单群明显慢于等量多群时查 PG 会话锁。仅开启已读后恶化时查状态池、成员授权、写入器与控制事件积压。同步观察压测器 CPU、GC 与磁盘，避免误判同机争抢。每轮只改一个变量。
-4. 每组保存 `summary.json`、退出码、PG 审计、资源时序、线程快照及错误摘要。报告依次列出版本、配置、实际速率、停发时实收、最终实收、业务正确性、首个超线指标与下一项实验。清理本轮进程并复查端口。
-5. 通过后复跑六微服务 + Kafka，加入双 PostMaster 重平衡，再按第 6 节执行 1 万连接 × 2,000/s × 30min、长稳与独立大底表。多机验收单列。禁止把同机短压、关闭前台已读和排空后全收外推为生产容量。
-
-### 9.7 首轮单体验收结论与下一步实验排序（卡 H）
-
-完整分档数据、线程热点与核账见[压测账本第二十节](../docs/architecture/BENCHMARKS.md#group-delivery-52032257)。卡 F 离线测试、9 项 Gradle 门禁及 6 项真机功能回归全部通过；卡 G 17 档单机串行实测全部达成 PG 100% 守恒、`1902 = 0`、`groupDeliveryAckAttempted = 0`、`pg_group_delivery_rows = 0`、Redis 零淘汰，进程已完全清理。
-
-- **通过档（60s 初筛，待 5min × 3 与长稳确认）**：
-  - `S0` 单聊 2,000 连接 × 10,000/s 逐条送达：**PASS**（ACK P99 `113ms`，E2E P99 `265ms`，Redis `14.24 cmds/msg`）。
-  - `G1` 单 500 人群 40/s（`19,960 d/s`）：**PASS**（`6.7 / 54ms`）；叠加 4,500 空闲连接 `G1_idle4500`：**PASS**（`13 / 146ms`）。
-  - `G3_4..G3_10` 十群关闭已读 4/6/8/10/s（最高 `49,900 d/s`）：**PASS**（`G3_10` ACK `35–45ms`，E2E `133–300ms`）；`G5_rampdown` 过载降压后 **`+30.0s`** 连续 3 个 5s 窗恢复。
-  - `G6` 5,000 人超级群（50/s，100 抽样补拉+授权已读）：**PASS**（ACK `5ms`，补拉 P99 `20ms`，nudge `5,000/5,000`）。
-  - `G7_2k` / `G7_10k` 混合业务：**PASS**（ACK `15 / 18ms`，E2E `129 / 55ms`）。
-- **首个超线档与证据归因**：
-  1. `G4_r10`（10×500 @ 10/s + 10% 前台已读）：E2E P99 `360–19,650ms`。5 份线程快照中 **400/400** `postoffice-status-*` 线程全满于 `ReadStateServiceImpl.acknowledge`（L74 `resolveAuthorizedConversation` 78/400、L82 `resolveAckWatermark` 210/400、L97 `advanceReadState` 112/400；`countUnreadMessages` 0 命中），重复群授权/epoch 查询与单连接 Lettuce 串行往返直接拖垮投递消费（`delivery_queue_wait` 均值 `4,899.6ms`）。
-  2. `G5_12`（10×500 @ 12/s = `59,880 d/s`，关闭已读）：E2E P99 `189–12,200ms`，入站与历史提交正常（ACK `36–43ms`），瓶颈在投递消费端 `RedisOnlineRouteService.findByUsers`（21 命中，Redis `~320k–365k cmds/s`）与 `DeliveryEventListener.collectReceiverOutcomes`。
-  3. `G2_60`（单 500 人群 60/s = `29,940 d/s`）：E2E P99 `515ms`，对照 `G3_6`（10 群同吞吐 `57–128ms`）与 `G1_idle4500`（`146ms`）定位为单 `conversationId` 分区串行化边界。
-- **下一步实验排序（每轮仅改一变量）**：
-  1. **P0-1 群前台已读热路径收敛**：消除 `ReadStateServiceImpl.acknowledge` 内重复群成员/epoch 查询（单次实时权限与区间解析 + 单槽 `uc:s` 单 RTT 推进），复测 `G4`（固定稳定档 `8/s` 及 `10/s` 下 `10%` / `30%` / `100%` 前台已读）。
-  2. **P0-2 投递路由批查减压**：面向 `RedisOnlineRouteService.findByUsers`（单连接 Lettuce 320k+ cmds/s 热点）评估群投递短窗本地路由快照/批量管线收敛，复测 `G5_12` 与 `G3_10` 5min × 3。
-  3. **P1-1 六微服务 + Kafka + 双 PostMaster 重平衡**：沿用 S0、G3 稳定档、G4（优化后）与双 PostMaster 故障切换同口径复跑。
-  4. **P1-2 长稳与存量底表**：1 万连接 × 2,000/s × 30min（T4 / T16-A）及 T19 2,000 万 / 5,000 万历史快照读写混合。
+> 10w 及以上阶梯按压测机网卡与多源 IP 拆分连接；每轮产物完整归档于 `server/perf/artifacts/`（Git 忽略），确认全部核账通过后再回填 [BENCHMARKS.md](../docs/architecture/BENCHMARKS.md)。

@@ -1,8 +1,8 @@
-# 1w TCP 双模式压测手册（bootstrap-all vs 微服务）
+# Linux TCP 压测套件手册（`bootstrap-all` / `standalone` / `cluster`）
 
-> 目标：在单机 Linux 环境下对比单 JVM `bootstrap-all` 与 6 独立微服务在 **10,000 TCP 长连接（`:5148`）** 下的连接内存成本、稳态延迟（Broker ACK & 真实 E2E）与吞吐拐点。
+> 目标：在 Linux Epoll 环境下基于零外部依赖 Go TCP 压测器（`server/perf/tcp-loadgen/`）执行长连接（`:5148`）建连、心跳、单聊送达、普通群写扩散（零群送达 + 前台已读）、超级群读扩散与混合负载压测，配合 PostgreSQL 双向守恒核账。
 
-进阶场景见[容量与恢复测试执行单](../CAPACITY_PLAN.md)。默认每档发送达成率 ≥99%、各档和总量 ACK P99 ≤200ms、E2E P99 ≤500ms。独立压测器可通过 `--min-rate-ratio`、`--max-ack-p99-ms`、`--max-e2e-p99-ms` 调整。按阶梯判定时使用 `stages[].targetRatePerSec`。
+完整测试计划（**5w → 10w → 20w → 30w → 50w** 阶梯、三部署形态上限/瓶颈说明与复杂业务混合测试矩阵）见 [CAPACITY_PLAN.md](../CAPACITY_PLAN.md)，实测基线登记见 [BENCHMARKS.md](../../docs/architecture/BENCHMARKS.md)。默认每档发送达成率 ≥99%、各档和总量 ACK P99 ≤200ms、E2E P99 ≤500ms。独立压测器可通过 `--min-rate-ratio`、`--max-ack-p99-ms`、`--max-e2e-p99-ms` 调整。按阶梯判定时使用 `stages[].targetRatePerSec`。
 
 ## 1. 目录结构
 
@@ -86,15 +86,15 @@ bash server/perf/tcp-1w/04-run-suite.sh microservices T3
 bash server/perf/tcp-1w/03-start-microservices.sh stop
 ```
 
-## 4. 产物归档与扩展到 5w / 10w
+## 4. 产物归档与扩展到 5w / 10w / 20w–50w
 
-每轮产物归档在 `server/perf/artifacts/tcp-1w/<mode>-<suite>-<timestamp>/`：
+每轮产物归档在 `server/perf/artifacts/`（Git 忽略）：
 - `summary.json` — 连接成功率、AUTH / Broker ACK / E2E 延迟分位、停发快照（`stopSend`）与排空后核账、红线判定。
 - `--send-delivery-ack` 仅作用于单聊（`s:...`），群聊与通知会话零送达（`groupDeliveryAckAttempted=0`）；`normal-group` 开启 `--send-read-ack=true` 后通过 `--group-read-ratio` 与 `--group-read-ack-interval`（默认 `250ms`）按固定读者子集周期合并上报已读。
 - `deliveryAckRejected` 只统计按当前连接和请求 ID 匹配到在途送达回执的错误响应。
 - `deliveryAckPending` 记录断开连接后仍未收到终态响应的请求数。拒绝和未决均不能计为成功，总错误数仍包含所有服务错误。
 - `prom-before-*.txt` / `prom-after-*.txt` — 各模块 Prometheus 快照。
 - `sys-sample.log` — 每 5s 的 `ss -s`、内存与进程 CPU/RSS 曲线。
-- `storage-conservation.txt` — 消息用例的存储核账，T1 纯心跳除外。PostgreSQL 依赖 `psql` 与 `jq`，除 `im_message_history` / `im_message_id_mapping` 外，群批次额外核对 `im_device_conversation_delivery` 零行约束及 `im_user_conversation_sync_point` / `im_group_member` 已读与成员授权一致性，单聊保留 `im_device_conversation_delivery` 校验。缺依赖、查询失败、历史与映射或状态核对不符均返回非零。独立复查执行 `bash server/perf/tcp-1w/verify-postgres.sh <summary.json>`，按相同环境变量指定库。
+- `storage-conservation.txt` — 消息用例的存储核账，纯心跳除外。PostgreSQL 依赖 `psql` 与 `jq`，除 `im_message_history` / `im_message_id_mapping` 外，群批次额外核对 `im_device_conversation_delivery` 零行约束及 `im_user_conversation_sync_point` / `im_group_member` 已读与成员授权一致性，单聊保留 `im_device_conversation_delivery` 校验。缺依赖、查询失败、历史与映射或状态核对不符均返回非零。独立复查执行 `bash server/perf/tcp-1w/verify-postgres.sh <summary.json>`，按相同环境变量指定库。
 
-后续平滑扩展至 5w / 10w 时，直接通过 `--local-ips`（或 `LOCAL_IPS="127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5"`）启用多 loopback 源 IP 绑定即可，无需修改压测器代码。
+扩展至 5w / 10w 时，通过 `--local-ips`（或 `LOCAL_IPS="127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5"`）启用多源 IP 绑定；20w / 30w / 50w 集群阶梯需采用多压测机分布式拉起并按 [CAPACITY_PLAN.md](../CAPACITY_PLAN.md) 合并稳态核账，禁止在 `bootstrap-all` 或 `standalone` 形态强压超过 10w 单网关上限。

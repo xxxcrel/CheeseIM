@@ -104,7 +104,7 @@ flowchart LR
    - **持久消息流**：历史事务 + `DELIVERY` / `OFFLINE_PUSH`。
    - **必达控制事件 Outbox**：`im_control_event`，仅用于撤回、踢人、ACK 后群拒收、会话删除等不可丢状态跃迁。
    - **单调状态水位**：只有同时满足四项前提，才允许移除可靠 Outbox 改为尽力在线直推：（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义。当前边界：`DELIVERY_ADVANCED`（单聊对端送达水位）已通过 `/read-snapshots` 返回 `peerDeliveredSeq` 满足四前提，退出 `im_control_event` Outbox；超级群 `SEQ_NUDGE` 通过重连同步/历史补拉满足四前提；`CHAT_READ` 现阶段保留 `ReadStateAsyncEventWriter` + `im_control_event` Outbox 支撑多端已读恢复，待完整核验离线多端/对端已读同步闭环后再决定是否退出。
-4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径每消息新增临时 Redis Key 为 `0`（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`（实测 `12.34`）；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`（实测 `17.92`）；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行。
+4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径每消息新增临时 Redis Key 为 `0`（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行；群会话写入 `im_device_conversation_delivery` 为 `0` 行。
 
 ---
 
@@ -123,22 +123,23 @@ flowchart LR
 | Redis Cluster | 约 12–18 GB 活跃内存（`uc:s:<userId>:<conversationId>` 单 HASH 合并 `r`/`m`/`u` + 送达/路由；单消息零临时 `idem:*` 键） | 建议 32–64 GB 级 Redis Cluster（全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 
-**实测边界**：当前已完成单机 **100,000 TCP** `bootstrap-all` 摸底压测（1,000/s E2E P99 `79–172ms`）、**50,000 TCP** 全本地 6 微服务（2,000/s E2E P99 `187ms`）、架构减负后 **2,000→5,000 msg/s 含完整 `CHAT_DELIVERY` 阶梯**（`419,980 / 419,980` 100% 守恒，5,000/s 稳态 E2E P99 `50–62ms`，Redis 峰值 `75,676 ops/s` / RSS `13 MB`）、减负后单 JVM **T5 500 人普通群 `19,940 delivery/s`**（`598,301 / 598,301` 100% 守恒，稳态 E2E P99 `72–82ms`，`im_control_event(type=5)=0`）、**3 项真机故障注入验收**（离线 `peerDeliveredSeq` 无 Outbox 恢复、Redis `FLUSHALL` 冷未读精确重算、同 `clientMsgId` 100 次重发单行幂等）、10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+**实测边界**：Linux Epoll 环境下的 **5w / 10w** 实测基线与 **5w → 10w → 20w → 30w → 50w** 阶梯（覆盖 `bootstrap-all`、`standalone`、`cluster` 三形态边界及复杂业务混合场景）待实测，详见 [BENCHMARKS.md](BENCHMARKS.md) 与 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
 
 ### 热路径资源预算基线
 
-| 预算项 | 上限 | 减负后实测 |
-| --- | ---: | ---: |
-| 单消息新增临时 Redis Key | `0` 个（禁止按消息线性写入 `idem:*` 临时键） | `0` 个 |
-| 单聊纯收发 Redis 命令 | `≤ 14 cmds/msg` | `12.34 cmds/msg` |
-| 含 `CHAT_DELIVERY` Redis 命令 | `≤ 20 cmds/msg` | `17.92 cmds/msg` |
-| `CHAT_DELIVERY` 写入 `im_control_event` 行数 | `0` 行 | `0` 行 |
+| 预算项 | 上限 | Linux 实测 |
+| --- | ---: | --- |
+| 单消息新增临时 Redis Key | `0` 个（禁止按消息线性写入 `idem:*` 临时键） | 待实测 |
+| 单聊纯收发 Redis 命令 | `≤ 14 cmds/msg` | 待实测 |
+| 单聊含 `CHAT_DELIVERY` Redis 命令 | `≤ 20 cmds/msg` | 待实测 |
+| `CHAT_DELIVERY` 写入 `im_control_event` 行数 | `0` 行 | 待实测 |
+| 群会话写入 `im_device_conversation_delivery` 行数 | `0` 行 | 待实测 |
 
 ---
 
 ### 集群验收范围
 
-入站消费位点与会话跨页恢复已通过专项复验。跨页恢复依赖持久同步点、持续同步和有效访问权限。单机 PostgreSQL 下，保留授权单聊视图、同步点滞后或缺行且 Redis 热状态丢失时，新会话和旧游标均已通过[末条恢复专项](BENCHMARKS.md#local-52032257)。多页、群聊、真实集群和各端 SDK 自动同步仍待验。
+入站消费位点、会话跨页恢复与离线末条发现按 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md) 执行独立验收（覆盖单聊、普通群零送达、超级群读扩散、多页同步与真实集群）。
 
 - **负载与长稳**　分别验证高在线和高扇出。按实际 TCP / WS 比例阶梯加压，记录目标稳态、峰值回落和 24 小时持续运行结果。将普通群规模和多设备数纳入投递量估算。
 - **故障恢复**　在隔离集群逐项演练 Kafka 多 Broker 切主与分区重平衡、Redis Cluster 切换、历史库降速和网关中断。恢复后核对消费位点、重复发布、积压消退与水位回写。

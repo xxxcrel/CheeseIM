@@ -47,7 +47,7 @@ flowchart TB
 
 1. **单句多行批写免回查**：`JdbcMessageHistoryRepository` 将跨会话微批消息合并为单条多行 `INSERT INTO ... VALUES (...), (...) ON CONFLICT DO NOTHING`，根据返回受影响行数判断是否存在冲突——无冲突时（99.9%+ 正常路径）直接跳过二次 `SELECT` 冲突校验。
 2. **批量版本日志与单调推进**：`JdbcConversationVersionLogRepository.appendBatch` 按 `owner_user_id` 排序防死锁并在单事务内批量分配游标与落盘；同步点与设备送达水位均采用 `ON CONFLICT DO UPDATE ... WHERE seq < EXCLUDED.seq` 单调防回退。
-3. **热点表 HOT 更新调优**：`distro/postgres/schema-business.sql` 对高频更新表设置合适 `fillfactor`，实测 PG 17 阶梯压测下 HOT 更新率达 `98.56%–100%`。
+3. **热点表 HOT 更新调优**：`distro/postgres/schema-business.sql` 对高频更新表设置合适 `fillfactor`，降低同步点与状态高水位更新引发的索引写放大（在 Linux 阶梯压测中同步观测 HOT 更新率）。
 4. **32 路分区与 Citus 共置分片**：历史消息提供 `distro/postgres/schema-history-partitioned.sql`（32 路 HASH 分区）及 `distro/postgres/citus-sharding.sql`（按 `conversation_id` 共置分布）。
 5. **PgBouncer Transaction Pooling 兼容**：集群 profile 默认设置 `prepare-threshold: 0`，避免服务端预编译语句与事务级连接池冲突；保留期清理使用业务锁与历史锁分离机制独立执行。
 

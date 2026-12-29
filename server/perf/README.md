@@ -23,7 +23,7 @@ CONNECTIONS=20 node server/perf/k6/verify-summary.mjs \
 
 参数：`CONNECTIONS` 是峰值 VU，`RAMP/HOLD/RAMP_DOWN` 是连接曲线，`MESSAGE_RATE` 是所有 VU 的目标总发送速率，`HEARTBEAT_MS` 默认 15 秒，`SEND_READ_ACK=false` 可关闭已读。`RECONCILE=true` 开启逐条设备对账明细，默认关闭。单机 k6 在高连接数前必须先测 load-generator 自身 CPU/端口上限；百万连接应分布式拆分，不得用单机结果外推。
 
-正确性阈值：协议错误与重复接收、重复 broker ACK、重复 delivery ACK 必须为 0；`brokerAccepted/sent` 至少 99.9%，接受消息的预期设备集合与实际接收集合必须完全一致，每条接收记录均需对应客户端发出的 delivery ACK。`events.jsonl` 包含各 VU 独立采集的消息 ID、用户及设备，不含 ticket 或正文，只在隔离租户的正确性测试中使用。验证时传入与执行时相同的 `CONNECTIONS` 和 ticket 配置。多端使用相同 userId、不同 deviceId；普通群使用 `groupId` 替代 `peerId`，同一 groupId 的设备配置必须覆盖该测试群的所有成员及预期在线设备。单聊对端投递、发件端回显、发送用户其他设备同步分别统计，普通群按每个成员设备计算。故障恢复场景需在停止注入后继续运行至少 2 个最大重试窗口，再核对 Mongo `message_id_mapping.clientMsgId` 中 `k6-{RUN_ID}-` 前缀的唯一数与 k6 的 `brokerAccepted` 一致。未被 broker 接受的发送不计入“服务端丢失”。
+正确性阈值：协议错误与重复接收、重复 broker ACK、重复 delivery ACK 必须为 0；`brokerAccepted/sent` 至少 99.9%，接受消息的预期设备集合与实际接收集合必须完全一致，单聊（`s:`）接收记录均需对应客户端发出的 delivery ACK，群聊（`g:` / `ng:`）不发送设备送达回执。`events.jsonl` 包含各 VU 独立采集的消息 ID、用户及设备，不含 ticket 或正文，只在隔离租户的正确性测试中使用。验证时传入与执行时相同的 `CONNECTIONS` 和 ticket 配置。多端使用相同 userId、不同 deviceId；普通群使用 `groupId` 替代 `peerId`，同一 groupId 的设备配置必须覆盖该测试群的所有成员及预期在线设备。单聊对端投递、发件端回显、发送用户其他设备同步分别统计，普通群按每个成员设备计算。故障恢复场景需在停止注入后继续运行至少 2 个最大重试窗口，再核对存储层历史与映射表（PostgreSQL 主存储 `im_message_history` / `im_message_id_mapping` 或启用扩展存储）中 `k6-{RUN_ID}-` 前缀的唯一数与 k6 的 `brokerAccepted` 一致。未被 broker 接受的发送不计入“服务端丢失”。
 
 容量通过阈值：连接成功率 ≥99.9%，broker ACK p99 ≤200ms，节点 ready/processing 队列在恢复窗口内回到基线，dead 队列增量为 0，writer `drop|sync_failed|retry_exhausted_backpressure` 为 0。对账汇总同时给出客户端发送至预期设备解码的延迟分位数，缺失或倒退时间戳判为失败。跨机采集需校准时钟并记录偏差，合并各实例独立的 console output 文件后验证。明细采集仅用于隔离正确性回归，文件大小及 VU 日志开销随消息数上升。容量阈值需结合实际跨地域 SLA，零重复及零已接受消息丢失是正确性要求。
 
@@ -49,9 +49,9 @@ server/perf/chaos/run-chaos.sh postoffice-restart
 
 每次执行保存：k6 summary、Prometheus 故障前/中/后快照、各模块日志、Kafka consumer lag、Mongo replica 状态和脚本时间戳。Prometheus 至少核对：`cheeseim_queue_publish_total{result="failure"}`、`cheeseim_node_queue_depth{state=~"ready|processing|dead"}`、`cheeseim_node_queue_retry_total`、`cheeseim_delivery_dedup_claim_total`、`cheeseim_writer_operation_total{result=~"drop|sync_failed|retry_exhausted_backpressure"}`、`cheeseim_online_route_lookup_total{result="stale"}`。
 
-## 3. Go 高并发 TCP 压测（1w~10w 连接）
+## 3. Go 高并发 TCP 压测（5w～50w 阶梯规划）
 
-单机 k6 受每 VU 独立 JS 运行时内存限制，仅适合中小并发回归。1w~10w 长连接压测请使用零外部依赖 Go 压测器与双模式对比脚本，见 `server/perf/tcp-1w/README.md`（压测器源码在 `server/perf/tcp-loadgen/`）。
+单机 k6 受每 VU 独立 JS 运行时内存限制，适合 WS 回归及混合场景的 WS 流量编排。Linux 下的 5w / 10w 及多机 20w / 30w / 50w 阶梯压测请使用零外部依赖 Go 压测器（`server/perf/tcp-loadgen/`），套件使用见 `server/perf/tcp-1w/README.md`，完整阶梯与复杂业务混合测试计划见 `server/perf/CAPACITY_PLAN.md`。
 
 ## 4. Smoke 与语法验证
 

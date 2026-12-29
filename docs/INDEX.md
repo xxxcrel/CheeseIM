@@ -37,7 +37,7 @@
 | `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
-| `server/docs/architecture/BENCHMARKS.md` | [最新 1 万 TCP 双模式与 P1（T4–T10 / P0-2）压测账本](../server/docs/architecture/BENCHMARKS.md)、历史 1w TCP / Chaos、[批量分号和历史持久化对照](../server/docs/architecture/BENCHMARKS.md#batch-write)与[PostgreSQL 热点竞争与百万行查重](../server/docs/architecture/BENCHMARKS.md#pg-contention) |
+| `server/docs/architecture/BENCHMARKS.md` | [Linux 5w / 10w 压测基线账本、三形态能力边界与 5w→50w 阶梯及复杂混合测试总览](../server/docs/architecture/BENCHMARKS.md) |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
@@ -106,12 +106,12 @@
 | `distro/mysql/schema-history.sql` | MySQL 8.0+ 扩展消息历史与索引脚本 |
 | `distro/mysql/schema-history-partitioned.sql` | MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
 | `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
-| `server/perf/CAPACITY_PLAN.md` | [本机极限、故障恢复与多机验收执行单](../server/perf/CAPACITY_PLAN.md)（T11～T20、准入、回落与停止条件）及[回执瓶颈定位](../server/perf/CAPACITY_PLAN.md#ack-plan)与[对照结果](../server/docs/architecture/BENCHMARKS.md#ack-diagnosis-52032257) |
+| `server/perf/CAPACITY_PLAN.md` | [Linux 5w/10w/20w/30w/50w 阶梯压测计划、三部署形态极限/瓶颈与复杂业务混合测试方案](../server/perf/CAPACITY_PLAN.md) |
 | `server/perf/tcp-loadgen/ledger.go`、`ledger_test.go` | 分片落盘、设备身份对账、分档速率与 P99 门禁及回归 |
 | `server/perf/tcp-1w/verify-postgres.sh` | TCP 正常持久发送的 PostgreSQL 历史与映射双向核对 |
 | `server/perf/README.md` | k6 长连接容量压测与多节点 chaos 验证手册 |
 | `server/perf/k6/verify-summary.test.mjs` | WS 设备集合对账与异常样本回归 |
-| `server/perf/tcp-1w/README.md` | 1w TCP 双模式（`bootstrap-all` vs 微服务）压测手册与 Go 压测器入口 |
+| `server/perf/tcp-1w/README.md` | Linux Go TCP 压测套件与双模式脚本手册（支持 5w/10w 多源 IP 与 PostgreSQL 核账） |
 | `server/perf/tcp-loadgen/runner_test.go` | TCP 压测器设备会话水位、回执处理及消息身份核账回归 |
 
 ## 维护规则
