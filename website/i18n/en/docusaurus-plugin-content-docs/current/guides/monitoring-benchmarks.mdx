@@ -36,6 +36,7 @@ Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafa
 
 | Scenario | Environment & Topology | Scale & Rate | Throughput / Delivery Rate | Latency (ACK / E2E) | Conservation & Stability |
 | --- | --- | --- | --- | --- | --- |
+| **PG 50k TCP (6 local microservices T3 stepped)** | Linux x86_64 (i5-14600KF 10C20T / 21 GiB RAM), JDK 25, 6 standalone JVMs + local PG 17.4 / Redis 7.4.2 / Kafka 4.2.2 / Consul | **50,000 TCP** (4 source IPs), 500→2,000/s × 45s (224,925 msgs) | 224,925 / 224,925 (**100%**) | AUTH P99 **`6.8ms`**; ACK P50/P99 **`11 / 98ms`**; E2E P50/P99 **`38 / 187ms`** | 255,124 rows exact PG conservation; 0 errors/dups/disconnects; **0 Full GC**; `postoffice` 50k idle `1,875 MB` (~`22 KB/conn`), 6-JVM peak `6.97 GB`, Redis peak `747.8 MB` |
 | **PG 10k TCP (`all-in-one` T3 stepped)** | Linux x86_64 (i5-14600KF 10C20T / 15 GiB RAM), JDK 25 (`-Xms2g -Xmx3g`), external PG + Redis | 10,000 TCP, 500→2,000/s × 60s (299,930 msgs) | 299,930 / 299,930 (**100%**) | ACK P50/P99 **`4.1 / 27ms`**; E2E P50/P99 `29 / 685ms` (500/s tier `37ms`) | 360,124 rows exact PG conservation across T0–T3; 0 errors/dups; Peak RSS `2,907 MB`; 0 Swap growth |
 | **PG 10k TCP (6 microservices T3 stepped)** | Linux x86_64 (i5-14600KF 10C20T / 21 GiB RAM), JDK 25, 6 standalone JVMs + Kafka 4.2.2 (12p/RF=1) + external PG / Redis / Consul | 10,000 TCP, 500→2,000/s × 60s (299,985 msgs) | 299,985 / 299,985 (**100%**) | ACK P50/P99 **`8.7 / 42ms`**; E2E P50/P99 **`35 / 137ms`** (1,500/s tier `70ms`) | 360,129 rows exact PG conservation across T0–T3; 0 errors/dups; 6-JVM RSS `7.21 GB`; `0 MB` Swap |
 | **PG17 10k TCP (`all-in-one` T2 steady-state)** | macOS ARM64 (8c), JDK 25 (`-Xmx3g`) | 10,000 TCP × 500/s × 60s | 29,975 / 29,975 (**100%**) | ACK P99 `265ms`; E2E P50 `29ms` | 0 errors, 0 duplicates, exact PG conservation |
@@ -57,6 +58,35 @@ Measured on Linux x86_64 (Intel Core i5-14600KF, 10C/20T, Netty Epoll) with Post
 - **Tail-latency reduction under load**: At 1,500–2,000 msg/s, standalone `postman` with 12 Kafka partitions and coalesced direct-push reduced `route_and_direct_push` average batch latency to `3.58 ms` (max `109.5 ms`), cutting cumulative T3 E2E P99 by **5×** (`685 ms → 137 ms`).
 - **History transaction headroom**: PostgreSQL `commitBatch` (`history_persist`) averaged `3.5–4.56 ms/batch` at 2,000 msg/s with zero write-behind backlog age or drops.
 - **Connection pool sizing**: Three DB-backed services with default Hikari pools of 32 each consume 96 connections against PostgreSQL's default `max_connections = 100`, confirming the need for PgBouncer Transaction Pooling in split microservice deployments.
+- **Full-local 50k TCP scaling run (2026-12-28)**: With all 6 microservices plus local PostgreSQL 17.4, Redis 7.4.2, Kafka 4.2.2, and Consul co-located on one host (4 loopback source IPs), 50k-T1 connected and authenticated `50,000/50,000` (AUTH P50/P99 `0.8 / 17ms`, `postoffice` idle RSS `1,875 MB` ≈ `22 KB/conn`, Redis 50k routes + leases `119.9 MB`). 50k-T3 stepped to 2,000 msg/s delivered `224,925 / 224,925` (**100%**, 0 errors/dups/disconnects, ACK P50/P99 `11 / 98ms`, E2E P50/P99 `38 / 187ms`, **0 Full GC**), with 255,124 exact PG rows, peak PG connections `49/200`, and `98.80%–100%` HOT update ratios on hot tables.
+
+## 100k TCP `bootstrap-all` Baseline & Debloating Comparison (2026-12-29)
+
+Environment: single host (20 cores / 32 GB RAM) + local PostgreSQL 17.4 + local Redis 7.4.2 + Chronicle Queue 8p (Netty 4 Heap / 4 Direct Arenas + `maxOrder=9` + 8 KiB socket buffers).
+
+- **100k-T1 (idle connections + heartbeats)**: `100,000 / 100,000` connected and authenticated (100%), AUTH P50/P99 `0.6 / 19.0 ms`, `200,000 / 200,000` heartbeats, `bootstrap-all` RSS **`2,842 MB`** (~`19 KB/conn`), Redis `154.3 MB`, 0 swap growth.
+- **100k-T2 (1,000/s × 60s)**: `59,780 / 59,780` (100%), steady 15s-window ACK P99 `19–76 ms`, E2E P99 `79–172 ms`, `bootstrap-all` RSS **`3,248 MB`**, **0 Full GC**, PG exact conservation `60,079 / 60,079` (`dup_seq=0`, HOT updates `99.90%–100%`).
+
+### Per-Message Redis Cost Before vs After Debloating (1,000/s × 20s Audit)
+
+| Scenario | Total Commands (`cmds/msg`) | `EVALSHA` (`/msg`) | Redis CPU (`µs/msg`) | Ephemeral `idem:*` Keys (20s) | ACK P99 | E2E P99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **With `CHAT_DELIVERY`** | `59.04 →` **`17.92`** (**-69.6%**) | `12.96 →` **`2.94`** (**-77.3%**) | `227.7 →` **`59.6`** (**-73.8%**) | `~220,000 →` **`0`** (**-100%**) | `4.6 →` **`2.0 ms`** | `29 →` **`19 ms`** |
+| **Send/Recv Only (no `CHAT_DELIVERY`)** | `47.39 →` **`12.34`** (**-74.0%**) | `10.07 →` **`2.06`** (**-79.5%**) | `137.5 →` **`30.6`** (**-77.7%**) | `~150,000 →` **`0`** (**-100%**) | — | — |
+
+### 2,000 → 5,000 msg/s Stepped Load Before vs After (2,000 Connections, Full `CHAT_DELIVERY`)
+
+- **Before**: Delivery capped at `~2,950/s` (single-threaded Redis saturated at `233,369 ops/s`); at 5,000/s E2E P99 spiked to `23,300 ms` with sustained backlog.
+- **After**: **100% pass across all tiers** (`419,980 / 419,980` accepted / delivered / self-synced / receipted; `missing=0`, `dup=0`, `ooo=0`, `err=0`); overall ACK **P50 `0.7 ms` / P99 `6.9 ms`**, overall E2E **P50 `18 ms` / P99 `48 ms` / Max `125 ms`**; **5,000/s steady-window E2E P99 `50–62 ms`** (**380×** lower), Redis peak `75,676 ops/s` (26% CPU, constant `13 MB` RSS), JVM ~`5/20` cores, PostgreSQL `<1/20` core (`429,980 / 429,980` conserved, `dup_seq=0`, HOT updates `99.81%–99.86%`).
+
+### Hot-Path Resource Budget Baseline
+
+| Budget Item | Cap | Measured After Debloating |
+| --- | ---: | ---: |
+| New ephemeral Redis keys per message | `0` (no per-message `idem:*` keys) | `0` |
+| Direct chat Redis commands (no `CHAT_DELIVERY`) | `≤ 14 cmds/msg` | `12.34 cmds/msg` |
+| Direct chat Redis commands (with `CHAT_DELIVERY`) | `≤ 20 cmds/msg` | `17.92 cmds/msg` |
+| `CHAT_DELIVERY` rows written to `im_control_event` | `0` rows | `0` rows |
 
 ## P1 Hotspot, Normal Group, and Supergroup Benchmarks (6 Microservices, PostgreSQL + Kafka, 2026-12-28)
 

@@ -4,24 +4,22 @@
 
 ---
 
-## 一、`INGRESS` 跨会话微批流水线与 Inbox 租约
+## 一、`INGRESS` 跨会话微批流水线与历史库原子幂等
 
 `IngressEventListener` 以 `batch=true, batchSize=500, groupByKey=false` 消费 `TopicNames.INGRESS`（生产者按 `ConversationIdUtil.buildIngressPartitionKey` 路由规范持久身份至同一分区），整批执行：
 
 ```mermaid
 flowchart TD
-    B["Kafka 批拉取 (≤500)"] --> F["过滤 null & 按 serverMsgId 去重保留原始下标"]
+    B["Kafka 批拉取 (≤500)"] --> F["过滤 null & 批内按 serverMsgId / 业务三元组去重保留原始下标"]
     F --> P["群发送权限批量校验 (含已提交重放识别)"]
-    P --> C["批量 claim IngressMessageInboxStore 租约"]
-    C --> H["MessageHistoryRepository.commitBatch (锁序列表 → 判重/指纹 → 分号 → 历史/映射/附件同事务提交)"]
+    P --> H["MessageHistoryRepository.commitBatch (锁序列表 → 判重/指纹 → 分号 → 历史/映射/附件同事务提交)"]
     H --> V["维护会话视图 + 推进热 maxSeq/未读 + publishBatch(DELIVERY / GROUP_FANOUT / SEQ_NUDGE)"]
-    V --> Done["全部发布 ACK 后 completeBatch 完成 inbox"]
 ```
 
 ### 核心一致性不变量
 1. **权限零越权与重放不回退**：群消息按 `(groupId, unique senderIds)` 批量校验成员与禁言态；被现行权限拒绝但命中同指纹已提交映射的重放恢复原快照与原 `membershipVersion`，未命中则经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7` 并尽力直推 `ContentType=7004` 向发送方收敛，随后（及指纹冲突场景）通过 `CommitBatchOutcome` 迭代恢复前缀并精确抛出 `BatchMessageProcessingException(earliestOriginalIdx)` 仅隔离毒消息入 `.DLT`。
-2. **历史事务先提交后可见**：`commitBatch` 事务未提交时禁止推进任何热水位、会话视图或下游投递；事务提交后经 `runPostCommitPipeline` 更新热状态并编排下游，若因后续发布失败释放 inbox 租约重放，`commitBatch` 命中原映射直接恢复原 `seq`、快照与原版本，不分配第二号。
-3. **重放免疫**：`IngressMessageInboxStore` 维护单消息单 key Lua 租约（集群 180s TTL），配合历史库唯一键、`payloadFingerprint` 校验与 `postoffice` 投递去重实现端到端精确幂等。
+2. **历史事务先提交后可见**：`commitBatch` 事务未提交时禁止推进任何热水位、会话视图或下游投递；事务提交后经 `runPostCommitPipeline` 更新热状态并编排下游，若因后续发布失败触发消费重试，`commitBatch` 命中原映射直接恢复原 `seq`、快照与原版本，不分配第二号。
+3. **重放免疫**：持久消息由历史库本地事务 `MessageHistoryRepository.commitBatch` 唯一裁决（唯一键与 `payloadFingerprint` 校验），配合 `advanceUserMaxSeq` seq-aware 幂等与 `postoffice` 投递去重实现端到端精确幂等。
 
 ---
 
@@ -65,13 +63,13 @@ flowchart TD
 
 | 故障窗口 | 恢复策略与不变量 |
 | --- | --- |
-| Broker ACK 丢失 | 客户端沿用原 `clientMsgId` 重试；确定性 `serverMsgId` 与 `send-inbox` / 历史映射去重 |
+| Broker ACK 丢失 | 客户端沿用原 `clientMsgId` 重试；确定性 `serverMsgId` 与历史映射去重 |
 | 历史事务失败 | 事务回滚，不推进热水位、不发布持久投递；保留消费位点重试 |
-| 历史已提交、下游发布失败 | 释放未完成 inbox 租约并重放；`commitBatch` 命中原映射复用原 `seq`/快照/`membershipVersion`，下游按稳定身份幂等 |
+| 历史已提交、下游发布失败 | 保留消费位点重放；`commitBatch` 命中原映射复用原 `seq`/快照/`membershipVersion`，下游按稳定身份幂等 |
 | 下游已发布、消费位点未提交 | 允许重放产生重复投递事件（由 `postoffice` 投递去重吸收），禁止重复历史或重复未读累加 |
 | 确定性毒消息（结构非法 / 异指纹冲突 / 权限拒绝） | 先完成健康前缀，再由 `VerifiedDeadLetterPublishingRecoverer` 确认写入 `.DLT` 后越过并回拨后缀 |
 | 系统性依赖故障（DB / Redis / Dubbo 不可用） | 有界重试后暂停受影响分区（`pausePartition`），保留精确恢复位点等待恢复 |
-| Redis 故障或 inbox 租约过期 | 不以 Redis 缓存作为历史事实；历史库唯一键与 `payloadFingerprint` 为最终裁决 |
+| Redis 故障或缓存淘汰 | 不以 Redis 缓存作为历史事实；历史库唯一键与 `payloadFingerprint` 为最终裁决 |
 | Kafka 重平衡 | 旧消费者在途事务与新消费者重放交错时，依靠数据库序列表锁与映射唯一键防止重复分号 |
 | 历史库主从切换 | 读视图以同一存储 `findCommittedMaxSeq` 为上界，不回退已提交水位 |
 

@@ -141,7 +141,7 @@ sequenceDiagram
 当陈旧的 Redis `conv:view_ready` 令牌导致某条会话视图漏建时，同步入口依据数据库持久事实自动补齐：
 
 1. **按原始主键顺序有界续扫**：从每用户持久检查点读取位置，按 `(user_id, conversation_id)` 扫描同步点，单次请求硬限 **最多 2 页、每页 200 条（最多 400 原始项）、最多 200 个补建候选**，尾部回绕确保游标前新增项最终可达。
-2. **补建判定与并发隔离**：先批查已有视图，仅保留 `max_seq > max(deleted_seq, min_seq)` 或 `deleted_seq > 0` 且热 `uc:max` 超界的缺失项；补建事务前执行实时权限与 `NORMAL_GROUP` 校验，事务内通过 `syncPointRepository.lockByKeys` 锁行复核删除/清空边界后条件写入视图与 `INSERT` 版本日志。
+2. **补建判定与并发隔离**：先批查已有视图，仅保留 `max_seq > max(deleted_seq, min_seq)` 或 `deleted_seq > 0` 且热 HASH `uc:s:<userId>:<conversationId>`（字段 `m`）超界的缺失项；补建事务前执行实时权限与 `NORMAL_GROUP` 校验，事务内通过 `syncPointRepository.lockByKeys` 锁行复核删除/清空边界后条件写入视图与 `INSERT` 版本日志。
 3. **检查点独立提交**：各页补建事务先提交，全部处理完成后再至多执行一次 revision CAS 推进检查点；补建异常直接中断并保留原位置，崩溃重放幂等不改写已有配置、不重复追加 `INSERT`。
 
 ---
@@ -167,7 +167,7 @@ flowchart TD
 - **共享拉取预算（`MessagePullBudget`）**：`ConversationSyncServiceImpl.pullMessagesBySeqRanges` 与 `postmaster` 复用 `common-core` `MessagePullBudget` 执行统一字节估算（`256 + content + attr`）与续拉裁剪，确保跨模块预算边界完全一致。
 - **唯一可见水位真源（`ConversationVisibilityResolver`）**：
   - 所有读路径严禁读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，必须经 `publishedMaxSeq` 钳制防止暴露未提交空洞；状态 ACK 热路径（`CHAT_DELIVERY` / `CHAT_READ`）通过 `resolveAckWatermark` 直读 Redis 热水位，跳过冗余 `sync_point` 查库。
-  - **超级群（`SUPER_GROUP`）无行支持**：忽略陈旧个人 `uc:max` / `sync_point.max_seq` 与遗留 `uc:unread`，直接按 `group_member_epoch` 可见版本区间校验 `conv:pubState`（未命中或越界时回源 `MessageHistoryQueryService.findMaxPersistedSeq/Batch`），活跃超级群成员即使无持久化 `UserConversation` 行亦可正常查询水位、补拉历史、推进已读与送达。
+  - **超级群（`SUPER_GROUP`）无行支持**：忽略陈旧个人 `uc:s:<userId>:<conversationId>`（字段 `m`/`u`）/ `sync_point.max_seq`，直接按 `group_member_epoch` 可见版本区间校验 `conv:pubState`（未命中或越界时回源 `MessageHistoryQueryService.findMaxPersistedSeq/Batch`），活跃超级群成员即使无持久化 `UserConversation` 行亦可正常查询水位、补拉历史、推进已读与送达。
 - **精确未读与冷回算防击穿（`getConversationReadSnapshots`）**：
   - 普通会话优先读热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时，单次请求最多将 **20 个冷会话** 合并为一次 `MessageHistoryQueryService.countUnreadMessagesBatch`（禁重试）精确回算并 CAS 回填热状态。
   - `SUPER_GROUP` 跳过 `warmUnreadState`，按成员可见版本区间直接走批量精确未读统计。

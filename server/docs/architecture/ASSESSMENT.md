@@ -87,9 +87,24 @@ flowchart LR
 | Kafka 调度 + 历史事务定序 | **保留** | 分离可靠接入调度与最终持久化裁决；`commitBatch` 本地事务为唯一序号与内容真相源 |
 | `postmaster` 无状态部署 | **保留** | 无本地权威状态，简化水平扩缩、重启与故障切换 |
 | 物理 Channel Leader / 内存权威 `seq` / 自研 Raft | **不采用** | 与历史事务定序模型重复，显著增加选主、脑裂与一致性维护成本 |
-| 跨会话微批、分级群扩散与 Redis Inbox | **保留** | 兼顾常规吞吐与普通群/超级群差异化扩散，以实测瓶颈决定后续演进 |
+| 跨会话微批、分级群扩散与历史库幂等 | **保留** | 移除按消息粒度的 Redis `send-inbox` / `ingress-inbox` / `delivery-dedup` 临时键；由 `postmaster` `commitBatch` + `im_message_idempotency` 唯一裁决幂等与冲突，`postoffice` 进程内 `LocalDeliveryDedupStore` 去重 |
+| `DELIVERY_ADVANCED` 微批直推 | **保留** | 退出 `im_control_event` Outbox，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；权威送达水位由 `uc:delivered:*` 与 `im_user_conversation_delivery_state` 保存，离线发件人通过会话同步收敛 |
 | Transactional Outbox / 热点隔离 | **条件性** | 先实测提交后耗时、锁等待与 `INGRESS` lag；缺乏瓶颈证据前不提前引入 |
 | 物理历史分片 / 在线 Logical Slot 扩分区 | **按需演进** | 优先验证 PostgreSQL 单集群与分区/Citus 容量，再决定是否实施跨分片路由或在线迁移协议 |
+
+### 状态与链路治理铁律
+
+1. **四层状态归属模型**：
+   - **L0 连接/进程本地态**：如 `connectionId` 级投递去重，严禁写入 Redis。
+   - **L1 集群路由与会话热态**：采用单槽紧凑 Key/Hash（如 `uc:s:<uid>:<cid>`），禁止按消息线性新增 Key。
+   - **L2 持久权威真相源**：主存储 `im_message_history`、`im_message_idempotency`、`im_user_conversation_delivery_state` 等。
+   - **L3 跨节点低频协调态**：登录 lease、Token 撤销、定时任务锁，严禁放入每条普通消息同步必经路径。
+2. **唯一幂等裁决点**：持久消息幂等与指纹冲突由 `postmaster` 历史库事务内 `im_message_idempotency`（配合确定性 `serverMsgId`）唯一裁决；严禁在网关或消费端叠加热路径分布式两阶段租约状态机。
+3. **数据面与控制面语义三分法**：
+   - **持久消息流**：历史事务 + `DELIVERY` / `OFFLINE_PUSH`。
+   - **必达控制事件 Outbox**：`im_control_event`，仅用于撤回、踢人、ACK 后群拒收、会话删除等不可丢状态跃迁。
+   - **单调状态水位**：`CHAT_DELIVERY`、`CHAT_READ`、超级群 `SEQ_NUDGE`，只维护最新单调水位 + 在线尽力微批直推 + 离线同步收敛，严禁写入 `im_control_event` Outbox。
+4. **热路径资源预算红线**：每消息新增 Redis 临时 Key 为 `0`；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`（实测 `12.34`）；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`（实测 `17.92`）；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行。
 
 ---
 
@@ -105,10 +120,19 @@ flowchart LR
 | 消息上行 / 投递 | 2k–5k msg/s 上行 / 1w–5w delivery/s | `postmaster` 6–8 副本（`ingress`/`group-fanout` 各 64 分区），`postman` 8–16 副本（`delivery` 128 分区），集群配置中各监听器默认并发 8 |
 | 离线推送 | 3k–15k push/s（~30% 离线） | `postbox` 4–8 副本（`offlinepush` 64 分区，监听器并发 8），[每实例单厂商默认 64 个许可](../../infra/config/src/main/resources/modules/postbox.yml#L17) |
 | 控制面与业务 | 5w/s 重连风暴 / 1w–3w 控制事件/s | `postdesk` 6–16 副本，`postbook` 6–16 副本，`postdepot` 4–12 副本，`ControlEventDeliveryScheduler` 16 桶并发批处理 |
-| Redis Cluster | 28–38 GB 活跃内存（`uc:*` ~18 GB + 送达/路由/去重） | 建议 64–96 GB 级 Redis Cluster（6–8 主分片 × 16 GB，全仓零 `CROSSSLOT`） |
+| Redis Cluster | 约 12–18 GB 活跃内存（`uc:s:<userId>:<conversationId>` 单 HASH 合并 `r`/`m`/`u` + 送达/路由；单消息零临时 `idem:*` 键） | 建议 32–64 GB 级 Redis Cluster（全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)）；扩展存储引擎按对应分片/分区基线部署 |
 
-**实测边界**：当前已完成单机 10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T5 普通群（500 人 `9,963 delivery/s`）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+**实测边界**：当前已完成单机 **100,000 TCP** `bootstrap-all` 摸底压测（1,000/s E2E P99 `79–172ms`）、**50,000 TCP** 全本地 6 微服务（2,000/s E2E P99 `187ms`）、架构减负后 **2,000→5,000 msg/s 含完整 `CHAT_DELIVERY` 阶梯**（`419,980 / 419,980` 100% 守恒，5,000/s 稳态 E2E P99 `50–62ms`，Redis 峰值 `75,676 ops/s` / RSS `13 MB`）、10,000 TCP 双模式阶梯、T4 30 分钟持续高负载（2,000/s）、T5 普通群（500 人 `9,963 delivery/s`）、T6 超级群（5,000 人）、T7 热点会话（50%/90%）、T8 混合业务、T9 1w 重连风暴、T10 故障恢复、P0-2 ACK 后群拒收收敛及分布式集群 Chaos 演练（详见 [BENCHMARKS.md](BENCHMARKS.md)）；独立多机 Linux Epoll 10w–30w/1M 混合长压待生产硬件环境验收。
+
+### 热路径资源预算基线
+
+| 预算项 | 上限 | 减负后实测 |
+| --- | ---: | ---: |
+| 单消息新增临时 Redis Key | `0` 个（禁止按消息线性写入 `idem:*` 临时键） | `0` 个 |
+| 单聊纯收发 Redis 命令 | `≤ 14 cmds/msg` | `12.34 cmds/msg` |
+| 含 `CHAT_DELIVERY` Redis 命令 | `≤ 20 cmds/msg` | `17.92 cmds/msg` |
+| `CHAT_DELIVERY` 写入 `im_control_event` 行数 | `0` 行 | `0` 行 |
 
 ---
 

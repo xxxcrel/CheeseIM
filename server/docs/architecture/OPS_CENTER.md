@@ -374,9 +374,9 @@ public @interface RuntimeTunable {
 ### 6.3 消息内容过滤引擎（`BLOCK` / `MARK`）
 
 1. **精确挂载位置与幂等交互**：
-   挂载于 `common-core` `MessageSendPipeline.prepareSend` 中：**位于 `MessageSendInboxStore.claim` 的 `ACCEPTED` / `IN_PROGRESS` 幂等短路返回之后、`checkMessagePermission`（Dubbo 权限查询）之前**，且始终在业务/prepare 执行池运行（**严禁在 Netty EventLoop I/O 线程做文本归一化与匹配**）：
-   - 已成功受理过的 `clientMsgId` 重试：直接命中前置 `claim.status == ACCEPTED` 原样返回历史成功结果，不受后续新发布过滤规则翻案；
-   - 新消息命中 `BLOCK`：与既有 `checkMessagePermission` 拒绝路径完全一致——立即调用 `messageSendInboxStore.release(inboxKey, ownerToken)` 释放幂等占位、清空 `serverMsgId`，返回 `ErrorCode.MSG_CONTENT_BLOCKED(1011, "消息内容命中限制策略")`（不分配 `seq`、不写 `INGRESS`）。若后续规则下线，客户端使用相同或新 `clientMsgId` 均可正常重发；
+   挂载于 `common-core` `MessageSendPipeline.prepareSend` 中：**位于 `checkMessagePermission`（Dubbo 权限查询）之前**，且始终在业务/prepare 执行池运行（**严禁在 Netty EventLoop I/O 线程做文本归一化与匹配**）：
+   - 已成功受理过的 `clientMsgId` 重试：由 `postmaster` 历史库事务内 `im_message_idempotency`（配合确定性 `serverMsgId`）唯一裁决幂等返回，不受后续新发布过滤规则翻案；
+   - 新消息命中 `BLOCK`：与既有 `checkMessagePermission` 拒绝路径一致——返回 `ErrorCode.MSG_CONTENT_BLOCKED(1011, "消息内容命中限制策略")`（不分配 `seq`、不写 `INGRESS`）。若后续规则下线，客户端使用相同或新 `clientMsgId` 均可正常重发；
    - 命中 `MARK`：正常放行发送，并将脱敏命中元数据 `{serverMsgId, conversationId, senderId, ruleId, occurredAtMs}` 非阻塞 `offer` 至本地有界队列（容量 `4096`），后台批量写入 Redis Stream `ops:filter:marked`（`MAXLEN ~ 50000`）。**明确契约**：`MARK` 为尽力而为（best-effort）风控线索采样，队列满丢弃时累加 `cheeseim_ops_mark_dropped_total` 并触发告警，不承担强合规审计职责。
 2. **规则规模与性能边界**：
    - `KEYWORD`：统一经 NFKC 归一化、转小写与去零宽字符后，由单棵不可变 Aho-Corasick 自动机单次线性扫描（支持 `≤ 10,000` 条关键词，1KB 文本 `P99 < 200µs`）；

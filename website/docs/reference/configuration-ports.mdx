@@ -33,12 +33,11 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 | `cheeseim.postoffice.business.auth-threads` / `auth-queue-capacity` | `64` / `8000` | 独立 `authExecutor` 并发与队列上限 |
 | `cheeseim.postoffice.business.status-threads` | `clamp(CPU * 4, 16, 128)` | 独立 `statusExecutor` 并发线程数（默认值 `0` 时按核心数自适应） |
 | `cheeseim.postoffice.send-permission-cache.ttl-ms` | `15000` | 网关发送权限短 TTL L1 放行缓存（ms） |
-| `cheeseim.message-send-inbox.ttl-seconds` / `cheeseim.ingress-inbox.ttl-seconds` | `180` / `180` | 集群高吞吐缩短按消息粒度 Redis 幂等租约 TTL（远期唯一性由历史库唯一索引兜底） |
-| `cheeseim.push-state.ttl-seconds` / `cheeseim.delivery.dedup.ttl-seconds` | `300` / `120` | 集群离线推送状态与在线投递去重 Redis TTL（s） |
+| `cheeseim.push-state.ttl-seconds` | `300` | 集群离线推送状态 Redis TTL（s）；`postoffice` 在线投递去重已迁回进程内 `LocalDeliveryDedupStore`（零 Redis） |
 | `cheeseim.postoffice.login-lease.enforce` | `true` | 集群强制启用登录租约保护 |
 | `CHEESEIM_NODE_ID` | 集群网关必填 | `postoffice` 使用稳定节点 ID，Helm 通过 Pod 名注入 |
 | `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | 对齐普通群 500 人上限，全员走单页内存快路径 |
 | `cheeseim.delivery.super-group.nudge-threads` | `16` | 超级大群水位提示异步池线程数 |
 | `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `postbox` 单厂商并发信号量舱壁 |
 | `cheeseim.storage.postgres.prepare-threshold` | `0` | 集群适配 PgBouncer Transaction Pooling |
-| `cheeseim.queue.consumer.max-attempts` | `6` | 与 `ingress-inbox`（15s）/ `group-fanout`（20s）租约窗口匹配 |
+| `cheeseim.queue.consumer.max-attempts` | `6` | 与 `group-fanout`（20s）租约窗口匹配；`INGRESS` 幂等由批内去重与历史事务 `commitBatch` 唯一裁决 |

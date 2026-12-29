@@ -233,14 +233,14 @@ sequenceDiagram
 
 ### 7.2 Downstream delivery deduplication and asynchronous finalization with `DeliveryWriteFinalizer`
 
-`OnlineDispatcherImpl`, `RedisDeliveryDedupStore`, and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
+`OnlineDispatcherImpl`, in-process bounded atomic dedup `LocalDeliveryDedupStore` (zero Redis access, as `connectionId` lives strictly within a single process/connection lifetime), and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant PMN as postman / DirectPush
     participant OD as OnlineDispatcherImpl
-    participant DEDUP as RedisDeliveryDedupStore (L1 + Redis 120s)
+    participant DEDUP as LocalDeliveryDedupStore (in-process bounded atomic dedup)
     participant EL as Netty EventLoop (Socket)
     participant FIN as DeliveryWriteFinalizer (dedicated completion pool)
 

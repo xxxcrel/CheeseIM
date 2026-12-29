@@ -98,10 +98,10 @@ flowchart TD
 ### 2.2 异步发送与投递完成池
 
 1. **上行发送两段池（`GatewayMessageSender`）**：
-   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 Redis `send-inbox` 抢占与 `postbook` 权限查询。
-   - `completionExecutor`（`postoffice-send-completion-*`）：默认 `max(4, CPU * 2)` 线程 / `50,000` 队列，负责 Broker ACK 后的 `markAccepted` / `release` 状态确认，避免阻塞队列 producer I/O 线程。
+   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 `postbook` 权限查询与载荷指纹/确定性 `serverMsgId` 计算（零按消息 Redis 抢占）。
+   - `completionExecutor`（`postoffice-send-completion-*`）：默认 `max(4, CPU * 2)` 线程 / `50,000` 队列，负责 Broker ACK 后的异步收口，避免阻塞队列 producer I/O 线程。
 2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
-   - 默认 `max(8, CPU * 2)` 线程 / `50,000` 队列，所有 `OnlineDispatcherImpl` 写入回执的 Redis 去重 `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待。
+   - 默认 `max(8, CPU * 2)` 线程 / `50,000` 队列，所有 `OnlineDispatcherImpl` 写入回执的进程内 `LocalDeliveryDedupStore` `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待。
 
 ### 2.3 连接级背压与 `inEventLoop` 线程切回
 
@@ -120,7 +120,7 @@ flowchart TD
 | **在线路由心跳续约** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **路由存活续期**：维持设备所在网关节点路由 TTL，避免客户端在线却误走离线推送 | 4 分片批刷 + `stageFullRefreshIfDue` 全量兜底 |
 | **全局登录 Lease 续约** | `LoginLeaseHeartbeatBuffer` | Redis 全局登录 Lease（`generation` 围栏） | **登录排他租约**：证明该连接当前仍合法占有“某账号在某端的唯一登录权”，支持跨节点同端互斥 | 续租返回 `FENCED`/`MISSING` 时按 `generation` 物理踢线 |
 
-> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线中的 `send-inbox` 租约则是**单条消息在入队前的临时排他执行权**（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
+> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线不再维护按消息 Redis 抢占租约，幂等与冲突统一由 `postmaster` 历史库 `im_message_idempotency` 唯一裁决（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
 
 ```mermaid
 flowchart TD

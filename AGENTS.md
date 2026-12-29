@@ -111,6 +111,9 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 | 在 `MessageSendPipeline` / `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
 | 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
 | 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递优先经 `NettyGatewayPushTransport` 按 node 直推，`OnlineDispatcher` 仅作降级 |
+| 将进程本地生命周期状态写入 Redis | `connectionId` 级投递去重等属于 L0 本地态，入 Redis 会按连接/消息线性放大内存与命令数 |
+| 为每条消息叠加热路径分布式租约或线性创建 `idem:*` 临时键 | 持久消息幂等与指纹冲突由 `postmaster` 历史库事务内 `im_message_idempotency` 唯一裁决 |
+| 将单调送达水位写入 `im_control_event` Outbox | `CHAT_DELIVERY`、`CHAT_READ`、超级群 `SEQ_NUDGE` 只维护最新单调水位 + 在线尽力微批直推 + 离线同步收敛 |
 
 ## 9. 验证命令速查
 

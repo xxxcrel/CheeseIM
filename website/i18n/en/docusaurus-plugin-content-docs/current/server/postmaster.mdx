@@ -17,11 +17,9 @@ Within the seven-service split, `postmaster` makes the durable-state decisions b
 
 | Core component | Responsibility boundary |
 | --- | --- |
-| `IngressEventListener` | Consumes `INGRESS` (`batchSize=500, groupByKey=false`), coordinating deduplication, aggregated group authorization, policy routing, iterative `CommitBatchOutcome` conflict recovery, and `runPostCommitPipeline` orchestration |
+| `IngressEventListener` | Consumes `INGRESS` (`batchSize=500, groupByKey=false`), coordinating in-batch deduplication, aggregated group authorization, policy routing, iterative `CommitBatchOutcome` conflict recovery, and `runPostCommitPipeline` orchestration (`IngressInboxCoordinator` / `IngressMessageInboxStore` consumer-side Redis two-phase leases removed) |
 | `IngressSendRejectionNotifier` | Converges deterministic post-ACK group send rejections: persists `ControlEventType=7 (MESSAGE_SEND_REJECTED)` first, then best-effort pushes `CHAT_RECV(content_type=7004)` online, strictly skipping already-committed history replays |
-| `IngressInboxCoordinator` | Centralizes batch `claim` operations on `IngressMessageInboxStore`, `CONFLICT` prefix retention and suffix release, re-entry after waiting for active leases, and exception-safe cleanup |
-| `ConversationViewReadyCoordinator` | Coordinates one-to-one batch and normal-group `conv:view_ready` probe reservations (`P:*`), concurrent deletion protection with `DEL:*`, and CAS readiness writes |
-| `IngressHotStateUpdater` | Maintains seq-aware hot unread increments for one-to-one messages, triggers asynchronous persistence through `UserMaxSeqPersistenceWriter`, and advances group conversation publication progress |
+| `IngressHotStateUpdater` | Maintains seq-aware idempotent hot unread increments (`advanceUserMaxSeq`), triggers asynchronous persistence through `UserMaxSeqPersistenceWriter`, and advances group conversation publication progress |
 | `IngressPostCommitFanoutCoordinator` | After transaction commit, aggregates `DELIVERY` publication (one-to-one/notifications), `GROUP_FANOUT` publication (normal groups), or triggers `SuperGroupSeqNudgeService` (supergroups) |
 | `GroupFanoutEventListener` | Consumes `GROUP_FANOUT` and pages fanout to `DELIVERY` using the message's original `membershipVersion` intersected with current permissions |
 | `MessageHistoryQueryServiceImpl` | Uses the consistent read-view bound from `findCommittedMaxSeq` to cap history pages, authorize attachments, perform bounded catch-up pulls, and calculate exact unread counts |
@@ -30,8 +28,7 @@ Within the seven-service split, `postmaster` makes the durable-state decisions b
 ```mermaid
 flowchart LR
     MQ["Kafka INGRESS\n(batchSize=500, groupByKey=false)"] --> IEL["IngressEventListener"]
-    IEL --> INBOX["IngressInboxCoordinator\n(claim / wait / release)"]
-    IEL --> HIST["MessageHistoryRepository.commitBatch\n(local transaction row locks + ConversationSeqAllocator)"]
+    IEL --> HIST["MessageHistoryRepository.commitBatch\n(in-batch dedup + local transaction row locks + ConversationSeqAllocator)"]
     HIST --> VIEW["ConversationViewReadyCoordinator\n(P:* probe + DEL:* protection + CAS)"]
     HIST --> HOT["IngressHotStateUpdater\n(hot unread Lua + UserMaxSeqPersistenceWriter)"]
     HIST --> FANOUT["IngressPostCommitFanoutCoordinator"]
@@ -54,7 +51,7 @@ sequenceDiagram
     autonumber
     participant K as Kafka INGRESS
     participant IEL as IngressEventListener
-    participant IB as IngressInboxCoordinator
+    participant IB as In-batch dedup (zero consumer Redis lease)
     participant PB as postbook (authorization / conversations)
     participant DB as History store (commitBatch)
     participant CV as ConversationViewReadyCoordinator

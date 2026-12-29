@@ -59,7 +59,7 @@ sequenceDiagram
 
 ## 2. 五个关键阶段拆解
 
-1. **接入与受理（`postoffice`）**：网关强制用认证会话中的 `userId` 覆写 `senderId`，清空客户端伪造的 `ProtoMessageOptions` 策略位，经 [MessageSendPipeline](/docs/concepts/message-send-pipeline) 完成 `send-inbox` 幂等抢占、权限校验与 `INGRESS` 非阻塞发布，Broker ACK 后返回 `CHAT_SEND_ACK`。
+1. **接入与受理（`postoffice`）**：网关强制用认证会话中的 `userId` 覆写 `senderId`，清空客户端伪造的 `ProtoMessageOptions` 策略位，经 [MessageSendPipeline](/docs/concepts/message-send-pipeline) 完成确定性 `serverMsgId` 与 `payloadFingerprint` 生成、权限校验及 `INGRESS` 非阻塞发布，Broker ACK 后返回 `CHAT_SEND_ACK`（幂等与冲突由 `postmaster` 历史库 `im_message_idempotency` 唯一裁决）。
 2. **入站处理（`postmaster`）**：批量认领 inbox 租约并复核群发送权限，持久消息按规范会话 ID 分区。若已获 `BROKER_ACCEPTED` 的群消息在缓存窗内失效并被权威权限拒绝（且无已提交历史映射），`postmaster` 持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)` 并尽力直推 `CHAT_RECV(content_type=7004)` 通知发送方收敛为 `failed`。
 3. **历史提交与投递发布（`postmaster`）**：`commitBatch` 将定序、历史、身份映射与附件元数据放在同一事务；提交后准备单聊会话或触发群扩散并发布 `DELIVERY`。
 4. **在线合帧直推（`postman` → `postoffice`）**：`postman` 批量查询目标在线路由快照，按 `gatewayNode` 分组合帧（单帧上限 64 条）直推至目标 `postoffice`。

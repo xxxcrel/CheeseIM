@@ -21,7 +21,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
 | `queue/` | `QueueAdapter` port（含 `sendAsync`/`sendBatch`/`subscribeBatch`）、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
 | `queue/dlt/` | DLT 查询/redrive port 与审计存储契约；Kafka 实现在 infra-queue | `DltOperations`、`DltRedriveAuditStore` |
-| `send/` | 无状态消息发送核心编排管线（`forGateway` 无历史库依赖 / `forDurableRecovery` S2S 远期持久映射恢复；幂等 inbox、权限聚合、异步/同步发布 `INGRESS`） | `MessageSendPipeline`、`IngressMessagePublisher`、`MessageOptionPolicy`、`MessageSendFingerprint` |
+| `send/` | 无状态消息发送核心编排管线（`forGateway` 无历史库依赖 / `forDurableRecovery` S2S 远期持久映射恢复；确定性消息身份、内容过滤、权限聚合、异步/同步发布 `INGRESS`） | `MessageSendPipeline`、`IngressMessagePublisher`、`MessageOptionPolicy`、`MessageSendFingerprint` |
 | `store/auth/` | Token 撤销态存储 port；Redis 实现在 infra-state | `TokenRevocationStore` |
 | `store/route/` | 在线路由存储 port（含 `findByUsers` 批查）与心跳批刷模型；Redis 实现在 infra-state | `OnlineRouteService`、`OnlineRouteHeartbeatWriter` |
 | `store/login/` | 跨节点登录 lease 存储 port；Redis 实现在 infra-state | `LoginLeaseStore` |
@@ -29,8 +29,6 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `store/typing/` | 输入中短 TTL 状态 port；Redis 实现在 infra-state | `TypingStateStore` |
 | `store/sequence/conversation/` | **无状态会话 seq 计算器**（在历史事务锁内按已提交上界分号） | `ConversationSeqAllocator` |
 | `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/unread 热状态与视图就绪令牌） | `ConversationStateStore` |
-| `store/idempotency/message/` | 发送入口 inbox（稳定消息身份、短租约、首次 ACK，供 `MessageSendPipeline` 使用） | `MessageSendInboxStore` |
-| `store/idempotency/ingress/` | postmaster ingress inbox（处理租约与完成状态） | `IngressMessageInboxStore` |
 | `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（由生效存储适配器实现） | `GroupFanoutJobStore` |
 | `concurrent/` | 通用分片异步批量落库执行器、守护线程工厂与分片哈希混合工具 | `ShardedAsyncBatchWriter`、`DaemonThreadFactory`、`HashMix` |
 | `gateway/` | 网关直连 Netty 多路复用客户端（断链/超时分离 + AIMD 限流 + `HALF_OPEN` 单探针）与同 JVM 本地直派装饰器 | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport`、`LocalGatewayDeliveryHandler`、`LocalAwareGatewayPushTransport` |
@@ -77,10 +75,8 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - 缓存写操作必须 `afterCommit` 删 key，避免脏读
 - 业务缓存统一 `StringRedisTemplate` + 显式 JSON 类型，不使用 Java 序列化或 DefaultTyping；具备明确一致性与有界容量约束的短 TTL 热点本地缓存统一复用 `BoundedLocalCache`
 - `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore` 是原子状态接口，不属于通用缓存
-- `MessageSendInboxStore` 是专用状态机，不下沉到通用 `IdempotencyStore`：它需要固定 `serverMsgId/createTime`、载荷冲突检测、执行租约和首次 ACK，不能用简单 `SET NX` 表达
-- `IngressMessageInboxStore` 同样是专用状态机：消费前 `SET NX` 会在崩溃时丢消息，因此必须使用 claim/complete/release；Redis 批量实现不得退化为逐消息网络往返
 - `TokenRevocationStore` 使用单 key Redis HASH 维护用户封禁态、全端/设备吊销水位与单 `jti` 撤销记录，供 `postdesk` 与 `postoffice` 本地验签后零 RPC 校验
-- Redis 多 key 不变量：同一 `(userId, conversationId)` 的 read/max/unread 共享 `uc` tag；tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
+- 用户会话热状态收敛于单 key Redis HASH `uc:s:<userId>:<conversationId>`（字段 `r`/`m`/`u`），天然单槽零 `CROSSSLOT`；其余多 key Lua 的 hash tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
 - 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL 或跨槽 `executePipelined`，统一经 `RedisClusterSafeBatchExecutor` 执行
 
 ## 5. 伸缩性约束（目前）

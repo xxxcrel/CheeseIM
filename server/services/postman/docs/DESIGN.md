@@ -40,7 +40,7 @@ flowchart LR
 
 ## 三、控制事件多桶分片批补偿
 
-已读（`READ_ADVANCED`）、撤回（`MESSAGE_REVOKED`）、单聊送达回执（`DELIVERY_ADVANCED`）与 ACK 后群发送拒绝（`MESSAGE_SEND_REJECTED`）写入持久化 outbox 后，在线直推未覆盖或失败的事件由 `ControlEventDeliveryScheduler` 可靠补偿：
+已读（`READ_ADVANCED`）、撤回（`MESSAGE_REVOKED`）与 ACK 后群发送拒绝（`MESSAGE_SEND_REJECTED`）写入持久化 outbox 后（`DELIVERY_ADVANCED` 已退出 outbox，仅在 `ControlEventDeliveryScheduler` 保留枚举映射以兼容存量记录），在线直推未覆盖或失败的事件由 `ControlEventDeliveryScheduler` 可靠补偿：
 
 1. **分片并发与原子锁**：将 64 个 `cursorShard` 均匀切分为 16 个轮询桶（cluster 默认 `poll-buckets=16`，`poll-interval-ms=500`），每桶独立争抢 Redis 分布式锁（5s TTL + 原子 Lua 释放）；连续空扫执行 `1 → 2 → 4 → 7` 周期指数退避降低闲时 DB 压力。
 2. **全链路批处理**：

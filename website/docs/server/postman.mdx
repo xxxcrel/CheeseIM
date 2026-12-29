@@ -254,7 +254,7 @@ flowchart TD
    - 作为 Dubbo 服务（`retries = 0`）供 `postbook` 与 `postmaster` 直接调用 `dispatch` / `dispatchBatch`。
    - 内部与 `DeliveryEventListener` 共享同一套 `OnlineRouteService` 批查 + `NettyGatewayPushTransport` 按节点合帧直推能力；离线端无需在线补推，由客户端重连后通过控制事件游标接口追赶。
 2. **多桶分片 Outbox 补偿路径（`ControlEventDeliveryScheduler`）**：
-   - `postbook` 与 `postmaster` 将需要可靠收敛的控制事件（`READ_ADVANCED`、`MESSAGE_REVOKED`、`DELIVERY_ADVANCED`、`MESSAGE_SEND_REJECTED`）持久化到 `conversation_control_event` 表（按 64 个 `cursorShard` 分布）。
+   - `postbook` 与 `postmaster` 将需要可靠收敛的控制事件（`READ_ADVANCED`、`MESSAGE_REVOKED`、`MESSAGE_SEND_REJECTED`）持久化到 `conversation_control_event` 表（按 64 个 `cursorShard` 分布）。**`DELIVERY_ADVANCED` 已退出持久化 Outbox**，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推，权威水位由 `uc:delivered:*` 与 `im_user_conversation_delivery_state` 保存，离线发件人经会话同步收敛。
    - 若实时直推因网络抖动或节点切换未能送达在线目标，由 `ControlEventDeliveryScheduler` 周期性分桶补偿并推进至 `DELIVERED`：
 
 ```mermaid

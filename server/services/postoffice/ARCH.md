@@ -15,7 +15,7 @@ TCP/WS 共用 `ProtoClientEnvelope` / `ProtoServerEnvelope`；异步在线投递
 
 TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析前限制 envelope body，并按内容类型限制 content：文本 16 KiB、自定义 64 KiB、富媒体 metadata 32 KiB、其他 32 KiB。所有阈值在 `modules/postoffice.yml` 可通过环境变量覆盖。已读只允许 typed `CHAT_READ`。
 
-`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatSendMessageHandler` 实现 `AsyncMessageHandler`，直接经 `GatewayMessageSender`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`，不注入历史仓储）完成 send-inbox 幂等、单跳 `postbook` 权限聚合与 `QueueAdapter.sendAsync` 非阻塞发布；前置准备与 broker ACK 后的 `markAccepted`/`release` 状态确认分别在独立有界线程池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`）执行，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 `1006 RATE_LIMITED`。全网关协议错误统一经 `GatewayErrorMapper` 输出（TCP 命令 `90` / WS `ProtoServerEnvelope.error`），由 `ErrorMessageResolver` 填充安全英文默认提示。
+`CHAT_SEND` 只允许 TEXT/IMAGE/VOICE/VIDEO/FILE/LOCATION/CUSTOM。网关覆盖 sender/source/platform，并清除 options/serverMsgId/time/status/seq 等服务端字段；客户端不能伪装 SYSTEM/ADMIN、系统通知或改变历史/投递策略。`ChatSendMessageHandler` 实现 `AsyncMessageHandler`，直接经 `GatewayMessageSender`（包装 `common-core` `MessageSendPipeline.sendMessageAsync`，不注入历史仓储）完成前置内容过滤、单跳 `postbook` 权限聚合、确定性 `serverMsgId` 派生与 `QueueAdapter.sendAsync` 非阻塞发布；前置准备与 broker ACK 后的完成回调分别在独立有界线程池（`postoffice-send-prepare-*` / `postoffice-send-completion-*`）执行，再切回通道 EventLoop 回写 `CHAT_SEND_ACK` / `ERROR`，保持 `postoffice` 零数据库依赖。网关接收时间由服务端采集，经 INGRESS 内部队列的 ProtoQueueMessage 传递。单连接在途异步发送受 `max-inflight-sends-per-conn`（默认 16）限制，超限直接返回 `1006 RATE_LIMITED`。全网关协议错误统一经 `GatewayErrorMapper` 输出（TCP 命令 `90` / WS `ProtoServerEnvelope.error`），由 `ErrorMessageResolver` 填充安全英文默认提示。
 
 网关通过 `ImTokenAuthenticator` 本地执行 IM Token HS256 验签（支持 `secret` / `previousSecret` 双密钥平滑轮换）并单次查询 Redis `TokenRevocationStore`，零跨进程认证 RPC。`ProtoAuthRequest` 字段 1 承载 IM Token；同一 `(userId, deviceId, platform)` 在已认证连接上重发 `AUTH` 帧可原地刷新 `jti` 与过期时间。
 
@@ -32,8 +32,8 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
-| `OnlineDispatcherImpl` | `delivery/OnlineDispatcherImpl.java` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；`RedisDeliveryDedupStore` 具备本地 L1 终态短路缓存，集群默认去重 TTL 为 120s |
-| `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有写入回执的 Redis dedup commit/abort 统一在有界专用线程池执行，禁止在公网 Netty EventLoop 上借连或同步阻塞 |
+| `OnlineDispatcherImpl` | `delivery/OnlineDispatcherImpl.java` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；配合 `LocalDeliveryDedupStore` 执行进程内有界原子投递去重（零 Redis 访问） |
+| `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有延迟写入回执的去重终态 commit/abort 统一在有界专用线程池收口，禁止阻塞公网 Netty EventLoop |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
 | `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，本节点走 `LocalKickoffExecutor`，跨节点经 `NodeCommandPublisher` 通过 `GatewayPushTransport.pushKickoff` 直推目标网关 |
 | `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java` | 心跳处理 |
@@ -123,17 +123,14 @@ fencing/TTL。租约内仍存在最长一个复核间隔的撤销窗口，主动
 
 `OnlineDispatcherImpl` 通过 `DeliveryDedupStore` 执行 claim/commit/abort：
 
-- 生产环境注入 `RedisDeliveryDedupStore`，使用单 key Lua 维护短租约 claim 与 delivered 终态：
-  - 跨节点共享：多 postoffice 节点共用同一 Redis，跨节点的重复推送也会被去重
-  - 无界增长问题修复：每个去重记录一个独立 key，TTL 自动回收，与进程生命期无关
-  - Key：`idem:delivery:{serverMsgId}:{userId}:{deviceId|*}`，复用 `RedisKeys.deliveryIdem`
-  - TTL 默认 600 秒（`cheeseim.delivery.dedup.ttl-seconds`），覆盖典型客户端重试窗口
-  - Redis 异常返回 `UNAVAILABLE`，调用方明确失败，禁止当作已投递
+- 生产环境注入 `LocalDeliveryDedupStore`，使用进程内有界并发状态表维护短租约 `IN_PROGRESS` 与 `DELIVERED` 终态（零 Redis 访问）：
+  - 去重粒度为 `(deliveryId, userId, connectionId)`；`connectionId` 为单连接 UUID，仅存活于本网关 JVM 进程生命周期内，进程内去重语义完备且避免全局 Redis 流量与 `DEDUP_UNAVAILABLE` 故障面
+  - 有界防护：默认最大条目上限 `200,000`（`cheeseim.delivery.dedup.max-entries`），结合惰性过期、周期扫描与单飞分批淘汰（优先淘汰 `DELIVERED` 条目），防止无界增长
+  - 租约 TTL 默认 30 秒（`cheeseim.delivery.dedup.claim-ttl-seconds`），送达终态 TTL 默认 600 秒（`cheeseim.delivery.dedup.ttl-seconds`）
 - `ConnectionManager.writeMessageToConnection` 返回真实 `ChannelFuture`；只有 future 成功后才能 commit，失败必须 abort
-- 单次 dispatch 的全部连接共用一个总等待期限（默认 1 秒），不会按设备数线性放大 RPC 超时
+- 单次 dispatch 的全部连接共用一个总等待期限（默认 100ms），不会按设备数线性放大超时
 - 超时返回 `WRITE_PENDING`，由 `DeliveryWriteFinalizer` 在 Netty EventLoop 之外异步提交/释放；线程数和队列均有界，过载时依赖 claim TTL 恢复
 - 测试环境不注入 `DeliveryDedupStore` 时走 NO-OP 放行，由测试用例自行断言期望的推送次数
-- **禁止**把旧的本地 `ConcurrentHashMap.newKeySet()` 重新引入或换另一份本地 Set（根 AGENTS §8、ASSESSMENT P0-5）
 
 ## 7. 改动评估 checklist
 

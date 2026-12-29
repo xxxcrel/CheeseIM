@@ -17,11 +17,9 @@ description: 消息编排中心深度设计：Ingress 批处理与历史事务�
 
 | 核心组件 | 职责边界 |
 | --- | --- |
-| `IngressEventListener` | 消费 `INGRESS`（`batchSize=500, groupByKey=false`），串联去重、群权限聚合、策略路由、`CommitBatchOutcome` 迭代冲突恢复与 `runPostCommitPipeline` 编排 |
+| `IngressEventListener` | 消费 `INGRESS`（`batchSize=500, groupByKey=false`），串联批内去重、群权限聚合、策略路由、`CommitBatchOutcome` 迭代冲突恢复与 `runPostCommitPipeline` 编排（已移除 `IngressInboxCoordinator` / `IngressMessageInboxStore` 消费端 Redis 两阶段租约） |
 | `IngressSendRejectionNotifier` | 收敛 Broker ACK 后的确定性群发送权限拒绝：先持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)`，再尽力在线直推 `CHAT_RECV(content_type=7004)`，绝不对已提交历史映射的重放误触发 |
-| `IngressInboxCoordinator` | 收口 `IngressMessageInboxStore` 批量 `claim`、`CONFLICT` 前缀保留与尾项释放、活跃租约等待重入及异常安全清理 |
-| `ConversationViewReadyCoordinator` | 统一单聊批量与普通群 `conv:view_ready` 探针占位（`P:*`）、`DEL:*` 并发删除防护及 CAS 就绪写回 |
-| `IngressHotStateUpdater` | 维护单聊 seq 感知热未读增量、触发 `UserMaxSeqPersistenceWriter` 异步落库及群会话发布进度推进 |
+| `IngressHotStateUpdater` | 维护单聊 seq-aware 幂等热未读增量（`advanceUserMaxSeq`）、触发 `UserMaxSeqPersistenceWriter` 异步落库及群会话发布进度推进 |
 | `IngressPostCommitFanoutCoordinator` | 事务提交后聚合发布 `DELIVERY`（单聊/通知）、`GROUP_FANOUT`（普通群）或触发 `SuperGroupSeqNudgeService`（超级群） |
 | `GroupFanoutEventListener` | 消费 `GROUP_FANOUT`，按消息原 `membershipVersion` 与现行权限交集分页扩散至 `DELIVERY` |
 | `MessageHistoryQueryServiceImpl` | 基于 `findCommittedMaxSeq` 一致读视图上界钳制，提供历史分页、附件鉴权、有界补拉与精确未读计数 |
@@ -30,8 +28,7 @@ description: 消息编排中心深度设计：Ingress 批处理与历史事务�
 ```mermaid
 flowchart LR
     MQ["Kafka INGRESS\n(batchSize=500, groupByKey=false)"] --> IEL["IngressEventListener"]
-    IEL --> INBOX["IngressInboxCoordinator\n(claim / wait / release)"]
-    IEL --> HIST["MessageHistoryRepository.commitBatch\n(本地事务锁行 + ConversationSeqAllocator)"]
+    IEL --> HIST["MessageHistoryRepository.commitBatch\n(批内去重 + 本地事务锁行 + ConversationSeqAllocator)"]
     HIST --> VIEW["ConversationViewReadyCoordinator\n(P:* 探针 + DEL:* 防护 + CAS)"]
     HIST --> HOT["IngressHotStateUpdater\n(热未读 Lua + UserMaxSeqPersistenceWriter)"]
     HIST --> FANOUT["IngressPostCommitFanoutCoordinator"]
@@ -54,7 +51,7 @@ sequenceDiagram
     autonumber
     participant K as Kafka INGRESS
     participant IEL as IngressEventListener
-    participant IB as IngressInboxCoordinator
+    participant IB as 批内去重 (零消费端 Redis 租约)
     participant PB as postbook (权限 / 会话)
     participant DB as 历史库 (commitBatch)
     participant CV as ConversationViewReadyCoordinator

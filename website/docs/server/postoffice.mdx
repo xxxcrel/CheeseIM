@@ -233,14 +233,14 @@ sequenceDiagram
 
 ### 7.2 下行投递去重与 `DeliveryWriteFinalizer` 异步收口
 
-`OnlineDispatcherImpl` 配合 `RedisDeliveryDedupStore` 与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
+`OnlineDispatcherImpl` 配合进程内有界原子去重 `LocalDeliveryDedupStore`（零 Redis 访问，因 `connectionId` 仅存活于单进程单连接生命周期）与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant PMN as postman / DirectPush
     participant OD as OnlineDispatcherImpl
-    participant DEDUP as RedisDeliveryDedupStore (L1 + Redis 120s)
+    participant DEDUP as LocalDeliveryDedupStore (进程内有界原子去重)
     participant EL as Netty EventLoop (Socket)
     participant FIN as DeliveryWriteFinalizer (专用完成池)
 

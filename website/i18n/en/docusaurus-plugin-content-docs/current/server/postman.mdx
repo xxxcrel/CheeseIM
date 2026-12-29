@@ -251,7 +251,7 @@ flowchart TD
 Read receipts (`CHAT_READ`), delivery receipts (`CHAT_DELIVERY`), recalls (`CHAT_REVOKE`), typing indicators (`CHAT_TYPING`), and supergroup `SEQ_NUDGE` hints flow through `postman` to online devices and **never trigger offline push**:
 
 1. **Real-time hot path (`ControlNotificationDispatcherImpl`)**: Exposed as `@DubboService(retries = 0)` for `postbook` and `postmaster`, sharing the same batched `OnlineRouteService` lookup and `NettyGatewayPushTransport` coalesced push path.
-2. **Sharded outbox compensation (`ControlEventDeliveryScheduler`)**: Persisted outbox events in `conversation_control_event` (`READ_ADVANCED`, `MESSAGE_REVOKED`, `DELIVERY_ADVANCED`, `MESSAGE_SEND_REJECTED`, sharded across 64 `cursorShard`s) are compensated across concurrent buckets whenever real-time dispatch misses or fails transiently:
+2. **Sharded outbox compensation (`ControlEventDeliveryScheduler`)**: Persisted outbox events in `conversation_control_event` (`READ_ADVANCED`, `MESSAGE_REVOKED`, `MESSAGE_SEND_REJECTED`, sharded across 64 `cursorShard`s) are compensated across concurrent buckets whenever real-time dispatch misses or fails transiently. **`DELIVERY_ADVANCED` has exited the persisted outbox** and now uses `DeliveryNotificationBatchDispatcher` 50ms micro-batching with best-effort online direct push; authoritative watermarks live in `uc:delivered:*` and `im_user_conversation_delivery_state`, and offline senders converge via conversation sync.
 
 ```mermaid
 sequenceDiagram

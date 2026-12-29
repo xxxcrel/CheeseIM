@@ -32,7 +32,7 @@ DELIVERY 采用类型化 ProtoQueueMessage 载荷，重投及移除内部重试�
 ## 3. 群投递与去重边界
 
 - 写扩散群消息由 `postmaster` 的 `GroupFanoutEventListener` 按成员切片写入 `TopicNames.DELIVERY`（每条已带成员 `receiverId`），`DeliveryEventListener` 统一按 `receiverId` 投递；超级群走读扩散，不进入 `DELIVERY`。
-- 节点侧在线去重由 `postoffice` 的 `OnlineDispatcherImpl` + `RedisDeliveryDedupStore`（单 key Lua claim/commit/abort）完成，仅当 Netty `ChannelFuture` 写成功时提交。
+- 节点侧在线去重由 `postoffice` 的 `OnlineDispatcherImpl` + 进程本地 `LocalDeliveryDedupStore`（按 `connectionId` 维度去重，不写入 Redis）完成，仅当 Netty `ChannelFuture` 写成功时提交。
 
 ## 4. 配置
 

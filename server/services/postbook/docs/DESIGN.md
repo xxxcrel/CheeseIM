@@ -18,7 +18,7 @@
 
 ### 同步自愈的有界续扫
 
-`syncConversations` 从每用户持久检查点读取扫描位置，按 `(user_id, conversation_id)` 原始同步点索引取最多两页，每页上限 200。每页先批查已有视图，再保留 `max_seq > max(deleted_seq,min_seq)` 或 `deleted_seq > 0` 且热 `uc:max` 超过边界的缺失项，实时权限和普通群类型在补建事务前检查；事务内锁定同步点后仅复核删除/清空水位，再条件创建视图并追加版本日志，不在该事务内重新校验权限或群类型。每请求补建候选最多 200；剩余补建额度约束下一页大小，读取的原始项均处理完成才移动位置。
+`syncConversations` 从每用户持久检查点读取扫描位置，按 `(user_id, conversation_id)` 原始同步点索引取最多两页，每页上限 200。每页先批查已有视图，再保留 `max_seq > max(deleted_seq,min_seq)` 或 `deleted_seq > 0` 且热 `uc:s` 中的 `m` 字段超过边界的缺失项，实时权限和普通群类型在补建事务前检查；事务内锁定同步点后仅复核删除/清空水位，再条件创建视图并追加版本日志，不在该事务内重新校验权限或群类型。每请求补建候选最多 200；剩余补建额度约束下一页大小，读取的原始项均处理完成才移动位置。
 
 扫描完成后至多一次 revision CAS 提交位置；补建失败或热水位读取失败直接中断，检查点保持不变。仓储支持参与调用者事务，当前同步自愈先提交各页视图与版本日志事务，再在所有页处理成功后独立执行检查点 CAS，两者不共享提交；期间崩溃会重放已处理项，不跳过未完成项。并发实例过期 CAS 失败不能覆盖新位置；已有视图的重放不改变个人设置、不追加 INSERT。空页或短页结束一轮并回绕；起点扫描已到尾部时没有续扫位置变化，无需写检查点。
 
@@ -28,14 +28,16 @@
 
 ## 二、送达高水位与已读高水位状态机
 
-`CHAT_DELIVERY`（设备级）与 `CHAT_READ`（用户级）均采用“Redis Lua 单调推进 + 分片异步批落库 + 控制事件 outbox 补偿”架构：
+`CHAT_DELIVERY`（设备级）与 `CHAT_READ`（用户级）均采用“Redis Lua 单调推进 + 分片异步批落库”权威水位模型；控制面通知按单调水位与必达事件分层（`CHAT_DELIVERY` 微批合并尽力在线直推、不写 outbox；`CHAT_READ` 写版本日志与 `control_event` outbox 补偿）：
 
 ```mermaid
 flowchart LR
     ACK["CHAT_DELIVERY / CHAT_READ ACK"] --> Lua["Redis Lua 单调 MAX 水位"]
     Lua -->|乱序旧 ACK| Skip["直接短路返回"]
     Lua -->|水位推进或同水位修复| W1["ShardedAsyncBatchWriter\n15ms 聚合 $max 批量落库"]
-    Lua --> W2["DeliveryNotificationBatchDispatcher /\nReadStateAsyncEventWriter"]
+    Lua -->|CHAT_DELIVERY| DN["DeliveryNotificationBatchDispatcher\n50ms 微批合并最高 deliveredSeq"]
+    DN --> BestEffort["ControlNotificationDispatcher.dispatchBatch\n尽力在线推送 (不写 outbox)"]
+    Lua -->|CHAT_READ| W2["ReadStateAsyncEventWriter"]
     W2 --> Outbox["appendBatch 写入 control_event outbox"]
     Outbox --> Push["ControlNotificationDispatcher.dispatchBatch"]
     Push -->|全部在线受理| Mark["ControlEventDeliveredBatchWriter\n批量标记 DELIVERED"]
@@ -44,7 +46,7 @@ flowchart LR
 
 - **ACK 热路径零冗余查库**：`DeliveryStateServiceImpl` / `ReadStateServiceImpl` 校验访问权走 `ConversationPermissionServiceImpl.canAccess`（免去冗余 `minSeq`/`deletedSeq` 查询），并通过 `ConversationVisibilityResolver.resolveAckWatermark` 直读 Redis 热水位，跳过常规 `sync_point` 查库。
 - **群聊已读零历史扫描**：`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读同步调用 `postmaster` 精确回算未读；**群聊部分已读直接跳过历史块扫描**，交由 `maxSeq - readSeq` 估算与按需快照回算，阻断活跃大群成员已读风暴击穿历史库；群已读通知只同步阅读者本人多端，不广播全群。
-- **单聊送达热点打散与可靠性**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点；写 outbox 异常直接上抛触发 `ShardedAsyncBatchWriter` 退避重试，绝不吞错丢弃离线发件人回执。
+- **单聊送达热点打散与控制面减负**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，并在 50ms 微批窗口内按 `(recipientUserId, deviceId, conversationId)` 仅保留最高 `deliveredSeq` 经 `dispatchBatch` 尽力在线直推发件人；权威水位由 `DeliveryStateStore` 与 `im_user_conversation_delivery_state` 承载，不再写入 `im_control_event` outbox，发件人离线或推送异常直接收敛不重试，离线端重连通过同步收敛最新水位。
 - **写后缓冲停机契约**：全部 `ShardedAsyncBatchWriter`（`ReadSeq` / `DeliverySeq` / `ReadStateAsyncEvent` / `DeliveryNotification` / `ControlEventDelivered`）单 writer 停机等待上限统一收敛为 `5s`，确保多 writer 顺序排空总耗时严格落在 K8s 30s 优雅停机窗口内；`ReadStateAsyncEventWriter` 批内单条 DB 写入失败时对失败子集有限重投（最多 3 次），不静默丢失。
 
 ---

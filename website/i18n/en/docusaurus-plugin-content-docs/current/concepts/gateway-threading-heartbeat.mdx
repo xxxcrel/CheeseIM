@@ -98,10 +98,10 @@ The three pools are isolated by semantics and blocking behavior, so they do not 
 ### 2.2 Asynchronous Send and Delivery Completion Pools
 
 1. **Two uplink send pools (`GatewayMessageSender`):**
-   - `prepareExecutor` (`postoffice-send-prepare-*`): default `max(8, CPU * 4)` threads and a `40,000`-item queue; handles Redis `send-inbox` claims and `postbook` permission lookups.
-   - `completionExecutor` (`postoffice-send-completion-*`): default `max(4, CPU * 2)` threads and a `50,000`-item queue; confirms `markAccepted` / `release` state after Broker ACK and avoids blocking the queue producer I/O thread.
+   - `prepareExecutor` (`postoffice-send-prepare-*`): default `max(8, CPU * 4)` threads and a `40,000`-item queue; handles `postbook` permission lookups and deterministic `serverMsgId` / fingerprint computation (zero per-message Redis claims).
+   - `completionExecutor` (`postoffice-send-completion-*`): default `max(4, CPU * 2)` threads and a `50,000`-item queue; handles async finalization after Broker ACK and avoids blocking the queue producer I/O thread.
 2. **Downlink delivery-finalization pool (`DeliveryWriteFinalizer`):**
-   - Default `max(8, CPU * 2)` threads and a `50,000`-item queue. Redis deduplication `commit` / `abort` for all `OnlineDispatcherImpl` write receipts is finalized here; synchronous waits are forbidden on Netty EventLoop threads.
+   - Default `max(8, CPU * 2)` threads and a `50,000`-item queue. In-process `LocalDeliveryDedupStore` `commit` / `abort` for all `OnlineDispatcherImpl` write receipts is finalized here; synchronous waits are forbidden on Netty EventLoop threads.
 
 ### 2.3 Connection Backpressure and `inEventLoop` Handoff
 
@@ -120,7 +120,7 @@ At million-long-connection scale, directly querying Redis or synchronously calli
 | **Online-route heartbeat renewal** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **Keep route alive:** renew the route TTL for the gateway node hosting a device, preventing offline push while its client is online | Four-shard batch flush plus `stageFullRefreshIfDue` full-refresh fallback |
 | **Global login Lease renewal** | `LoginLeaseHeartbeatBuffer` | Global Redis login Lease (`generation` fence) | **Exclusive login lease:** proves that the connection still legally holds the unique login right for an account on a device; supports same-device exclusion across nodes | If renewal returns `FENCED` / `MISSING`, physically kick the connection using its `generation` |
 
-> **Terminology:** These three connection-level leases govern **local Token-revocation cache validity**, **online-route TTL**, and **cross-node exclusive login ownership**, respectively. The `send-inbox` lease in the send pipeline is **temporary exclusive processing ownership for a single message before enqueueing** (see [Message Send Pipeline Design](/docs/concepts/message-send-pipeline)).
+> **Terminology:** These three connection-level leases govern **local Token-revocation cache validity**, **online-route TTL**, and **cross-node exclusive login ownership**, respectively. The send pipeline no longer maintains per-message Redis claim leases; idempotency and conflicts are adjudicated solely by `postmaster`'s history store `im_message_idempotency` (see [Message Send Pipeline Design](/docs/concepts/message-send-pipeline)).
 
 ```mermaid
 flowchart TD

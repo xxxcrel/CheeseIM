@@ -8,8 +8,8 @@
 
 `infra-state` 面向 Redis Standalone、Sentinel 与 Redis Cluster（16,384 槽）提供统一运行时适配，严格杜绝跨槽 `CROSSSLOT` 与 `openPipeline()` 建连风暴：
 
-- **长度前缀 Base64 `{hashTag}` 规范**：`RedisKeys` 对全部多 key Lua 脚本（`RedisConversationStateStore` 的 `uc:{read,max,unread}` 与 `RedisLoginLeaseStore` 的 `online:lease:v3:{active,meta}`）使用长度前缀编码后的 URL-safe Base64 作为 `{hashTag}`，既保证同一业务实体的多 key 强制落入同一 Cluster slot，又免疫用户输入包含 `{` / `}` 引发的 hash tag 注入。
-- **单 Key Lua 原则**：在线路由、送达高水位、收发幂等收件箱、投递去重、Token 撤销、推送状态机、限流与分布式锁均为单 key Lua 脚本，原生兼容 Redis Cluster。
+- **长度前缀 Base64 `{hashTag}` 规范**：`RedisKeys` 对多 key Lua 脚本（如 `RedisLoginLeaseStore` 的 `online:lease:v3:{active,meta}` 与同设备吊销代际）使用长度前缀编码后的 URL-safe Base64 作为 `{hashTag}`，既保证同一业务实体的多 key 强制落入同一 Cluster slot，又免疫用户输入包含 `{` / `}` 引发的 hash tag 注入。
+- **单 Key Lua 原则**：会话用户状态（单 HASH `uc:s:{uid}:{cid}`）、在线路由、送达高水位、Token 撤销、推送状态机、限流与分布式锁均为单 key Lua 脚本，原生兼容 Redis Cluster。
 - **统一批执行器**：`RedisClusterSafeBatchExecutor.executeByMode` 自动探测运行拓扑——单机/哨兵模式走单连接管道批刷，Redis Cluster 模式绕开不兼容的 `openPipeline()`，直接通过 Lettuce `RedisClusterAsyncCommands` 按 slot 异步扇出并汇总（10s 超时保护）；所有批量 Lua 统一使用 `EVALSHA` + `NOSCRIPT` 自动回退 `EVAL`。
 
 ---
@@ -20,11 +20,9 @@
 | --- | --- | --- | --- | --- |
 | `online:user:v2:{userId}` / `online:session:v1:{sid}` | HASH | `600s` | `RedisOnlineRouteService` | ~1.5–3 GB |
 | `online:lease:v3:{tag}:active` / `:meta` | ZSET + HASH | `180s` | `RedisLoginLeaseStore` | < 1 GB |
-| `uc:read:{tag}` / `uc:max:{tag}` / `uc:unread:{tag}` | STRING | `7d` | `RedisConversationStateStore` | ~18 GB（主项） |
+| `uc:s:{uid}:{cid}`（字段 `r`/`m`/`u`） | HASH | `7d` | `RedisConversationStateStore` | ~6–8 GB（主项） |
 | `conv:maxSeq:{cid}` / `conv:pubState:{cid}` | STRING | `7d` | `RedisConversationStateStore` | < 1 GB |
 | `uc:delivered:{uid}:{did}:{cid}` | STRING | `7d` | `RedisDeliveryStateStore` | ~5 GB |
-| `idem:message-send:*` / `idem:ingress-message:*` | HASH | `180s` | `RedisMessageSendInboxStore` / `RedisIngressMessageInboxStore` | ~1–1.5 GB |
-| `idem:delivery:*` | STRING | `120s`（+ 本地 L1 短路） | `RedisDeliveryDedupStore` | ~2–3 GB |
 | `cheese_im:auth:rev:{tag}` | HASH | `7d`（封禁 `PERSIST`） | `RedisTokenRevocationStore` | < 0.2 GB |
 | `cheese_im:push_state:{serverMsgId}` | HASH | `300s` | `RedisPushStateStore` | ~0.2 GB |
 | `cheese_im:user_device_token:{uid}` / `token_active_time:*` | HASH / STRING | `30d` / `37d` | `DeviceTokenServiceImpl` | ~1 GB |
