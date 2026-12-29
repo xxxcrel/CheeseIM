@@ -42,6 +42,7 @@ import {
   buildGroupConversationId,
   deriveConversationIdFromMessage,
   deriveTargetFromConversationId,
+  isCanonicalDirectConversationId,
   isNotificationConversation,
   isNotificationMessage,
   isRawNotificationJson,
@@ -827,9 +828,14 @@ export class CheeseSyncEngine {
         return m;
       });
       this.appendMessages(conversationId, enriched);
-      const maxPulled = enriched.reduce((m, item) => Math.max(m, item.seq), 0);
-      if (maxPulled > 0) {
-        this.ws.sendDeliveryAck(conversationId, maxPulled);
+      if (isCanonicalDirectConversationId(conversationId, this.session.userId)) {
+        const maxPeerPulled = enriched.reduce(
+          (m, item) => (item.senderId !== this.session!.userId ? Math.max(m, item.seq) : m),
+          0,
+        );
+        if (maxPeerPulled > 0) {
+          this.ws.sendDeliveryAck(conversationId, maxPeerPulled);
+        }
       }
       if (missingSenderIds.length > 0) {
         void this.fetchUserNicknames(missingSenderIds);
@@ -1769,7 +1775,7 @@ export class CheeseSyncEngine {
 
     const isSelf = record.senderId === this.session.userId;
     if (!isSelf) {
-      if (record.seq > 0) {
+      if (record.seq > 0 && isCanonicalDirectConversationId(convId, this.session.userId)) {
         this.ws.sendDeliveryAck(convId, record.seq);
       }
       const isActivelyViewed =

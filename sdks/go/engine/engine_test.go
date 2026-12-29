@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -472,4 +473,267 @@ func TestEngineTypingThrottleAndMemoryOnly(t *testing.T) {
 	if _, ok := eng.ActiveTyping("s:u1:u2"); ok {
 		t.Fatal("expected typing indicator to expire")
 	}
+}
+
+type failingSaveIncomingStore struct {
+	*MemoryStore
+	failErr error
+}
+
+func (s *failingSaveIncomingStore) SaveIncomingWithDeliveryAck(_ MessageRecord, _ *PendingDeliveryAck) (MessageRecord, error) {
+	return MessageRecord{}, s.failErr
+}
+
+func TestMemoryStoreSaveIncomingWithDeliveryAckNilAndEmpty(t *testing.T) {
+	st := NewMemoryStore()
+	cases := []struct {
+		convID string
+		seq    int64
+		ack    *PendingDeliveryAck
+	}{
+		{convID: "g:crew", seq: 1, ack: nil},
+		{convID: "g:mega-100k", seq: 2, ack: &PendingDeliveryAck{}},
+		{convID: "n:u1", seq: 3, ack: nil},
+		{convID: "ng:crew", seq: 4, ack: &PendingDeliveryAck{}},
+	}
+	for _, tc := range cases {
+		saved, err := st.SaveIncomingWithDeliveryAck(MessageRecord{
+			ID:             tc.convID + "-m",
+			ConversationID: tc.convID,
+			Sequence:       tc.seq,
+			ServerMsgID:    tc.convID + "-srv",
+			SenderID:       "u2",
+			Content:        "msg",
+		}, tc.ack)
+		if err != nil {
+			t.Fatalf("SaveIncomingWithDeliveryAck(%s) error = %v", tc.convID, err)
+		}
+		if saved.Sequence != tc.seq {
+			t.Fatalf("saved(%s).Sequence = %d, want %d", tc.convID, saved.Sequence, tc.seq)
+		}
+		msgs, err := st.ListMessages(tc.convID, 0, 10)
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("ListMessages(%s) = %+v, err=%v", tc.convID, msgs, err)
+		}
+	}
+	if acks, err := st.PendingDeliveryAcks(); err != nil || len(acks) != 0 {
+		t.Fatalf("PendingDeliveryAcks() = %+v, err=%v, want empty", acks, err)
+	}
+
+	if _, err := st.SaveIncomingWithDeliveryAck(MessageRecord{
+		ID:             "s-m1",
+		ConversationID: "s:u1:u2",
+		Sequence:       5,
+		ServerMsgID:    "s-srv-5",
+		SenderID:       "u2",
+		Content:        "direct",
+	}, &PendingDeliveryAck{
+		OperationID:    "op-direct-5",
+		ConversationID: "s:u1:u2",
+		DeliveredSeq:   5,
+	}); err != nil {
+		t.Fatalf("SaveIncomingWithDeliveryAck(s:u1:u2) error = %v", err)
+	}
+	acks, err := st.PendingDeliveryAcks()
+	if err != nil || len(acks) != 1 || acks[0].OperationID != "op-direct-5" {
+		t.Fatalf("PendingDeliveryAcks() = %+v, err=%v", acks, err)
+	}
+}
+
+func TestEngineDeliveryAckPolicyNonDirectAndHistoryPull(t *testing.T) {
+	sdk := newFakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{
+			{ConversationID: "s:u1:u2", Title: "u2"},
+			{ConversationID: "g:crew", Title: "Crew"},
+			{ConversationID: "g:mega-100k", Title: "Mega"},
+		},
+		MaxSeqs: map[string]int64{
+			"s:u1:u2":     3,
+			"g:crew":      3,
+			"g:mega-100k": 2,
+		},
+	}
+	sdk.serverMaxSeq["s:u1:u2"] = 3
+	sdk.serverMaxSeq["g:crew"] = 3
+	sdk.serverMaxSeq["g:mega-100k"] = 2
+	sdk.pulledByRange["g:crew"] = []sdktypes.Message{
+		{Sequence: 1, ServerMsgID: "g-1", SenderID: "u2", GroupID: "crew", ChatType: 2, Content: []byte("hist-1"), SendTime: 100},
+		{Sequence: 2, ServerMsgID: "g-2", SenderID: "u3", GroupID: "crew", ChatType: 2, Content: []byte("hist-2"), SendTime: 200},
+		{Sequence: 3, ServerMsgID: "g-3", SenderID: "u2", GroupID: "crew", ChatType: 2, Content: []byte("hist-3"), SendTime: 300},
+	}
+	sdk.pulledByRange["g:mega-100k"] = []sdktypes.Message{
+		{Sequence: 1, ServerMsgID: "mg-1", SenderID: "u2", GroupID: "mega-100k", ChatType: 2, Content: []byte("super-1"), SendTime: 100},
+		{Sequence: 2, ServerMsgID: "mg-2", SenderID: "u3", GroupID: "mega-100k", ChatType: 2, Content: []byte("super-2"), SendTime: 200},
+	}
+	sdk.pulledByRange["s:u1:u2"] = []sdktypes.Message{
+		{Sequence: 1, ServerMsgID: "s-1", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("s-hist-1"), SendTime: 100},
+		{Sequence: 2, ServerMsgID: "s-2", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("s-hist-2"), SendTime: 200},
+		{Sequence: 3, ServerMsgID: "s-3", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("s-hist-3"), SendTime: 300},
+	}
+
+	memStore := NewMemoryStore()
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return memStore, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+
+	// 历史补拉（普通群、超级群、单聊）不得生成 pending delivery ACK 或发送 CHAT_DELIVERY。
+	for _, convID := range []string{"g:crew", "g:mega-100k", "s:u1:u2"} {
+		msgs, err := eng.OpenConversation(context.Background(), convID, 20)
+		if err != nil {
+			t.Fatalf("OpenConversation(%s) error = %v", convID, err)
+		}
+		if len(msgs) == 0 {
+			t.Fatalf("OpenConversation(%s) returned 0 messages", convID)
+		}
+	}
+	sdk.mu.Lock()
+	if len(sdk.ackCalls) != 0 {
+		t.Fatalf("ackCalls after history pull = %+v, want none", sdk.ackCalls)
+	}
+	sdk.mu.Unlock()
+	if pendings, _ := memStore.PendingDeliveryAcks(); len(pendings) != 0 {
+		t.Fatalf("pending acks after history pull = %+v, want empty", pendings)
+	}
+
+	// 实时收到群聊（含跳过缺口补拉）、通知、非规范 s:、以及 s: 自发回显，均不得发 CHAT_DELIVERY。
+	sdk.pulledByRange["g:crew"] = append(sdk.pulledByRange["g:crew"],
+		sdktypes.Message{Sequence: 4, ServerMsgID: "g-4", SenderID: "u2", GroupID: "crew", ChatType: 2, Content: []byte("gap-4"), SendTime: 400},
+	)
+	eng.handleRealtimeMessage("g:crew", sdktypes.Message{
+		Sequence: 5, ServerMsgID: "g-5", SenderID: "u2", GroupID: "crew", ChatType: 2, Content: []byte("live-group-5"), SendTime: 500,
+	})
+	eng.handleRealtimeMessage("g:mega-100k", sdktypes.Message{
+		Sequence: 3, ServerMsgID: "mg-3", SenderID: "u3", GroupID: "mega-100k", ChatType: 2, Content: []byte("live-super-3"), SendTime: 300,
+	})
+	eng.handleRealtimeMessage("n:u1", sdktypes.Message{
+		Sequence: 1, ServerMsgID: "n-1", SenderID: "sys", ReceiverID: "u1", ChatType: 3, Content: []byte("notice"), SendTime: 100,
+	})
+	eng.handleRealtimeMessage("ng:crew", sdktypes.Message{
+		Sequence: 1, ServerMsgID: "ng-1", SenderID: "sys", GroupID: "crew", ChatType: 3, Content: []byte("group-notice"), SendTime: 100,
+	})
+	for _, invalidDirect := range []string{"s:u2:u1", "s:u1:", "s::u2", "s:u1", "s:u2:u3"} {
+		eng.handleRealtimeMessage(invalidDirect, sdktypes.Message{
+			Sequence: 1, ServerMsgID: "inv-" + invalidDirect, SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("bad"), SendTime: 100,
+		})
+	}
+	eng.handleRealtimeMessage("s:u1:u2", sdktypes.Message{
+		Sequence: 4, ServerMsgID: "s-self-4", SenderID: "u1", ReceiverID: "u2", ChatType: 1, Content: []byte("self-echo"), SendTime: 400,
+	})
+
+	sdk.mu.Lock()
+	if len(sdk.ackCalls) != 0 {
+		t.Fatalf("ackCalls for non-direct/self/invalid = %+v, want none", sdk.ackCalls)
+	}
+	sdk.mu.Unlock()
+	if pendings, _ := memStore.PendingDeliveryAcks(); len(pendings) != 0 {
+		t.Fatalf("pending acks for non-direct/self/invalid = %+v, want empty", pendings)
+	}
+
+	// 普通群与超级群必须保留完整落盘、缺口修复、coveredRanges、未读数与会话预览。
+	crewMsgs, _ := memStore.ListMessages("g:crew", 0, 20)
+	if len(crewMsgs) != 5 || crewMsgs[3].Sequence != 4 || crewMsgs[4].Sequence != 5 {
+		t.Fatalf("g:crew msgs after live+gap = %+v, want 5 msgs [1..5]", crewMsgs)
+	}
+	crewCovered, _ := memStore.GetCoveredRanges("g:crew")
+	if len(crewCovered) != 1 || crewCovered[0] != (imsync.SeqInterval{Start: 1, End: 5}) {
+		t.Fatalf("g:crew coveredRanges = %+v, want [{1 5}]", crewCovered)
+	}
+	crewConv, ok, _ := memStore.GetConversation("g:crew")
+	if !ok || crewConv.UnreadCount != 1 || crewConv.LastMessagePreview != "live-group-5" || crewConv.SyncedMaxSeq != 5 {
+		t.Fatalf("g:crew conv = %+v, ok=%v", crewConv, ok)
+	}
+
+	// 合法单聊 s:u1:u2 收到对端实时消息仍须落盘 pending 并发送 CHAT_DELIVERY。
+	eng.handleRealtimeMessage("s:u1:u2", sdktypes.Message{
+		Sequence: 5, ServerMsgID: "s-peer-5", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("peer-5"), SendTime: 500,
+	})
+	sdk.mu.Lock()
+	if len(sdk.ackCalls) != 1 || sdk.ackCalls[0].convID != "s:u1:u2" || sdk.ackCalls[0].seq != 5 {
+		t.Fatalf("ackCalls after direct peer = %+v, want 1 call on s:u1:u2 seq=5", sdk.ackCalls)
+	}
+	sdk.mu.Unlock()
+	if pendings, _ := memStore.PendingDeliveryAcks(); len(pendings) != 1 || pendings[0].ConversationID != "s:u1:u2" || pendings[0].DeliveredSeq != 5 {
+		t.Fatalf("pending acks after direct peer = %+v", pendings)
+	}
+}
+
+func TestEngineReplayPendingDeliveryAcksSkipsNonCanonicalAndWriteFailureNeverAcks(t *testing.T) {
+	sdk := newFakeSDK("u1")
+	memStore := NewMemoryStore()
+	memStore.pendingDeliveryAcks["op-group"] = PendingDeliveryAck{OperationID: "op-group", ConversationID: "g:crew", DeliveredSeq: 9}
+	memStore.pendingDeliveryAcks["op-notif"] = PendingDeliveryAck{OperationID: "op-notif", ConversationID: "n:u1", DeliveredSeq: 2}
+	memStore.pendingDeliveryAcks["op-gnotif"] = PendingDeliveryAck{OperationID: "op-gnotif", ConversationID: "ng:crew", DeliveredSeq: 3}
+	memStore.pendingDeliveryAcks["op-bad-order"] = PendingDeliveryAck{OperationID: "op-bad-order", ConversationID: "s:u2:u1", DeliveredSeq: 4}
+	memStore.pendingDeliveryAcks["op-not-member"] = PendingDeliveryAck{OperationID: "op-not-member", ConversationID: "s:u2:u3", DeliveredSeq: 5}
+	memStore.pendingDeliveryAcks["op-direct-10"] = PendingDeliveryAck{OperationID: "op-direct-10", ConversationID: "s:u1:u2", DeliveredSeq: 10}
+
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return memStore, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("Login() error = %v", err)
+	}
+
+	sdk.mu.Lock()
+	if len(sdk.ackCalls) != 1 || sdk.ackCalls[0] != (ackCall{opID: "op-direct-10", convID: "s:u1:u2", seq: 10}) {
+		t.Fatalf("replayed ackCalls = %+v, want only op-direct-10", sdk.ackCalls)
+	}
+	sdk.mu.Unlock()
+
+	// 登记更新高水位 seq=11 后，旧回执 seq=10 不得清除更新的 pending。
+	eng.handleRealtimeMessage("s:u1:u2", sdktypes.Message{
+		Sequence: 11, ServerMsgID: "srv-11", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("m11"), SendTime: 1100,
+	})
+	pendingsBefore, _ := memStore.PendingDeliveryAcks()
+	var op11 string
+	for _, p := range pendingsBefore {
+		if p.ConversationID == "s:u1:u2" {
+			op11 = p.OperationID
+		}
+	}
+	if op11 == "" {
+		t.Fatalf("expected pending ack for seq=11, got %+v", pendingsBefore)
+	}
+	eng.handleDeliveryUpdate("op-direct-10", sdktypes.DeliveryUpdate{
+		ConversationID: "s:u1:u2",
+		RecipientID:    "u1",
+		DeliveredSeq:   10,
+	})
+	pendingsAfterStale, _ := memStore.PendingDeliveryAcks()
+	found11 := false
+	for _, p := range pendingsAfterStale {
+		if p.OperationID == op11 && p.DeliveredSeq == 11 {
+			found11 = true
+		}
+	}
+	if !found11 {
+		t.Fatalf("older ACK cleared newer pending: %+v", pendingsAfterStale)
+	}
+
+	// 写入失败时绝不能先发送 CHAT_DELIVERY。
+	failSDK := newFakeSDK("u1")
+	failStore := &failingSaveIncomingStore{MemoryStore: NewMemoryStore(), failErr: errors.New("disk full")}
+	failEng := New(failSDK, Config{
+		StoreFactory: func(string) (Store, error) { return failStore, nil },
+	})
+	defer failEng.Logout()
+	if _, err := failEng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("failEng Login() error = %v", err)
+	}
+	failEng.handleRealtimeMessage("s:u1:u2", sdktypes.Message{
+		Sequence: 1, ServerMsgID: "srv-fail-1", SenderID: "u2", ReceiverID: "u1", ChatType: 1, Content: []byte("fail"), SendTime: 100,
+	})
+	failSDK.mu.Lock()
+	if len(failSDK.ackCalls) != 0 {
+		t.Fatalf("write failure sent delivery ack: %+v", failSDK.ackCalls)
+	}
+	failSDK.mu.Unlock()
 }

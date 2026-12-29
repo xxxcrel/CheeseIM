@@ -9,6 +9,33 @@ export function buildDirectConversationId(userA: string, userB: string): string 
   return a <= b ? `s:${a}:${b}` : `s:${b}:${a}`;
 }
 
+/**
+ * 判断会话 ID 是否为规范单聊会话（s:<min>:<max>）。
+ */
+export function isCanonicalDirectConversationId(
+  conversationId: string,
+  selfUserId?: string,
+): boolean {
+  if (!conversationId || !conversationId.startsWith("s:")) {
+    return false;
+  }
+  const parts = conversationId.split(":");
+  if (parts.length !== 3) {
+    return false;
+  }
+  const [, a, b] = parts;
+  if (!a || !b || a.trim() !== a || b.trim() !== b) {
+    return false;
+  }
+  if (a > b) {
+    return false;
+  }
+  if (selfUserId && a !== selfUserId && b !== selfUserId) {
+    return false;
+  }
+  return true;
+}
+
 export function buildGroupConversationId(groupId: string): string {
   return `g:${groupId.trim()}`;
 }

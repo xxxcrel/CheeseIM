@@ -1943,3 +1943,450 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     expect(merged3[0].sendTime).toBe(6500);
   });
 });
+
+describe("syncEngine CHAT_DELIVERY policy and read/unread semantics", () => {
+  it("sends CHAT_DELIVERY only for canonical s: peer messages on live receive and pull, never for self-echo or invalid s:", async () => {
+    const sendDeliveryAck = vi.fn();
+    const sendReadWatermark = vi.fn();
+    const ackReadSeq = vi.fn().mockResolvedValue(undefined);
+    const engine = new CheeseSyncEngine(defaultEndpoints);
+
+    (engine as unknown as {
+      session: SessionState;
+      ws: {
+        sendDeliveryAck: typeof sendDeliveryAck;
+        sendReadWatermark: typeof sendReadWatermark;
+        sendChatMessage: () => Promise<never>;
+      };
+      http: {
+        pullMessages: ReturnType<typeof vi.fn>;
+        ackReadSeq: typeof ackReadSeq;
+        getUserProfiles: ReturnType<typeof vi.fn>;
+      };
+    }).ws = {
+      sendDeliveryAck,
+      sendReadWatermark,
+      sendChatMessage: vi.fn(),
+    };
+    const fakeHttp = {
+      pullMessages: vi.fn().mockImplementation(async (_token: string, ranges: Array<{ conversationId: string }>) => {
+        const convId = ranges[0]?.conversationId;
+        if (convId === "s:u1:u2") {
+          return [
+            {
+              conversationId: "s:u1:u2",
+              endSeq: 4,
+              completed: true,
+              messages: [
+                makeMsg({
+                  localId: "srv-s-3",
+                  conversationId: "s:u1:u2",
+                  seq: 3,
+                  serverMsgId: "srv-s-3",
+                  senderId: "u2",
+                  receiverId: "u1",
+                  text: "peer-pull",
+                }),
+                makeMsg({
+                  localId: "srv-s-4",
+                  conversationId: "s:u1:u2",
+                  seq: 4,
+                  serverMsgId: "srv-s-4",
+                  senderId: "u1",
+                  receiverId: "u2",
+                  text: "self-pull",
+                }),
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            conversationId: convId,
+            endSeq: 2,
+            completed: true,
+            messages: [
+              makeMsg({
+                localId: `srv-${convId}-1`,
+                conversationId: convId,
+                seq: 1,
+                serverMsgId: `srv-${convId}-1`,
+                senderId: convId === "s:u2:u1" ? "u2" : "u3",
+                receiverId: convId === "s:u2:u1" ? "u1" : "u2",
+                text: "invalid-direct",
+              }),
+            ],
+          },
+        ];
+      }),
+      ackReadSeq,
+      getUserProfiles: vi.fn().mockResolvedValue([]),
+    };
+    (engine as unknown as { http: typeof fakeHttp }).http = fakeHttp;
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "u1",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    // 1. 实时收到规范单聊对端消息 -> 发送 CHAT_DELIVERY
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-peer-1",
+      serverMsgId: "srv-peer-1",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("hi from u2"),
+      sendTime: 1000,
+      seq: 1,
+    });
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+    expect(sendDeliveryAck).toHaveBeenLastCalledWith("s:u1:u2", 1);
+
+    // 2. 实时收到规范单聊本人回显 -> 不发 CHAT_DELIVERY，仍落盘且不增未读
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-self-2",
+      serverMsgId: "srv-self-2",
+      senderId: "u1",
+      receiverId: "u2",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("my echo"),
+      sendTime: 1100,
+      seq: 2,
+    });
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+    expect(engine.getMessages("s:u1:u2")).toHaveLength(2);
+    expect(engine.getConversations().find((c) => c.conversationId === "s:u1:u2")?.unreadCount).toBe(1);
+
+    // 3. 实时收到缺少对端 ID 的异常单聊帧（派生为 s::u1）-> 不发 CHAT_DELIVERY
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-bad-1",
+      serverMsgId: "srv-bad-1",
+      senderId: "",
+      receiverId: "",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("malformed"),
+      sendTime: 1200,
+      seq: 1,
+    });
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+
+    // 4. 历史补拉：规范 s: 仅按对端消息 max seq（seq=3）发 ACK；非规范 s: 不发 ACK
+    const directConv = engine.ensureConversationRecord("s:u1:u2");
+    directConv.maxSeq = 4;
+    await engine.pullLatestMessages("s:u1:u2");
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(2);
+    expect(sendDeliveryAck).toHaveBeenLastCalledWith("s:u1:u2", 3);
+
+    for (const badDirect of ["s:u2:u1", "s:u2:u3", "s:u1:"]) {
+      await engine.pullLatestMessages(badDirect);
+      expect(engine.getMessages(badDirect)).toHaveLength(1);
+    }
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(2);
+  });
+
+  it("never sends CHAT_DELIVERY for normal group, super group, or notifications while preserving persistence, preview, and unread", async () => {
+    const sendDeliveryAck = vi.fn();
+    const sendReadWatermark = vi.fn();
+    const incomingEvents: MessageRecord[] = [];
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      onIncomingMessage: (_convId, msg) => incomingEvents.push(msg),
+    });
+
+    (engine as unknown as {
+      ws: {
+        sendDeliveryAck: typeof sendDeliveryAck;
+        sendReadWatermark: typeof sendReadWatermark;
+      };
+    }).ws = {
+      sendDeliveryAck,
+      sendReadWatermark,
+    };
+    const fakeHttp = {
+      pullMessages: vi.fn().mockImplementation(async (_token: string, ranges: Array<{ conversationId: string }>) => {
+        const convId = ranges[0]?.conversationId;
+        if (convId === "g:crew") {
+          return [
+            {
+              conversationId: "g:crew",
+              endSeq: 1,
+              completed: true,
+              messages: [
+                makeMsg({
+                  localId: "g-hist-1",
+                  conversationId: "g:crew",
+                  seq: 1,
+                  serverMsgId: "g-hist-1",
+                  senderId: "u2",
+                  groupId: "crew",
+                  chatType: ChatType.GROUP,
+                  text: "group-hist-1",
+                }),
+              ],
+            },
+          ];
+        }
+        if (convId === "g:mega-100k") {
+          return [
+            {
+              conversationId: "g:mega-100k",
+              endSeq: 12,
+              completed: true,
+              messages: [
+                makeMsg({
+                  localId: "mg-hist-12",
+                  conversationId: "g:mega-100k",
+                  seq: 12,
+                  serverMsgId: "mg-hist-12",
+                  senderId: "u3",
+                  groupId: "mega-100k",
+                  chatType: ChatType.GROUP,
+                  text: "super-hist-12",
+                }),
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            conversationId: convId,
+            endSeq: 1,
+            completed: true,
+            messages: [
+              makeMsg({
+                localId: `n-${convId}`,
+                conversationId: convId,
+                seq: 1,
+                serverMsgId: `n-${convId}`,
+                senderId: "sys",
+                chatType: ChatType.NOTIFICATION,
+                text: "notif",
+              }),
+            ],
+          },
+        ];
+      }),
+      ackReadSeq: vi.fn().mockResolvedValue(undefined),
+      getUserProfiles: vi.fn().mockResolvedValue([]),
+      listFriends: vi.fn().mockResolvedValue([]),
+      listIncomingFriendRequests: vi.fn().mockResolvedValue([]),
+      listOutgoingFriendRequests: vi.fn().mockResolvedValue([]),
+      listGroups: vi.fn().mockResolvedValue([]),
+    };
+    (engine as unknown as { http: typeof fakeHttp }).http = fakeHttp;
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "u1",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    // 实时收到普通群、超级群、个人通知 n:、群通知 ng:
+    engine.handleIncomingWsMessage({
+      clientMsgId: "cg-2",
+      serverMsgId: "sg-2",
+      senderId: "u2",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("group live msg"),
+      sendTime: 2000,
+      seq: 2,
+    });
+    engine.handleIncomingWsMessage({
+      clientMsgId: "cmg-11",
+      serverMsgId: "smg-11",
+      senderId: "u3",
+      groupId: "mega-100k",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("super live msg"),
+      sendTime: 2100,
+      seq: 11,
+    });
+    engine.handleIncomingWsMessage({
+      clientMsgId: "cn-1",
+      serverMsgId: "sn-1",
+      senderId: "sys",
+      receiverId: "u1",
+      chatType: ChatType.NOTIFICATION,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("personal notice"),
+      sendTime: 2200,
+      seq: 1,
+    });
+    engine.handleIncomingWsMessage({
+      clientMsgId: "cng-1",
+      serverMsgId: "sng-1",
+      senderId: "sys",
+      groupId: "crew",
+      chatType: ChatType.NOTIFICATION,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("group notice"),
+      sendTime: 2300,
+      seq: 1,
+    });
+
+    // 历史补拉普通群（含 loadOlderMessages 补拉）、超级群（含 maxSeq 领先补拉）、通知
+    await engine.loadOlderMessages("g:crew");
+    const megaConvBeforePull = engine.ensureConversationRecord("g:mega-100k");
+    megaConvBeforePull.maxSeq = 12;
+    await engine.pullLatestMessages("g:mega-100k");
+    await engine.pullLatestMessages("n:u1");
+    await engine.pullLatestMessages("ng:crew");
+
+    expect(fakeHttp.pullMessages).toHaveBeenCalledWith("tok", [{ conversationId: "g:crew", beginSeq: 1, endSeq: 1 }], 40);
+    expect(fakeHttp.pullMessages).toHaveBeenCalledWith("tok", [{ conversationId: "g:mega-100k", beginSeq: 12, endSeq: 12 }], 40);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 普通群与超级群必须完整保留消息、预览、maxSeq、未读数和回调
+    const crewConv = engine.getConversations().find((c) => c.conversationId === "g:crew");
+    const megaConv = engine.getConversations().find((c) => c.conversationId === "g:mega-100k");
+    expect(crewConv?.lastMessagePreview).toBe("group live msg");
+    expect(crewConv?.maxSeq).toBe(2);
+    expect(crewConv?.unreadCount).toBe(1);
+    expect(megaConv?.lastMessagePreview).toBe("super live msg");
+    expect(megaConv?.maxSeq).toBe(12);
+    expect(megaConv?.unreadCount).toBe(1);
+    expect(engine.getMessages("g:crew")).toHaveLength(2);
+    expect(engine.getMessages("g:mega-100k")).toHaveLength(2);
+    expect(incomingEvents.map((m) => m.conversationId)).toEqual(["g:crew", "g:mega-100k"]);
+  });
+
+  it("preserves foreground, background/window-hidden, and conversation-switch unread & read watermark behavior without sending group CHAT_DELIVERY", async () => {
+    let windowVisible = true;
+    const sendDeliveryAck = vi.fn();
+    const sendReadWatermark = vi.fn();
+    const ackReadSeq = vi.fn().mockResolvedValue(undefined);
+
+    const engine = new CheeseSyncEngine(defaultEndpoints, {
+      isConversationActivelyViewed: (convId) => windowVisible && convId !== "",
+    });
+    (engine as unknown as {
+      ws: {
+        sendDeliveryAck: typeof sendDeliveryAck;
+        sendReadWatermark: typeof sendReadWatermark;
+      };
+    }).ws = {
+      sendDeliveryAck,
+      sendReadWatermark,
+    };
+    (engine as unknown as {
+      http: {
+        ackReadSeq: typeof ackReadSeq;
+        getUserProfiles: ReturnType<typeof vi.fn>;
+      };
+    }).http = {
+      ackReadSeq,
+      getUserProfiles: vi.fn().mockResolvedValue([]),
+    };
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "u1",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    engine.ensureConversationRecord("g:crew", "Crew");
+    engine.ensureConversationRecord("s:u1:u2", "u2");
+
+    // 1. 前台激活 g:crew 且窗口可见 -> 不发 CHAT_DELIVERY，但必须自动推进已读水位
+    engine.setActiveConversation("g:crew");
+    engine.handleIncomingWsMessage({
+      clientMsgId: "fg-1",
+      serverMsgId: "sfg-1",
+      senderId: "u2",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("foreground group"),
+      sendTime: 3000,
+      seq: 5,
+    });
+    await Promise.resolve();
+    let crewConv = engine.getConversations().find((c) => c.conversationId === "g:crew");
+    expect(crewConv?.readSeq).toBe(5);
+    expect(crewConv?.unreadCount).toBe(0);
+    expect(sendReadWatermark).toHaveBeenCalledWith("g:crew", 5);
+    expect(ackReadSeq).toHaveBeenCalledWith("tok", "g:crew", 5);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 2. 窗口隐藏（后台）时收到群消息 -> 累加未读，不推进已读水位，不发 CHAT_DELIVERY
+    windowVisible = false;
+    engine.handleIncomingWsMessage({
+      clientMsgId: "bg-2",
+      serverMsgId: "sbg-2",
+      senderId: "u3",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("hidden window group"),
+      sendTime: 3100,
+      seq: 6,
+    });
+    crewConv = engine.getConversations().find((c) => c.conversationId === "g:crew");
+    expect(crewConv?.readSeq).toBe(5);
+    expect(crewConv?.unreadCount).toBe(1);
+    expect(sendReadWatermark).toHaveBeenCalledTimes(1);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 3. 恢复前台并切换会话到 s:u1:u2 时收到 g:crew 新消息 -> g:crew 累加未读；
+    //    在 s:u1:u2 收到对端消息 -> s:u1:u2 发 CHAT_DELIVERY 且推进 s:u1:u2 已读水位
+    windowVisible = true;
+    engine.setActiveConversation("s:u1:u2");
+    engine.handleIncomingWsMessage({
+      clientMsgId: "sw-3",
+      serverMsgId: "ssw-3",
+      senderId: "u2",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("other conv msg"),
+      sendTime: 3200,
+      seq: 7,
+    });
+    crewConv = engine.getConversations().find((c) => c.conversationId === "g:crew");
+    expect(crewConv?.unreadCount).toBe(2);
+    expect(crewConv?.readSeq).toBe(5);
+
+    engine.handleIncomingWsMessage({
+      clientMsgId: "sd-1",
+      serverMsgId: "ssd-1",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("direct fg msg"),
+      sendTime: 3300,
+      seq: 1,
+    });
+    await Promise.resolve();
+    const directConv = engine.getConversations().find((c) => c.conversationId === "s:u1:u2");
+    expect(directConv?.readSeq).toBe(1);
+    expect(directConv?.unreadCount).toBe(0);
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+    expect(sendDeliveryAck).toHaveBeenCalledWith("s:u1:u2", 1);
+
+    // 4. 用户切回 g:crew 并标记已读 -> g:crew 未读清零、已读水位推进到 7，依然零 CHAT_DELIVERY
+    engine.setActiveConversation("g:crew");
+    await engine.markConversationRead("g:crew");
+    crewConv = engine.getConversations().find((c) => c.conversationId === "g:crew");
+    expect(crewConv?.unreadCount).toBe(0);
+    expect(crewConv?.readSeq).toBe(7);
+    expect(sendReadWatermark).toHaveBeenLastCalledWith("g:crew", 7);
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+  });
+});

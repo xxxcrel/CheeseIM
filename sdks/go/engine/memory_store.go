@@ -230,6 +230,9 @@ func (s *MemoryStore) UpsertMessages(conversationID string, msgs []MessageRecord
 func (s *MemoryStore) SaveIncomingWithDeliveryAck(msg MessageRecord, ack *PendingDeliveryAck) (MessageRecord, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if ack != nil && *ack == (PendingDeliveryAck{}) {
+		ack = nil
+	}
 	if ack != nil {
 		if ack.OperationID == "" || ack.ConversationID == "" || ack.DeliveredSeq <= 0 {
 			return MessageRecord{}, fmt.Errorf("%w: invalid pending delivery ack", ErrInvalidArgument)

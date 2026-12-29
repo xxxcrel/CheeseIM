@@ -264,3 +264,84 @@ func TestJSONEngineStoreApplySendRejectedPersistsAndProtectsCommitted(t *testing
 		t.Fatalf("persisted rejected msg = %+v", msgs)
 	}
 }
+
+func TestJSONEngineStoreSaveIncomingWithDeliveryAckDirectVsGroupAndNotification(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONEngineStore() error = %v", err)
+	}
+
+	for _, tc := range []struct {
+		convID string
+		seq    int64
+		ack    *engine.PendingDeliveryAck
+	}{
+		{convID: "g:crew", seq: 1, ack: nil},
+		{convID: "g:mega-100k", seq: 2, ack: &engine.PendingDeliveryAck{}},
+		{convID: "n:u1", seq: 1, ack: nil},
+		{convID: "ng:crew", seq: 1, ack: &engine.PendingDeliveryAck{}},
+	} {
+		saved, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+			ID:             tc.convID + "-srv",
+			ConversationID: tc.convID,
+			Sequence:       tc.seq,
+			ServerMsgID:    tc.convID + "-srv",
+			SenderID:       "u2",
+			Content:        "msg-" + tc.convID,
+			SendTime:       1000 + tc.seq,
+		}, tc.ack)
+		if err != nil {
+			t.Fatalf("SaveIncomingWithDeliveryAck(%s) error = %v", tc.convID, err)
+		}
+		if saved.Sequence != tc.seq {
+			t.Fatalf("saved(%s).Sequence = %d, want %d", tc.convID, saved.Sequence, tc.seq)
+		}
+	}
+
+	if _, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+		ID:             "s-srv-2",
+		ConversationID: "s:u1:u2",
+		Sequence:       2,
+		ServerMsgID:    "s-srv-2",
+		SenderID:       "u2",
+		Content:        "direct-2",
+		SendTime:       2000,
+	}, &engine.PendingDeliveryAck{
+		OperationID:    "op-s-2",
+		ConversationID: "s:u1:u2",
+		DeliveredSeq:   2,
+	}); err != nil {
+		t.Fatalf("SaveIncomingWithDeliveryAck(s: seq=2) error = %v", err)
+	}
+	if _, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+		ID:             "s-srv-1",
+		ConversationID: "s:u1:u2",
+		Sequence:       1,
+		ServerMsgID:    "s-srv-1",
+		SenderID:       "u2",
+		Content:        "direct-1",
+		SendTime:       1900,
+	}, &engine.PendingDeliveryAck{
+		OperationID:    "op-s-1",
+		ConversationID: "s:u1:u2",
+		DeliveredSeq:   1,
+	}); err != nil {
+		t.Fatalf("SaveIncomingWithDeliveryAck(s: seq=1) error = %v", err)
+	}
+
+	reopened, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("reopen NewJSONEngineStore() error = %v", err)
+	}
+	for _, convID := range []string{"g:crew", "g:mega-100k", "n:u1", "ng:crew"} {
+		msgs, err := reopened.ListMessages(convID, 0, 10)
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("reopened.ListMessages(%s) = %+v, err=%v", convID, msgs, err)
+		}
+	}
+	acks, err := reopened.PendingDeliveryAcks()
+	if err != nil || len(acks) != 1 || acks[0].OperationID != "op-s-2" || acks[0].DeliveredSeq != 2 {
+		t.Fatalf("reopened.PendingDeliveryAcks() = %+v, err=%v, want only op-s-2@2", acks, err)
+	}
+}

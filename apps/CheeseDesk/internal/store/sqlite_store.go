@@ -490,6 +490,9 @@ func (s *SQLiteStore) UpsertMessages(conversationID string, msgs []engine.Messag
 
 // SaveIncomingWithDeliveryAck 在同一个 SQLite 事务内写入消息并登记待确认送达高水位。
 func (s *SQLiteStore) SaveIncomingWithDeliveryAck(msg engine.MessageRecord, ack *engine.PendingDeliveryAck) (engine.MessageRecord, error) {
+	if ack != nil && *ack == (engine.PendingDeliveryAck{}) {
+		ack = nil
+	}
 	if ack != nil && (ack.OperationID == "" || ack.ConversationID == "" || ack.DeliveredSeq <= 0) {
 		return engine.MessageRecord{}, fmt.Errorf("%w: invalid pending delivery ack", engine.ErrInvalidArgument)
 	}

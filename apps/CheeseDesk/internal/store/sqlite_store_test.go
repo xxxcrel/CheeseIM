@@ -549,3 +549,83 @@ func TestSQLiteStoreApplySendRejectedConvergesAndProtectsCommitted(t *testing.T)
 	}
 }
 
+func TestSQLiteStoreSaveIncomingWithDeliveryAckDirectVsGroupAndNotification(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenForUser(dir, "user-1")
+	if err != nil {
+		t.Fatalf("OpenForUser() error = %v", err)
+	}
+	defer st.Close()
+
+	// 非单聊（普通群、超级群、通知）传 nil 或空 pending ACK 必须原子写入消息且不产生 pending 记录。
+	for _, tc := range []struct {
+		convID string
+		seq    int64
+		ack    *engine.PendingDeliveryAck
+	}{
+		{convID: "g:crew", seq: 1, ack: nil},
+		{convID: "g:mega-100k", seq: 2, ack: &engine.PendingDeliveryAck{}},
+		{convID: "n:user-1", seq: 1, ack: nil},
+		{convID: "ng:crew", seq: 1, ack: &engine.PendingDeliveryAck{}},
+	} {
+		saved, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+			ID:             tc.convID + "-srv",
+			ConversationID: tc.convID,
+			Sequence:       tc.seq,
+			ServerMsgID:    tc.convID + "-srv",
+			SenderID:       "user-2",
+			Content:        "group-or-notif-" + tc.convID,
+			SendTime:       1000 + tc.seq,
+		}, tc.ack)
+		if err != nil {
+			t.Fatalf("SaveIncomingWithDeliveryAck(%s) error = %v", tc.convID, err)
+		}
+		if saved.Sequence != tc.seq {
+			t.Fatalf("saved(%s).Sequence = %d, want %d", tc.convID, saved.Sequence, tc.seq)
+		}
+		msgs, err := st.ListMessages(tc.convID, 0, 10)
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("ListMessages(%s) = %+v, err=%v", tc.convID, msgs, err)
+		}
+	}
+	if acks, err := st.PendingDeliveryAcks(); err != nil || len(acks) != 0 {
+		t.Fatalf("PendingDeliveryAcks() after non-direct = %+v, err=%v, want empty", acks, err)
+	}
+
+	// 单聊 s:user-1:user-2 保留原子 pending 登记，且旧 seq 不覆盖新 seq。
+	if _, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+		ID:             "s-srv-2",
+		ConversationID: "s:user-1:user-2",
+		Sequence:       2,
+		ServerMsgID:    "s-srv-2",
+		SenderID:       "user-2",
+		Content:        "direct-2",
+		SendTime:       2000,
+	}, &engine.PendingDeliveryAck{
+		OperationID:    "op-s-2",
+		ConversationID: "s:user-1:user-2",
+		DeliveredSeq:   2,
+	}); err != nil {
+		t.Fatalf("SaveIncomingWithDeliveryAck(s: seq=2) error = %v", err)
+	}
+	if _, err := st.SaveIncomingWithDeliveryAck(engine.MessageRecord{
+		ID:             "s-srv-1",
+		ConversationID: "s:user-1:user-2",
+		Sequence:       1,
+		ServerMsgID:    "s-srv-1",
+		SenderID:       "user-2",
+		Content:        "direct-1",
+		SendTime:       1900,
+	}, &engine.PendingDeliveryAck{
+		OperationID:    "op-s-1",
+		ConversationID: "s:user-1:user-2",
+		DeliveredSeq:   1,
+	}); err != nil {
+		t.Fatalf("SaveIncomingWithDeliveryAck(s: seq=1) error = %v", err)
+	}
+	acks, err := st.PendingDeliveryAcks()
+	if err != nil || len(acks) != 1 || acks[0].OperationID != "op-s-2" || acks[0].DeliveredSeq != 2 {
+		t.Fatalf("PendingDeliveryAcks() = %+v, err=%v, want op-s-2@2", acks, err)
+	}
+}
+

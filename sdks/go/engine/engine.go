@@ -998,7 +998,11 @@ func (e *Engine) replayPendingDeliveryAcks(st Store) {
 	if err != nil {
 		return
 	}
+	userID := e.Session().UserID
 	for _, ack := range acks {
+		if ack.OperationID == "" || ack.DeliveredSeq <= 0 || !isCanonicalDirectConversationID(ack.ConversationID, userID) {
+			continue
+		}
 		_ = e.sdk.AckDeliveredWithOperationID(ack.OperationID, ack.ConversationID, ack.DeliveredSeq)
 	}
 }
@@ -1304,7 +1308,7 @@ func (e *Engine) handleRealtimeMessageWithStop(conversationID string, msg sdktyp
 
 	record := e.toMessageRecord(conversationID, msg, userID)
 	var pendingAck *PendingDeliveryAck
-	if !record.Self && record.Sequence > 0 {
+	if !record.Self && record.Sequence > 0 && isCanonicalDirectConversationID(conversationID, userID) {
 		pendingAck = &PendingDeliveryAck{
 			OperationID:    e.nextOpID("d"),
 			ConversationID: conversationID,
@@ -2161,6 +2165,28 @@ func inferConversationKind(conversationID string) int {
 		return int(sdktypes.ConversationKindGroup)
 	}
 	return int(sdktypes.ConversationKindDirect)
+}
+
+// isCanonicalDirectConversationID 判断会话 ID 是否为规范单聊会话（s:<min>:<max>）。
+func isCanonicalDirectConversationID(conversationID, selfUserID string) bool {
+	if !strings.HasPrefix(conversationID, "s:") {
+		return false
+	}
+	parts := strings.Split(conversationID, ":")
+	if len(parts) != 3 {
+		return false
+	}
+	a, b := parts[1], parts[2]
+	if a == "" || b == "" || strings.TrimSpace(a) != a || strings.TrimSpace(b) != b {
+		return false
+	}
+	if a > b {
+		return false
+	}
+	if selfUserID != "" && a != selfUserID && b != selfUserID {
+		return false
+	}
+	return true
 }
 
 func deriveDirectPeerID(conversationID, selfUserID string) string {
