@@ -637,6 +637,58 @@ public abstract class AbstractBusinessP3ContractTest {
     }
 
     @Test
+    void controlEventBatchDeliveryShouldLockInDeterministicOrderUnderContention() throws Exception {
+        JdbcConversationControlEventRepository repo =
+                new JdbcConversationControlEventRepository(dsl(), transactionTemplate(), 16);
+        long future = System.currentTimeMillis() + 600_000L;
+
+        // 1. 多 token 乱序 markDeliveredBatch 仅确认 token 匹配项，忽略陈旧 token 且不漏掉有效项。
+        List<ConversationControlEvent> batchA = repo.appendBatch(List.of(
+                controlEvent("evt-mt-c", "s:u1:u2", List.of("u1"), future),
+                controlEvent("evt-mt-a", "s:u1:u2", List.of("u1"), future)));
+        List<ConversationControlEvent> batchB = repo.appendBatch(List.of(
+                controlEvent("evt-mt-d", "s:u1:u2", List.of("u1"), future),
+                controlEvent("evt-mt-b", "s:u1:u2", List.of("u1"), future)));
+        List<ConversationControlEvent> claimedA = repo.claimBatch(batchA, 60_000L);
+        List<ConversationControlEvent> claimedB = repo.claimBatch(batchB, 60_000L);
+        assertThat(claimedA).hasSize(2);
+        assertThat(claimedB).hasSize(2);
+
+        ConversationControlEvent staleCopy = new ConversationControlEvent();
+        staleCopy.setEventId(claimedA.get(0).getEventId());
+        staleCopy.setClaimToken("stale-token");
+        long marked = repo.markDeliveredBatch(List.of(
+                claimedB.get(1), staleCopy, claimedA.get(0), claimedB.get(0), claimedA.get(1)));
+        assertThat(marked).isEqualTo(4L);
+        assertThat(repo.markDeliveredBatch(claimedA)).isZero();
+
+        // 2. 并发反序争用 claimBatch 与 markDeliveredDirectlyBatch，同一批事件只能被其一推进至终态且零死锁。
+        List<ConversationControlEvent> raceEvents = new ArrayList<>();
+        List<String> reverseIds = new ArrayList<>();
+        for (int i = 0; i < 40; i++) {
+            String id = String.format("evt-race-%02d", i);
+            raceEvents.add(controlEvent(id, "s:u1:u2", List.of("u1"), future));
+        }
+        List<ConversationControlEvent> saved = repo.appendBatch(raceEvents);
+        for (int i = saved.size() - 1; i >= 0; i--) {
+            reverseIds.add(saved.get(i).getEventId());
+        }
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<List<ConversationControlEvent>> claimFuture = pool.submit(() -> repo.claimBatch(saved, 60_000L));
+            Future<Long> directFuture = pool.submit(() -> repo.markDeliveredDirectlyBatch(reverseIds));
+            List<ConversationControlEvent> wonClaim = claimFuture.get();
+            long wonDirect = directFuture.get();
+            long markedAfterClaim = repo.markDeliveredBatch(wonClaim);
+            assertThat(wonClaim).hasSize((int) markedAfterClaim);
+            assertThat(wonDirect + markedAfterClaim).isEqualTo(40L);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void syncPointLockFindMissingAndFullTransactionDeadlockRetryContract() throws Exception {
         UserConversationRepository convRepo = new JdbcUserConversationRepository(dsl());
         UserConversationSyncPointRepository syncRepo =

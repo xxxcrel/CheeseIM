@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.api.enums.NeedVerificationEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import org.jooq.Field;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
@@ -202,6 +203,9 @@ public final class JdbcSqlSupport {
         Throwable cursor = ex;
         int depth = 0;
         while (cursor != null && depth++ < 8) {
+            if (cursor instanceof PessimisticLockingFailureException) {
+                return true;
+            }
             if (cursor instanceof SQLException sqlEx) {
                 String state = sqlEx.getSQLState();
                 if ("40001".equals(state) || "40P01".equals(state)) {

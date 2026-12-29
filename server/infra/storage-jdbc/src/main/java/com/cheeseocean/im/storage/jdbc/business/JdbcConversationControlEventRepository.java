@@ -21,10 +21,12 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONTROL_EVENT;
@@ -518,36 +520,59 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         if (claimedEvents == null || claimedEvents.isEmpty()) {
             return 0L;
         }
-        Map<String, List<String>> idsByToken = new LinkedHashMap<>();
+        Map<String, Set<String>> tokensByEventId = new LinkedHashMap<>();
         for (ConversationControlEvent event : claimedEvents) {
             if (event == null || JdbcSqlSupport.isBlank(event.getEventId())
                     || JdbcSqlSupport.isBlank(event.getClaimToken())) {
                 continue;
             }
-            idsByToken.computeIfAbsent(event.getClaimToken(), ignored -> new ArrayList<>())
-                    .add(event.getEventId());
+            tokensByEventId.computeIfAbsent(event.getEventId(), ignored -> new LinkedHashSet<>())
+                    .add(event.getClaimToken());
         }
-        if (idsByToken.isEmpty()) {
+        if (tokensByEventId.isEmpty()) {
             return 0L;
         }
+        List<String> sortedIds = new ArrayList<>(tokensByEventId.keySet());
+        sortedIds.sort(String::compareTo);
         long now = System.currentTimeMillis();
-        long total = 0L;
-        for (Map.Entry<String, List<String>> entry : idsByToken.entrySet()) {
-            List<String> validIds = JdbcSqlSupport.distinctNonBlank(entry.getValue());
-            validIds.sort(String::compareTo);
-            for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-                total += dsl.update(IM_CONTROL_EVENT)
-                        .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
-                        .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
-                        .set(IM_CONTROL_EVENT.CLAIM_TOKEN, (String) null)
-                        .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, 0L)
-                        .where(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.CLAIMED.getCode()))
-                        .and(IM_CONTROL_EVENT.CLAIM_TOKEN.eq(entry.getKey()))
-                        .and(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
-                        .execute();
-            }
-        }
-        return total;
+        // 先按 event_id 升序加行锁再更新，与 claimBatch / markDeliveredDirectlyBatch 保持全局统一锁序，消除 AB-BA 死锁。
+        Long updated = JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                transactionTemplate.execute(status -> {
+                    long total = 0L;
+                    for (List<String> chunk : JdbcSqlSupport.chunked(sortedIds)) {
+                        List<ImControlEventRecord> locked = dsl.selectFrom(IM_CONTROL_EVENT)
+                                .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                                .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
+                                .forUpdate()
+                                .fetch();
+                        List<String> eligibleIds = new ArrayList<>(locked.size());
+                        for (ImControlEventRecord rec : locked) {
+                            if (JooqSupport.intOrZero(rec.getDeliveryStateCode())
+                                    != ControlEventDeliveryStateEnum.CLAIMED.getCode()) {
+                                continue;
+                            }
+                            Set<String> expectedTokens = tokensByEventId.get(rec.getEventId());
+                            if (expectedTokens != null && rec.getClaimToken() != null
+                                    && expectedTokens.contains(rec.getClaimToken())) {
+                                eligibleIds.add(rec.getEventId());
+                            }
+                        }
+                        if (!eligibleIds.isEmpty()) {
+                            total += dsl.update(IM_CONTROL_EVENT)
+                                    .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE,
+                                            ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                                    .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
+                                    .set(IM_CONTROL_EVENT.CLAIM_TOKEN, (String) null)
+                                    .set(IM_CONTROL_EVENT.CLAIM_EXPIRES_AT, 0L)
+                                    .where(IM_CONTROL_EVENT.EVENT_ID.in(eligibleIds))
+                                    .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(
+                                            ControlEventDeliveryStateEnum.CLAIMED.getCode()))
+                                    .execute();
+                        }
+                    }
+                    return total;
+                }));
+        return updated == null ? 0L : updated;
     }
 
     @Override
@@ -572,17 +597,35 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         }
         validIds.sort(String::compareTo);
         long now = System.currentTimeMillis();
-        long total = 0L;
-        for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
-            total += dsl.update(IM_CONTROL_EVENT)
-                    .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE, ControlEventDeliveryStateEnum.DELIVERED.getCode())
-                    .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
-                    .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT, IM_CONTROL_EVENT.DELIVERY_ATTEMPT.plus(1))
-                    .where(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(ControlEventDeliveryStateEnum.PENDING.getCode()))
-                    .and(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
-                    .execute();
-        }
-        return total;
+        // 先按 event_id 升序加行锁再批量更新，防止 PostgreSQL Bitmap Heap Scan 物理页序与 claimBatch 形成锁序死锁。
+        Long updated = JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                transactionTemplate.execute(status -> {
+                    long total = 0L;
+                    for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+                        List<String> lockedIds = dsl.select(IM_CONTROL_EVENT.EVENT_ID)
+                                .from(IM_CONTROL_EVENT)
+                                .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                                .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(
+                                        ControlEventDeliveryStateEnum.PENDING.getCode()))
+                                .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
+                                .forUpdate()
+                                .fetch(IM_CONTROL_EVENT.EVENT_ID);
+                        if (!lockedIds.isEmpty()) {
+                            total += dsl.update(IM_CONTROL_EVENT)
+                                    .set(IM_CONTROL_EVENT.DELIVERY_STATE_CODE,
+                                            ControlEventDeliveryStateEnum.DELIVERED.getCode())
+                                    .set(IM_CONTROL_EVENT.DELIVERED_AT, now)
+                                    .set(IM_CONTROL_EVENT.DELIVERY_ATTEMPT,
+                                            IM_CONTROL_EVENT.DELIVERY_ATTEMPT.plus(1))
+                                    .where(IM_CONTROL_EVENT.EVENT_ID.in(lockedIds))
+                                    .and(IM_CONTROL_EVENT.DELIVERY_STATE_CODE.eq(
+                                            ControlEventDeliveryStateEnum.PENDING.getCode()))
+                                    .execute();
+                        }
+                    }
+                    return total;
+                }));
+        return updated == null ? 0L : updated;
     }
 
     /**
@@ -590,31 +633,32 @@ public class JdbcConversationControlEventRepository implements ConversationContr
      */
     public int deleteExpired(long nowMillis, int batchLimit) {
         int limit = Math.max(1, batchLimit);
-        Integer deleted = transactionTemplate.execute(status -> {
-            List<String> expiredIds = new ArrayList<>(dsl.select(IM_CONTROL_EVENT.EVENT_ID)
-                    .from(IM_CONTROL_EVENT)
-                    .where(IM_CONTROL_EVENT.EXPIRES_AT.gt(0L))
-                    .and(IM_CONTROL_EVENT.EXPIRES_AT.le(nowMillis))
-                    .orderBy(IM_CONTROL_EVENT.EXPIRES_AT.asc())
-                    .limit(limit)
-                    .forUpdate()
-                    .skipLocked()
-                    .fetch(IM_CONTROL_EVENT.EVENT_ID));
-            if (expiredIds.isEmpty()) {
-                return 0;
-            }
-            expiredIds.sort(String::compareTo);
-            int removedEvents = 0;
-            for (List<String> chunk : JdbcSqlSupport.chunked(expiredIds)) {
-                dsl.deleteFrom(IM_CONTROL_EVENT_TARGET)
-                        .where(IM_CONTROL_EVENT_TARGET.EVENT_ID.in(chunk))
-                        .execute();
-                removedEvents += dsl.deleteFrom(IM_CONTROL_EVENT)
-                        .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
-                        .execute();
-            }
-            return removedEvents;
-        });
+        Integer deleted = JdbcSqlSupport.executeWithDeadlockRetry(() ->
+                transactionTemplate.execute(status -> {
+                    List<String> expiredIds = new ArrayList<>(dsl.select(IM_CONTROL_EVENT.EVENT_ID)
+                            .from(IM_CONTROL_EVENT)
+                            .where(IM_CONTROL_EVENT.EXPIRES_AT.gt(0L))
+                            .and(IM_CONTROL_EVENT.EXPIRES_AT.le(nowMillis))
+                            .orderBy(IM_CONTROL_EVENT.EXPIRES_AT.asc())
+                            .limit(limit)
+                            .forUpdate()
+                            .skipLocked()
+                            .fetch(IM_CONTROL_EVENT.EVENT_ID));
+                    if (expiredIds.isEmpty()) {
+                        return 0;
+                    }
+                    expiredIds.sort(String::compareTo);
+                    int removedEvents = 0;
+                    for (List<String> chunk : JdbcSqlSupport.chunked(expiredIds)) {
+                        dsl.deleteFrom(IM_CONTROL_EVENT_TARGET)
+                                .where(IM_CONTROL_EVENT_TARGET.EVENT_ID.in(chunk))
+                                .execute();
+                        removedEvents += dsl.deleteFrom(IM_CONTROL_EVENT)
+                                .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                                .execute();
+                    }
+                    return removedEvents;
+                }));
         return deleted == null ? 0 : deleted;
     }
 
@@ -633,6 +677,7 @@ public class JdbcConversationControlEventRepository implements ConversationContr
         for (List<String> chunk : JdbcSqlSupport.chunked(sorted)) {
             for (ImControlEventRecord rec : dsl.selectFrom(IM_CONTROL_EVENT)
                     .where(IM_CONTROL_EVENT.EVENT_ID.in(chunk))
+                    .orderBy(IM_CONTROL_EVENT.EVENT_ID.asc())
                     .forUpdate()
                     .fetch()) {
                 result.putIfAbsent(rec.getEventId(), toDomain(rec));
