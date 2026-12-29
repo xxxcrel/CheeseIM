@@ -122,6 +122,7 @@ TCP 与 WebSocket 网关统一通过 `GatewayErrorMapper` 输出公共业务数�
 - 客户端不能自增或信任本地 seq，最终 seq 由 `postmaster` 分配。
 - 客户端发送消息后应以 `chat_send_ack.accepted_state` 判断 broker 接入结果；该 ACK 不能冒充设备送达。
 - 客户端成功解析并写入本地单聊消息（规范 `s:<min>:<max>`）后，按 `(userId, deviceId, conversationId)` 合并最大 seq，再发送 `chat_delivery_ack`；服务端在单槽 `uc:s`（字段 `d:<deviceId>`）经 Redis Lua 单调推进并批量异步持久化。群聊（`g:`）与通知（`n:`/`ng:`）不上报 `chat_delivery_ack`，网关收到非单聊送达请求时直接返回 `INVALID_PARAM`。
+- 历史补拉的回执范围由 SDK 决定。Go 打开会话读取历史不会补发设备送达。TS 的 `pullSeqRange` 仅在原登录会话仍有效时合并消息并对单聊收到的对端消息推进送达。
 - 网关 `Channel.write` 成功仅表示传输层接受写请求，不更新 deliveredSeq；只有客户端显式 `chat_delivery_ack` 才能推进单聊设备送达状态。
 - 历史同步通过 HTTP 会话同步接口按 seq range 拉取，不通过长连接补偿全部历史。
 - `chat_read` / `chat_revoke` / `chat_typing` 均为已上线的类型化控制命令；客户端必须使用对应 oneof，不得伪装成 `chat_message` 或 JSON 命令体；`chat_read` 是唯一已读入口。

@@ -101,7 +101,7 @@
 | **设备与在离线** | **70% 单设备 + 30% 双端多设备**（`IOS` + `WEB`）；**75% 在线 + 25% 离线目标** | 验证多端同时收件、发件人跨端回显、同端互踢；25% 离线目标触发 `postman -> OFFLINE_PUSH -> postbox`（连模拟厂商端，注入 5% 慢响应验证单厂商舱壁隔离） |
 | **单聊业务（`s:`）** | 占总上行 **~70%**（含 **10%** 集中到少数热点会话对）；载荷 64B(70%) / 1KiB(25%) / 8–16KiB(5%) | 开启单聊 `CHAT_DELIVERY`（250ms 水位合并为主，抽样 20% 逐条）+ 40% 单聊 `CHAT_READ`；核对 `uc:s` `d:<deviceId>`、在线直推、离线 `peerDeliveredSeq` 与 `im_control_event(type=5)=0` |
 | **普通群业务（`g:`）** | 占总上行 **~20%**（混合 50 人 / 200 人 / 500 人群写扩散） | **严格零群设备送达**（`groupDeliveryAckAttempted=0`，`pg_group_delivery_rows=0`）；**15%–20%** 固定前台活跃读者以 `250ms` 合并上报 `CHAT_READ`，核对跨端已读、未读清零与零越权 |
-| **超级群业务（`ng:`）** | 占总上行 **~8%**（混合 1,000 人 / 5,000 人+ 超级群） | **零写扩散帧、零设备送达**；核对 `SEQ_NUDGE` 游标全覆盖、10% 活跃成员并发 `/max-seqs` + `/sync/pull` 与授权后 `CHAT_READ` |
+| **超级群业务（`g:`，`ng:` 为群通知）** | 占总上行 **~8%**（混合 1,000 人 / 5,000 人+ 超级群） | **零写扩散帧、零设备送达**；核对 `SEQ_NUDGE` 游标全覆盖、10% 活跃成员并发 `/max-seqs` + `/sync/pull` 与授权后 `CHAT_READ` |
 | **控制面与状态跃迁** | 占总操作 **~2%** 并发穿插：<br>• 消息撤回（`MESSAGE_REVOKED`）<br>• 群成员变更（加群 / 退群 / 踢人）<br>• 媒体附件预签名上传元数据（`postdepot`）<br>• 离线用户深分页历史拉取与 `/read-snapshots` 批量查询 | 验证 `im_control_event` 必达 Outbox 补偿收敛、群踢人后 `membership_version` fail-closed、网关 L1 15s 缓存窗内 ACK 后群拒收（`7004` / `type=7`）收敛、`postdepot` 不拖垮消息主链路 |
 | **局部重连扰动** | 稳态期间每分钟随机 **2%–5%** 连接平滑断连并重连（AUTH + `/sync/incremental` + `/max-seqs` + `/sync/pull`） | 验证动态路由切换、离线期间漏收消息 100% 补齐、对稳态在线消息 E2E P99 无明显劣化 |
 
@@ -201,9 +201,14 @@ bash server/perf/tcp-1w/verify-postgres.sh "$out/c-5w.json" | tee "$out/c-5w-aud
 
 > 10w 及以上阶梯按压测机网卡与多源 IP 拆分连接；每轮产物完整归档于 `server/perf/artifacts/`（Git 忽略），确认全部核账通过后再回填 [BENCHMARKS.md](../docs/architecture/BENCHMARKS.md)。
 
-### 已验证优化项（2026-12-29 同口径复测）
+### 同机短压记录与待验项（2026-12-29）
 
-- **P0-1 群前台 `CHAT_READ` 热路径收敛（已完成验证）**：`G4_r10` E2E P99 由 `19,650ms` 降至 `197–570ms`（**-34.5×**），`G4_8_r10`（`8/s`）**PASS**（`115–480ms`），全部 `CHAT_READ` `readUnauth=0`、`readOverflow=0`。
-- **P0-2 投递消费端在线路由查找减负（已完成验证）**：`G5_12` Redis `HGETALL` 由 `3.59M` 降至 `150,171`（**-23.9×**），E2E P99 由 `12,200ms` 降至 `113–565ms`（**-21.6×**）；`G3_10` `cmds/deliv` `6.10 → 5.14`，`S0` `cmds/msg` `14.24 → 12.31`（ACK 260ms 为冷尾）。
-- **P0-3 群扇出版本匹配权限快路径（已完成验证）**：源码核对确认 `G5_12` 3.63M `GET` 中 `99.8%` 来自 `GroupFanoutEventListener.processPage` 逐成员查 `group:send-permission:v2:*`（而非 `conv:view_ready`）。引入 `snapshotMembershipVersion` 版本一致 O(1) 放行后，Redis `GET` 下降 **99.0%**（`3.63M → 36.3k`），`cmds/deliv` 降至 **`4.11`**；`G4_r10`（`107–142ms`）、`G5_12`（`76–107ms`）、`G5_15`（`74,850 d/s`，`93–146ms`）全部 **PASS**，单 JVM 普通群稳态通过吞吐提升 **+50%**；`G5_20` 降压回落 **`+30s`** 恢复。
-- **P0-4 控制通知路由缓存统一 + 批量幂等版本日志（已完成验证）**：`ControlNotificationDispatcherImpl` 统一走 `findByUsers` L0 路由缓存与异步推流（`G4_r30` `HGETALL` 降 `-36.3%`），`ConversationVersionLogRepository.appendBatch` + `ReadStateAsyncEventWriter` 将 64 次逐条 PG 事务收敛为 1 次批事务。`read_state_event_writer` `sync_backpressure`（`99.8k–115.6k → 0`）与 `1902` 拒绝（`75k–92.6k → 0`）全部清零；`G4_8_r30`（`39,920 d/s` + 30% 前台已读 / `285,830` 条已读）以 **`120–215ms` PASS**；`G4_r30`（`49.9k d/s` + 30% 已读）已触及单机单实例 Redis / 单共享 Lettuce 连接物理边界（391/400 状态线程等待 `AsyncCommand.await`），后续转入六微服务 + 集群 Redis 分片验证。
+下表对应 [压测账本](../docs/architecture/BENCHMARKS.md) 的分版本结果。每档 60s，范围为各进程 E2E P99。多机阶梯、长稳与故障恢复需按上文独立验收。
+
+| 版本与变化 | 通过的短压档位 | 未通过 500ms 门禁 |
+| --- | --- | --- |
+| §20.3 群已读与正向路由缓存 | `G4_8_r10` 115–480ms | `G4_r10` 197–570ms，`G5_12` 113–565ms |
+| §20.4 缓存群版本匹配 | `G4_r10` 107–142ms，`G5_15` 93–146ms | `G4_r30` 245–640ms，另有 104,860 次 `1902` |
+| §20.5 控制路由与 PG 批量版本日志 | `G4_r10` 189–495ms，`G4_8_r30` 120–215ms | **`G4_r30` 550–14,500ms FAIL**，`1902` 为零 |
+
+§20.5 的单机单连接采样中，391/400 个状态线程等待 Lettuce。需对照连接数、Redis 分片与异机压测。当前群接收权限按页读主存储，单独复测见 §20.6。PG 现有单聊核账只覆盖聚合行数和最大值，逐设备对账待补。

@@ -10,7 +10,7 @@ This page summarizes CheeseIM's core Prometheus/Micrometer observability metrics
 </Intro>
 
 <Pitfall title="Measurement Scope">
-`CHAT_DELIVERY` (device delivery receipt) applies strictly to canonical direct chats (`s:<min>:<max>`), with zero device delivery ACKs for groups (`g:` / `ng:`) and notifications (`n:`). Single-host or bounded-mode results are never linearly extrapolated to multi-node clusters.
+`CHAT_DELIVERY` (device delivery receipt) applies strictly to canonical direct chats (`s:<min>:<max>`), with zero device delivery ACKs for regular and super groups (`g:`) and notifications (`n:` / `ng:`). Single-host or bounded-mode results are never linearly extrapolated to multi-node clusters.
 </Pitfall>
 
 ## Core Micrometer Metrics (`/actuator/prometheus`)
@@ -86,5 +86,10 @@ Full execution runbook and command templates live in `server/perf/CAPACITY_PLAN.
 
 ## Related Documentation
 
-- **2026-12-29 Parity Re-Benchmark (P0-1 + P0-2 + Fanout Permission Fast Path + Batched Idempotent Version Logs)**: Group foreground read `G4_r10` improved to **`107–142ms` (PASS)**, and 30% active readers `G4_8_r30` (`39,920 d/s` + `285,830` read ACKs) reached **`0` sync backpressure / `0` `1902` rejections** and **PASSED** at **`120–215ms`**; group fanout `G5_12` (`59,880 d/s`) improved to **`76–107ms` (PASS)** and `G5_15` (**`74,850 d/s`**) **PASSED** at **`93–146ms`** (**+50%** single-JVM ceiling), with Redis `HGETALL` down **23.9×**, `GET` down **99.0%**, `cmds/deliv` down to **`4.11`**, `G7_2k` mixed E2E P99 down to **`47–55ms`**, and 100% PostgreSQL bidirectional conservation across all batches. See `server/docs/architecture/BENCHMARKS.md` §20.3–§20.5.
+The 2026-12-29 runs used a single host for 60 seconds per stage. Ranges show per-process E2E P99. Each section of `server/docs/architecture/BENCHMARKS.md` covers a different build.
+
+- §20.3 — `G4_r10` 197–570ms and `G5_12` 113–565ms both failed the 500ms gate.
+- §20.4 — `G4_r10` 107–142ms and `G5_15` 93–146ms passed. The latter targeted 74,850 deliveries/s without read ACKs.
+- §20.5 — `G4_r10` 189–495ms and `G4_8_r30` 120–215ms passed. **`G4_r30` failed at 550–14,500ms** despite zero `1902` rejections. Samples showed 391 of 400 status threads waiting on one shared Lettuce connection. Multi-host capacity remains unverified.
+
 - Authoritative sources: `docs/OBSERVABILITY.md`, `server/docs/architecture/BENCHMARKS.md`, `server/perf/CAPACITY_PLAN.md`, `server/perf/README.md`

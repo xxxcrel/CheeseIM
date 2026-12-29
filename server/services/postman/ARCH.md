@@ -14,15 +14,15 @@
 | `OfflinePushEventProducer` | `sender/OfflinePushEventProducer.java` | 经 `QueueAdapter.send` / `sendBatch` 将离线事件序列化为 Protobuf 字节发布至 `TopicNames.OFFLINE_PUSH` |
 | `OnlineDispatcherImpl` | **在 postoffice**（`postoffice/api/OnlineDispatcherImpl.java`） | 单机或禁用直推时的降级本地/Dubbo 投递执行 |
 | `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 按 `gatewayNode` 通过 `NettyGatewayPushTransport` 跨节点直推已读/撤回/输入中控制通知；`dispatchBatch` 合并批量 Redis 路由查询并按节点合帧并发直推 |
-| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher` 与可选 `OnlineRouteService`，多桶分片（cluster 默认 16 桶、500ms 周期、每批 200 条）批量 `claimBatch` 领取 `conversation_control_event` 并批量 `markDeliveredBatch` 收敛，通过原子 Lua 释放轮询锁；整桶批量预检在线路由并复用预加载路由直调 `dispatchBatchWithPreloadedRoutes`，全部目标离线时首轮直接收敛 `DELIVERED`（离线端经 `/control-events` 游标补齐）；不触发离线推送 |
+| `ControlEventDeliveryScheduler` | `task/ControlEventDeliveryScheduler.java` | 构造器直注本地 `ControlNotificationDispatcher` 与可选 `OnlineRouteService`，多桶分片（cluster 默认 16 桶、500ms 周期、每批 200 条）批量 `claimBatch` 领取 `conversation_control_event` 并批量 `markDeliveredBatch` 收敛，通过原子 Lua 释放轮询锁；整桶批量预检在线路由并复用预加载路由直调 `dispatchBatchWithPreloadedRoutes`，预加载的路由全部失效时按用户驱逐缓存并最多直读重试一次，全部目标离线时首轮直接收敛 `DELIVERED`（离线端经 `/control-events` 游标补齐）；不触发离线推送 |
 
 ## 2. 批量在线投递链路
 
 `DeliveryEventListener.deliverBatch(List<Message>)`（6 阶段拆分 + `RequeueDecision`）：
-1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `OnlineRouteService.findByUsers` 一次性批量查询在线路由（无直连路由存储时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
+1. 汇总整批接收方与单聊发件同步方（`shouldSyncSenderOnline`）的去重 `userId` 集合，经 `OnlineRouteService.findByUsers` 批量查询在线路由（2s 进程内正向缓存，空结果不缓存）（无直连路由存储时按接收方与发件同步方隔离回退 `onlineRouteQueryService.findByUser`）；
 2. 按 `gatewayNode` 分组，经 `AsyncGatewayPushTransport.pushDeliveryAsync` 并发发出整批所有目标节点的直连推流请求至目标 `GatewayPushServer`（默认端口 `5149`）；`gatewayNode` 为空或禁用直推时降级调用 `OnlineDispatcher.dispatchMessage`；
 3. 收敛每条消息的节点结果：
-   - 任一目标节点返回 `DELIVERED` 即完成在线投递；若多端同时存在其他节点瞬态失败，不触发重投与离线推送（避免重复提醒已送达端），显式记录 `cheeseim.delivery.retry{action=partial_node_gap}` 等待缺口端重连补拉；
+   - 任一目标节点返回 `DELIVERED` 即完成在线投递；若另一个节点明确报告连接失效，驱逐该用户的本地路由缓存。网关仅上报节点级结果，同节点内部分失效可能不可见。若多端同时存在其他节点瞬态失败，不触发重投与离线推送（避免重复提醒已送达端），显式记录 `cheeseim.delivery.retry{action=partial_node_gap}` 等待缺口端重连补拉；
    - 全部节点确定性失联（无路由、`NO_CONN` / `UNWRITABLE` / `endpoint_missing`）且 `needOfflinePush=true` 时收集为离线事件，批末经 `OfflinePushEventProducer.publishBatch` 一次性发布 `TopicNames.OFFLINE_PUSH`；
    - 若无节点送达且存在可重试瞬态故障：统一基于类型化 `GatewayPushFailureReason` 决策重试预算（节点不可达 `CIRCUIT_OPEN`/`CHANNEL_UNAVAILABLE`/`TRANSPORT_UNAVAILABLE` 上限 1 次，其余默认 3 次，且受 10s 累计重投时限约束），经有界退避（50ms 起步、上限 400ms）后同步定向重投至 `TopicNames.DELIVERY` 并保留原会话/群分区键与消息身份，超限转 `OFFLINE_PUSH` 兜底；无队列重投能力或定向发布失败时，背压类失败做一次有界退避就地重试（熔断按剩余时长 + 50ms，上限 `1200ms`），仍失败才抛出 `IllegalStateException` 交由队列容器整批重放/DLT；
 4. 单聊发件人在线同步采用异步回调收口告警，不阻塞接收方主投递线程。

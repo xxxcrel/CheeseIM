@@ -61,7 +61,7 @@ flowchart LR
 | --- | --- | --- |
 | 发送受理 | `postoffice` 收到 INGRESS 发布确认后返回受理 ACK。消费端仍需复核群权限 | ACK 丢失时沿用原 `clientMsgId` 重试。ACK 后群权限拒绝由 `postmaster` 持久化 `ControlEventType=7` 并尽力直推 `ContentType=7004` 向发送方收敛。受理量、持久提交量与拒绝量分别核账 |
 | 持久化 | `postmaster` 对持久消息按会话、发送者、客户端消息 ID 核对指纹。同一事务提交序号上界、消息、映射和附件元数据 | 提交前失败回滚。提交后建会话或发布失败，由入站重放恢复原序号、快照与成员版本。同身份不同指纹按冲突处理 |
-| 投递 | 单聊准备会话后发布 DELIVERY。普通群由 postmaster 消费 GROUP_FANOUT，按原成员版本与现行授权交集分页投递。超级群按序号拉取 | 历史事务不覆盖队列发布。下游发布确认后完成对应入站 inbox，重放可能重复传输。网关写成功、设备送达 ACK 与用户已读分别记录 |
+| 投递 | 单聊准备会话后发布 DELIVERY。普通群由 postmaster 消费 GROUP_FANOUT，逐页读取群主存储状态与成员版本，NORMAL 且正版本匹配时沿用不可变页，否则拒绝非正常群或与当前成员取交集。超级群按序号拉取 | 历史事务不覆盖队列发布。下游发布确认后完成对应入站 inbox，重放可能重复传输。网关写成功、设备送达 ACK 与用户已读分别记录 |
 | 同步 | `postbook` 管理会话与用户水位，`postmaster` 在已提交上界内按可见范围查询历史 | 在线提示丢失后由授权端同步补拉。用户水位异步回写，需单独验证进程退出后最后一条消息仍可发现 |
 
 瞬时消息按策略跳过历史提交。批次失败定位、会话就绪令牌和权限重放见 [postmaster](../../services/postmaster/ARCH.md)，分区暂停与恢复见 [infra-queue](../../infra/infra-queue/ARCH.md)。
@@ -88,7 +88,7 @@ flowchart LR
 | `postmaster` 无状态部署 | **保留** | 无本地权威状态，简化水平扩缩、重启与故障切换 |
 | 物理 Channel Leader / 内存权威 `seq` / 自研 Raft | **不采用** | 与历史事务定序模型重复，显著增加选主、脑裂与一致性维护成本 |
 | 跨会话微批、分级群扩散与历史库幂等 | **保留** | 移除按消息粒度的 Redis `send-inbox` / `ingress-inbox` / `delivery-dedup` 临时键；由 `postmaster` `commitBatch` + `im_message_idempotency` 唯一裁决幂等与冲突，`postoffice` 进程内 `LocalDeliveryDedupStore` 去重 |
-| `DELIVERY_ADVANCED` 微批直推 | **保留** | 仅适用于规范单聊 `s:`（群聊与通知不上报设备送达，网关直接以 `INVALID_PARAM` 拒绝）；退出 `im_control_event` Outbox，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；权威送达水位由 `uc:s:<uid>:<cid>`（字段 `d:<deviceId>`）与 `im_device_conversation_delivery` 保存，离线发件人通过 `/read-snapshots` 聚合的 `peerDeliveredSeq` 收敛 |
+| `DELIVERY_ADVANCED` 微批直推 | **保留** | 仅适用于规范单聊 `s:`（群聊与通知不上报设备送达，网关直接以 `INVALID_PARAM` 拒绝）；退出 `im_control_event` Outbox，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；热水位写入 `uc:s:<uid>:<cid>` 的 `d:<deviceId>`，恢复下界异步写入 `im_device_conversation_delivery`，离线发件人通过 `/read-snapshots` 聚合的 `peerDeliveredSeq` 收敛 |
 | Transactional Outbox / 热点隔离 | **条件性** | 先实测提交后耗时、锁等待与 `INGRESS` lag；缺乏瓶颈证据前不提前引入 |
 | 物理历史分片 / 在线 Logical Slot 扩分区 | **按需演进** | 优先验证 PostgreSQL 单集群与分区/Citus 容量，再决定是否实施跨分片路由或在线迁移协议 |
 
@@ -103,7 +103,9 @@ flowchart LR
 3. **数据面与控制面语义三分法**：
    - **持久消息流**：历史事务 + `DELIVERY` / `OFFLINE_PUSH`。
    - **必达控制事件 Outbox**：`im_control_event`，仅用于撤回、踢人、ACK 后群拒收、会话删除等不可丢状态跃迁。
-   - **单调状态水位**：只有同时满足四项前提，才允许移除可靠 Outbox 改为尽力在线直推：（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义。当前边界：`DELIVERY_ADVANCED`（单聊对端送达水位）已通过 `/read-snapshots` 返回 `peerDeliveredSeq` 满足四前提，退出 `im_control_event` Outbox；超级群 `SEQ_NUDGE` 通过重连同步/历史补拉满足四前提；`CHAT_READ` 现阶段保留 `ReadStateAsyncEventWriter` + `im_control_event` Outbox 支撑多端已读恢复，待完整核验离线多端/对端已读同步闭环后再决定是否退出。
+   - **单调状态水位**：只有同时满足四项前提，才允许移除可靠 Outbox 改为尽力在线直推：（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义。当前边界：`DELIVERY_ADVANCED`（单聊对端送达水位）通过 `/read-snapshots` 返回已持久化的 `peerDeliveredSeq`，保留异步回写期间的丢失风险；超级群 `SEQ_NUDGE` 通过重连同步/历史补拉满足四前提；`CHAT_READ` 现阶段保留 `ReadStateAsyncEventWriter` + `im_control_event` Outbox 支撑多端已读恢复，待完整核验离线多端/对端已读同步闭环后再决定是否退出。
+   - **单聊送达恢复边界**　Redis 推进成功后异步写库。默认 15ms 是聚批等待，停机时每个 writer 最多等待 5s 排空。排队、慢库和重试均可延长落库时间。进程在提交前崩溃且 Redis 热态随后丢失时，快照只能恢复到已提交水位。同水位重试可补写，未重试时可能持续低估。
+   - **授权与路由时点**　群接收校验独立于发送权限缓存，每次扇出页校验直接查群。校验后至网关写出仍有并发变更窗口。批量在线路由只短存正向结果，跨进程不共享失效。离线推送抑制和单端会话控制直读 Redis。
 4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径每消息新增临时 Redis Key 为 `0`（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令 `≤ 14 cmds/msg`；含 `CHAT_DELIVERY` `≤ 20 cmds/msg`；`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行；群会话写入 `im_device_conversation_delivery` 为 `0` 行。
 
 ---

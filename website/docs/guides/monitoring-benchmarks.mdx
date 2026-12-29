@@ -10,7 +10,7 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 </Intro>
 
 <Pitfall title="口径说明">
-`CHAT_DELIVERY`（设备送达回执）仅作用于规范单聊 `s:<min>:<max>`，群聊（`g:` / `ng:`）与通知会话（`n:`）零设备送达。单机或受限形态实测结果不得线性外推为多机集群容量。
+`CHAT_DELIVERY`（设备送达回执）仅作用于规范单聊 `s:<min>:<max>`，普通群和超级群（`g:`）与通知会话（`n:` / `ng:`）零设备送达。单机或受限形态实测结果不得线性外推为多机集群容量。
 </Pitfall>
 
 ## 核心 Micrometer 指标（`/actuator/prometheus`）
@@ -86,5 +86,10 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 
 ## 相关文档
 
-- **2026-12-29 优化后同口径复测（P0-1 + P0-2 + 群扇出版本匹配权限快路径 + 批量幂等版本日志）**：群前台已读 `G4_r10` 降至 **`107–142ms`（PASS）**，30% 活跃读者 `G4_8_r30`（`39,920 d/s` + `285,830` 已读）同步反压与 `1902` 均归 **`0`** 并以 **`120–215ms` PASS**；群扇出 `G5_12`（`59,880 d/s`）降至 **`76–107ms`（PASS）**，`G5_15`（**`74,850 d/s`**）以 **`93–146ms` PASS**（单 JVM 吞吐提升 **+50%**），Redis `HGETALL` 降 **23.9×**、`GET` 降 **99.0%**、`cmds/deliv` 降至 **`4.11`**，`G7_2k` 混合 E2E P99 降至 **`47–55ms`**，全批次 PostgreSQL 100% 双向守恒。详情见 `server/docs/architecture/BENCHMARKS.md` §20.3–§20.5。
+2026-12-29 同机短压每档 60 秒。以下范围为各进程 E2E P99，章节对应 `server/docs/architecture/BENCHMARKS.md` 的不同版本。
+
+- §20.3　`G4_r10` 197–570ms、`G5_12` 113–565ms，均未通过 500ms 门禁。
+- §20.4　`G4_r10` 107–142ms、`G5_15` 93–146ms，通过。后者关闭已读，目标投递速率为 74,850 次/秒。
+- §20.5　`G4_r10` 189–495ms、`G4_8_r30` 120–215ms，通过。**`G4_r30` 为 550–14,500ms，FAIL**，即使 `1902` 为零仍超限。采样中 391/400 个状态线程等待单个共享 Lettuce 连接，多机生产容量待验证。
+
 - 权威源：`docs/OBSERVABILITY.md`、`server/docs/architecture/BENCHMARKS.md`、`server/perf/CAPACITY_PLAN.md`、`server/perf/README.md`

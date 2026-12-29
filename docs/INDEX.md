@@ -42,6 +42,7 @@
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
 | `server/common/common-api/src/main/proto/queue.proto` | INGRESS / DELIVERY 内部消息封装、网关时间、成员版本与载荷指纹 |
+| `server/common/common-api/src/main/java/com/cheeseocean/im/common/api/group/GroupFanoutReceivePermissionResult.java` | 内部群扇出接收权限结果，含当前成员版本与授权成员交集 |
 | `server/common/common-api/src/main/java/com/cheeseocean/im/common/api/protocol/QueueMessageMapper.java` | 内部队列消息转换、网关接收时间编码；回归覆盖 `QueueMessageMapperTest` 和 `IngressMessagePublisherTest` |
 
 ## 三、Java 服务端模块事实快照与核心设计（`ARCH.md` / `docs/DESIGN.md`）
