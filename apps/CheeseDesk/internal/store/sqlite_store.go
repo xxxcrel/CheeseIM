@@ -54,7 +54,10 @@ CREATE TABLE IF NOT EXISTS messages (
 	self             INTEGER NOT NULL DEFAULT 0,
 	send_time        INTEGER NOT NULL DEFAULT 0,
 	create_time      INTEGER NOT NULL DEFAULT 0,
+	status          INTEGER NOT NULL DEFAULT 0,
 	delivery_state   TEXT NOT NULL DEFAULT '',
+	error_code       INTEGER NOT NULL DEFAULT 0,
+	error_reason     TEXT NOT NULL DEFAULT '',
 	revoked          INTEGER NOT NULL DEFAULT 0,
 	revoked_by       TEXT NOT NULL DEFAULT '',
 	revoked_at       INTEGER NOT NULL DEFAULT 0,
@@ -108,8 +111,9 @@ INSERT OR IGNORE INTO sync_state(id, conversation_cursor, control_cursor) VALUES
 `
 
 var (
-	_ engine.Store         = (*SQLiteStore)(nil)
-	_ engine.CoverageStore = (*SQLiteStore)(nil)
+	_ engine.Store              = (*SQLiteStore)(nil)
+	_ engine.CoverageStore      = (*SQLiteStore)(nil)
+	_ engine.SendRejectionStore = (*SQLiteStore)(nil)
 )
 
 // SearchHit 描述本地全文搜索命中结果。
@@ -156,6 +160,10 @@ func Open(dbPath string) (*SQLiteStore, error) {
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite schema: %w", err)
+	}
+	if err := migrateSQLiteMessagesColumns(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
 	}
 	if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, currentSQLiteSchemaVersion)); err != nil {
 		_ = db.Close()
@@ -263,7 +271,10 @@ func (s *SQLiteStore) UpsertConversations(items []engine.ConversationRecord) err
 		if item.ConversationID == "" {
 			continue
 		}
+		var prevDelivered, prevRead int64
 		if existing, ok, err := s.getConversationTx(tx, item.ConversationID); err == nil && ok {
+			prevDelivered = existing.PeerDeliveredSeq
+			prevRead = existing.PeerReadSeq
 			if item.SyncedMaxSeq < existing.SyncedMaxSeq {
 				item.SyncedMaxSeq = existing.SyncedMaxSeq
 			}
@@ -284,6 +295,12 @@ func (s *SQLiteStore) UpsertConversations(items []engine.ConversationRecord) err
 			}
 		}
 		if wmDelivered, wmRead, err := s.getControlWatermarkTx(tx, item.ConversationID); err == nil {
+			if wmDelivered > prevDelivered {
+				prevDelivered = wmDelivered
+			}
+			if wmRead > prevRead {
+				prevRead = wmRead
+			}
 			if wmDelivered > item.PeerDeliveredSeq {
 				item.PeerDeliveredSeq = wmDelivered
 			}
@@ -317,6 +334,16 @@ func (s *SQLiteStore) UpsertConversations(items []engine.ConversationRecord) err
 			boolToInt(item.Pinned), boolToInt(item.NotNotify),
 		); err != nil {
 			return err
+		}
+		if item.PeerDeliveredSeq > prevDelivered || item.PeerDeliveredSeq > 0 {
+			if err := s.updatePeerDeliveredTx(tx, item.ConversationID, item.PeerDeliveredSeq); err != nil {
+				return err
+			}
+		}
+		if item.PeerReadSeq > prevRead || item.PeerReadSeq > 0 {
+			if err := s.updatePeerReadTx(tx, item.ConversationID, item.PeerReadSeq); err != nil {
+				return err
+			}
 		}
 		if len(item.CoveredRanges) > 0 {
 			if err := s.saveCoveredRangesTx(tx, item.ConversationID, item.CoveredRanges); err != nil {
@@ -368,7 +395,7 @@ func (s *SQLiteStore) ListMessages(conversationID string, beforeSeq int64, limit
 	if beforeSeq > 0 {
 		rows, err = s.db.Query(`
 			SELECT msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-			       content_type, content, self, send_time, create_time, delivery_state,
+			       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 			       revoked, revoked_by, revoked_at, mutation_version
 			FROM messages
 			WHERE conversation_id = ? AND seq > 0 AND seq < ?
@@ -378,7 +405,7 @@ func (s *SQLiteStore) ListMessages(conversationID string, beforeSeq int64, limit
 	} else {
 		rows, err = s.db.Query(`
 			SELECT msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-			       content_type, content, self, send_time, create_time, delivery_state,
+			       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 			       revoked, revoked_by, revoked_at, mutation_version
 			FROM messages
 			WHERE conversation_id = ?
@@ -532,7 +559,7 @@ func (s *SQLiteStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.Mess
 	var selfInt, revokedInt int
 	err = tx.QueryRow(`
 		SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-		       content_type, content, self, send_time, create_time, delivery_state,
+		       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 		       revoked, revoked_by, revoked_at, mutation_version
 		FROM messages
 		WHERE self = 1 AND client_msg_id = ?
@@ -540,7 +567,7 @@ func (s *SQLiteStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.Mess
 	`, clientMsgID).Scan(
 		&rowID, &msg.ID, &msg.ConversationID, &msg.Sequence, &msg.ClientMsgID, &msg.ServerMsgID,
 		&msg.SenderID, &msg.SenderLabel, &msg.ContentType, &msg.Content, &selfInt,
-		&msg.SendTime, &msg.CreateTime, &msg.DeliveryState,
+		&msg.SendTime, &msg.CreateTime, &msg.Status, &msg.DeliveryState, &msg.ErrorCode, &msg.ErrorReason,
 		&revokedInt, &msg.RevokedBy, &msg.RevokedAt, &msg.MutationVersion,
 	)
 	if err == sql.ErrNoRows {
@@ -557,6 +584,7 @@ func (s *SQLiteStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.Mess
 	}
 	if msg.DeliveryState == "" || msg.DeliveryState == string(sdktypes.MessageDeliverySending) {
 		msg.DeliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+		msg.Status = sdktypes.MessageStatusAccepted
 	}
 
 	// 若服务端回显的同 serverMsgID 已先插入另一条记录，合并其 seq/createTime 后删除重复行。
@@ -584,12 +612,12 @@ func (s *SQLiteStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.Mess
 	}
 	if _, err := tx.Exec(`
 		UPDATE messages
-		SET msg_id = ?, server_msg_id = ?, seq = ?, create_time = ?, delivery_state = ?,
-		    revoked = ?, revoked_by = ?, revoked_at = ?, mutation_version = ?, content = ?
+		SET msg_id = ?, server_msg_id = ?, seq = ?, create_time = ?, status = ?, delivery_state = ?,
+		    error_code = ?, error_reason = ?, revoked = ?, revoked_by = ?, revoked_at = ?, mutation_version = ?, content = ?
 		WHERE rowid_id = ?
 	`,
-		msg.ID, msg.ServerMsgID, msg.Sequence, msg.CreateTime, msg.DeliveryState,
-		boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion, msg.Content,
+		msg.ID, msg.ServerMsgID, msg.Sequence, msg.CreateTime, msg.Status, msg.DeliveryState,
+		msg.ErrorCode, msg.ErrorReason, boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion, msg.Content,
 		rowID,
 	); err != nil {
 		return engine.MessageRecord{}, false, err
@@ -647,6 +675,68 @@ func (s *SQLiteStore) ApplyRevoke(tombstone engine.RevokeTombstone) (engine.Mess
 		return engine.MessageRecord{}, false, err
 	}
 	return msg, updated, nil
+}
+
+// ApplySendRejected 将尚未提交落盘的己方发送消息幂等收敛为失败态，永不降级已定序/已提交消息。
+func (s *SQLiteStore) ApplySendRejected(update sdktypes.MessageSendRejectedUpdate, currentUserID string) (engine.MessageRecord, bool, error) {
+	if update.SenderID != "" && currentUserID != "" && update.SenderID != currentUserID {
+		return engine.MessageRecord{}, false, nil
+	}
+	if update.ServerMsgID == "" && update.ClientMsgID == "" {
+		return engine.MessageRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return engine.MessageRecord{}, false, err
+	}
+	defer tx.Rollback()
+
+	rowID, msg, found, err := s.findRejectedSelfMessageTx(tx, update, currentUserID)
+	if err != nil {
+		return engine.MessageRecord{}, false, err
+	}
+	if !found {
+		return engine.MessageRecord{}, false, nil
+	}
+	if msg.Sequence > 0 || deliveryPriority(msg.DeliveryState) >= deliveryPriority(string(sdktypes.MessageDeliveryCommitted)) {
+		return msg, false, nil
+	}
+	reason := update.Reason
+	if reason == "" {
+		reason = update.Permission
+	}
+	next := msg
+	if next.ServerMsgID == "" && update.ServerMsgID != "" {
+		next.ServerMsgID = update.ServerMsgID
+	}
+	next.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+	next.Status = sdktypes.MessageStatusFailed
+	if update.Code != 0 {
+		next.ErrorCode = update.Code
+	}
+	if reason != "" {
+		next.ErrorReason = reason
+	}
+	if next.ServerMsgID == msg.ServerMsgID &&
+		next.DeliveryState == msg.DeliveryState &&
+		next.Status == msg.Status &&
+		next.ErrorCode == msg.ErrorCode &&
+		next.ErrorReason == msg.ErrorReason {
+		return msg, false, nil
+	}
+	if _, err := tx.Exec(`
+		UPDATE messages
+		SET server_msg_id = ?, status = ?, delivery_state = ?, error_code = ?, error_reason = ?
+		WHERE rowid_id = ?
+	`, next.ServerMsgID, next.Status, next.DeliveryState, next.ErrorCode, next.ErrorReason, rowID); err != nil {
+		return engine.MessageRecord{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return engine.MessageRecord{}, false, err
+	}
+	return next, true, nil
 }
 
 func (s *SQLiteStore) GetConversationCursor() (sdktypes.ConversationSyncCursor, error) {
@@ -903,13 +993,13 @@ func (s *SQLiteStore) upsertMessageTx(tx *sql.Tx, msg engine.MessageRecord) (eng
 		if _, err := tx.Exec(`
 			UPDATE messages
 			SET msg_id=?, seq=?, client_msg_id=?, server_msg_id=?, sender_id=?, sender_label=?,
-			    content_type=?, content=?, self=?, send_time=?, create_time=?, delivery_state=?,
-			    revoked=?, revoked_by=?, revoked_at=?, mutation_version=?
+			    content_type=?, content=?, self=?, send_time=?, create_time=?, status=?, delivery_state=?,
+			    error_code=?, error_reason=?, revoked=?, revoked_by=?, revoked_at=?, mutation_version=?
 			WHERE rowid_id=?
 		`,
 			msg.ID, msg.Sequence, msg.ClientMsgID, msg.ServerMsgID, msg.SenderID, msg.SenderLabel,
-			msg.ContentType, msg.Content, boolToInt(msg.Self), msg.SendTime, msg.CreateTime, msg.DeliveryState,
-			boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion,
+			msg.ContentType, msg.Content, boolToInt(msg.Self), msg.SendTime, msg.CreateTime, msg.Status, msg.DeliveryState,
+			msg.ErrorCode, msg.ErrorReason, boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion,
 			rowID,
 		); err != nil {
 			return engine.MessageRecord{}, err
@@ -923,13 +1013,13 @@ func (s *SQLiteStore) upsertMessageTx(tx *sql.Tx, msg engine.MessageRecord) (eng
 	res, err := tx.Exec(`
 		INSERT INTO messages (
 			msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-			content_type, content, self, send_time, create_time, delivery_state,
-			revoked, revoked_by, revoked_at, mutation_version
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			content_type, content, self, send_time, create_time, status, delivery_state,
+			error_code, error_reason, revoked, revoked_by, revoked_at, mutation_version
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		msg.ID, msg.ConversationID, msg.Sequence, msg.ClientMsgID, msg.ServerMsgID, msg.SenderID, msg.SenderLabel,
-		msg.ContentType, msg.Content, boolToInt(msg.Self), msg.SendTime, msg.CreateTime, msg.DeliveryState,
-		boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion,
+		msg.ContentType, msg.Content, boolToInt(msg.Self), msg.SendTime, msg.CreateTime, msg.Status, msg.DeliveryState,
+		msg.ErrorCode, msg.ErrorReason, boolToInt(msg.Revoked), msg.RevokedBy, msg.RevokedAt, msg.MutationVersion,
 	)
 	if err != nil {
 		return engine.MessageRecord{}, err
@@ -952,7 +1042,7 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 		err := tx.QueryRow(query, args...).Scan(
 			&rowID, &item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
 			&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
-			&item.SendTime, &item.CreateTime, &item.DeliveryState,
+			&item.SendTime, &item.CreateTime, &item.Status, &item.DeliveryState, &item.ErrorCode, &item.ErrorReason,
 			&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
 		)
 		if err == sql.ErrNoRows {
@@ -969,7 +1059,7 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 	if msg.ServerMsgID != "" {
 		rowID, item, found, err := scanOne(`
 			SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-			       content_type, content, self, send_time, create_time, delivery_state,
+			       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 			       revoked, revoked_by, revoked_at, mutation_version
 			FROM messages WHERE conversation_id = ? AND server_msg_id = ? LIMIT 1
 		`, msg.ConversationID, msg.ServerMsgID)
@@ -982,7 +1072,7 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 		if msg.SenderID != "" {
 			rowID, item, found, err := scanOne(`
 				SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-				       content_type, content, self, send_time, create_time, delivery_state,
+				       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 				       revoked, revoked_by, revoked_at, mutation_version
 				FROM messages
 				WHERE conversation_id = ? AND client_msg_id = ?
@@ -996,7 +1086,7 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 		} else {
 			rowID, item, found, err := scanOne(`
 				SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-				       content_type, content, self, send_time, create_time, delivery_state,
+				       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 				       revoked, revoked_by, revoked_at, mutation_version
 				FROM messages
 				WHERE conversation_id = ? AND client_msg_id = ?
@@ -1013,7 +1103,7 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 	if msg.Sequence > 0 {
 		return scanOne(`
 			SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-			       content_type, content, self, send_time, create_time, delivery_state,
+			       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 			       revoked, revoked_by, revoked_at, mutation_version
 			FROM messages
 			WHERE conversation_id = ? AND seq = ?
@@ -1022,6 +1112,75 @@ func (s *SQLiteStore) findExistingMessageTx(tx *sql.Tx, msg engine.MessageRecord
 		`, msg.ConversationID, msg.Sequence, msg.ServerMsgID, msg.ServerMsgID)
 	}
 
+	return 0, engine.MessageRecord{}, false, nil
+}
+
+func (s *SQLiteStore) findRejectedSelfMessageTx(
+	tx *sql.Tx,
+	update sdktypes.MessageSendRejectedUpdate,
+	currentUserID string,
+) (int64, engine.MessageRecord, bool, error) {
+	scanOne := func(query string, args ...any) (int64, engine.MessageRecord, bool, error) {
+		var rowID int64
+		var item engine.MessageRecord
+		var selfInt, revokedInt int
+		err := tx.QueryRow(query, args...).Scan(
+			&rowID, &item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
+			&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
+			&item.SendTime, &item.CreateTime, &item.Status, &item.DeliveryState, &item.ErrorCode, &item.ErrorReason,
+			&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
+		)
+		if err == sql.ErrNoRows {
+			return 0, engine.MessageRecord{}, false, nil
+		}
+		if err != nil {
+			return 0, engine.MessageRecord{}, false, err
+		}
+		item.Self = selfInt != 0
+		item.Revoked = revokedInt != 0
+		return rowID, item, true, nil
+	}
+
+	const selectCols = `
+		SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
+		       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
+		       revoked, revoked_by, revoked_at, mutation_version
+		FROM messages
+	`
+	if update.ServerMsgID != "" {
+		var (
+			rowID int64
+			item  engine.MessageRecord
+			found bool
+			err   error
+		)
+		if update.ConversationID != "" {
+			rowID, item, found, err = scanOne(
+				selectCols+` WHERE conversation_id = ? AND server_msg_id = ? AND (self = 1 OR (? != '' AND sender_id = ?)) LIMIT 1`,
+				update.ConversationID, update.ServerMsgID, currentUserID, currentUserID,
+			)
+		} else {
+			rowID, item, found, err = scanOne(
+				selectCols+` WHERE server_msg_id = ? AND (self = 1 OR (? != '' AND sender_id = ?)) LIMIT 1`,
+				update.ServerMsgID, currentUserID, currentUserID,
+			)
+		}
+		if err != nil || found {
+			return rowID, item, found, err
+		}
+	}
+	if update.ClientMsgID != "" {
+		if update.ConversationID != "" {
+			return scanOne(
+				selectCols+` WHERE conversation_id = ? AND client_msg_id = ? AND (self = 1 OR (? != '' AND sender_id = ?)) AND (? = '' OR server_msg_id = '' OR server_msg_id = ?) LIMIT 1`,
+				update.ConversationID, update.ClientMsgID, currentUserID, currentUserID, update.ServerMsgID, update.ServerMsgID,
+			)
+		}
+		return scanOne(
+			selectCols+` WHERE client_msg_id = ? AND (self = 1 OR (? != '' AND sender_id = ?)) AND (? = '' OR server_msg_id = '' OR server_msg_id = ?) LIMIT 1`,
+			update.ClientMsgID, currentUserID, currentUserID, update.ServerMsgID, update.ServerMsgID,
+		)
+	}
 	return 0, engine.MessageRecord{}, false, nil
 }
 
@@ -1105,8 +1264,10 @@ func (s *SQLiteStore) updatePeerDeliveredTx(tx *sql.Tx, conversationID string, d
 	_, err := tx.Exec(`
 		UPDATE messages
 		SET delivery_state = ?
-		WHERE conversation_id = ? AND self = 1 AND seq > 0 AND seq <= ? AND delivery_state != ?
-	`, string(sdktypes.MessageDeliveryDelivered), conversationID, deliveredSeq, string(sdktypes.MessageDeliveryRead))
+		WHERE conversation_id = ? AND self = 1 AND seq > 0 AND seq <= ?
+		  AND delivery_state != ? AND delivery_state != ?
+	`, string(sdktypes.MessageDeliveryDelivered), conversationID, deliveredSeq,
+		string(sdktypes.MessageDeliveryRead), string(sdktypes.MessageDeliveryFailed))
 	return err
 }
 
@@ -1128,8 +1289,8 @@ func (s *SQLiteStore) updatePeerReadTx(tx *sql.Tx, conversationID string, readSe
 	_, err := tx.Exec(`
 		UPDATE messages
 		SET delivery_state = ?
-		WHERE conversation_id = ? AND self = 1 AND seq > 0 AND seq <= ?
-	`, string(sdktypes.MessageDeliveryRead), conversationID, readSeq)
+		WHERE conversation_id = ? AND self = 1 AND seq > 0 AND seq <= ? AND delivery_state != ?
+	`, string(sdktypes.MessageDeliveryRead), conversationID, readSeq, string(sdktypes.MessageDeliveryFailed))
 	return err
 }
 
@@ -1160,7 +1321,7 @@ func (s *SQLiteStore) applyRevokeTx(tx *sql.Tx, tombstone engine.RevokeTombstone
 	var selfInt, revokedInt int
 	err = tx.QueryRow(`
 		SELECT rowid_id, msg_id, conversation_id, seq, client_msg_id, server_msg_id, sender_id, sender_label,
-		       content_type, content, self, send_time, create_time, delivery_state,
+		       content_type, content, self, send_time, create_time, status, delivery_state, error_code, error_reason,
 		       revoked, revoked_by, revoked_at, mutation_version
 		FROM messages
 		WHERE conversation_id = ? AND server_msg_id = ?
@@ -1168,7 +1329,7 @@ func (s *SQLiteStore) applyRevokeTx(tx *sql.Tx, tombstone engine.RevokeTombstone
 	`, tombstone.ConversationID, tombstone.ServerMsgID).Scan(
 		&rowID, &msg.ID, &msg.ConversationID, &msg.Sequence, &msg.ClientMsgID, &msg.ServerMsgID,
 		&msg.SenderID, &msg.SenderLabel, &msg.ContentType, &msg.Content, &selfInt,
-		&msg.SendTime, &msg.CreateTime, &msg.DeliveryState,
+		&msg.SendTime, &msg.CreateTime, &msg.Status, &msg.DeliveryState, &msg.ErrorCode, &msg.ErrorReason,
 		&revokedInt, &msg.RevokedBy, &msg.RevokedAt, &msg.MutationVersion,
 	)
 	if err == sql.ErrNoRows {
@@ -1218,7 +1379,7 @@ func scanMessageRow(rows *sql.Rows) (engine.MessageRecord, error) {
 	if err := rows.Scan(
 		&item.ID, &item.ConversationID, &item.Sequence, &item.ClientMsgID, &item.ServerMsgID,
 		&item.SenderID, &item.SenderLabel, &item.ContentType, &item.Content, &selfInt,
-		&item.SendTime, &item.CreateTime, &item.DeliveryState,
+		&item.SendTime, &item.CreateTime, &item.Status, &item.DeliveryState, &item.ErrorCode, &item.ErrorReason,
 		&revokedInt, &item.RevokedBy, &item.RevokedAt, &item.MutationVersion,
 	); err != nil {
 		return engine.MessageRecord{}, err
@@ -1228,15 +1389,64 @@ func scanMessageRow(rows *sql.Rows) (engine.MessageRecord, error) {
 	return item, nil
 }
 
+func migrateSQLiteMessagesColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(messages)`)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]struct{})
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[name] = struct{}{}
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	alterStmts := []struct {
+		col  string
+		stmt string
+	}{
+		{"status", `ALTER TABLE messages ADD COLUMN status INTEGER NOT NULL DEFAULT 0`},
+		{"error_code", `ALTER TABLE messages ADD COLUMN error_code INTEGER NOT NULL DEFAULT 0`},
+		{"error_reason", `ALTER TABLE messages ADD COLUMN error_reason TEXT NOT NULL DEFAULT ''`},
+	}
+	for _, item := range alterStmts {
+		if _, ok := existing[item.col]; !ok {
+			if _, err := db.Exec(item.stmt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func mergeRecord(existing, incoming engine.MessageRecord) engine.MessageRecord {
 	merged := existing
-	if incoming.ID != "" {
+	incomingAuthoritative := incoming.Sequence > 0
+	existingAuthoritative := existing.Sequence > 0
+	preferExistingPayload := existingAuthoritative && !incomingAuthoritative
+
+	if incomingAuthoritative {
+		if incoming.ID != "" {
+			merged.ID = incoming.ID
+		}
+	} else if !existingAuthoritative && incoming.ID != "" {
 		merged.ID = incoming.ID
 	}
 	if incoming.Sequence > merged.Sequence {
 		merged.Sequence = incoming.Sequence
 	}
-	if incoming.ServerMsgID != "" {
+	if incomingAuthoritative {
+		if incoming.ServerMsgID != "" {
+			merged.ServerMsgID = incoming.ServerMsgID
+		}
+	} else if !existingAuthoritative && incoming.ServerMsgID != "" {
 		merged.ServerMsgID = incoming.ServerMsgID
 	}
 	if incoming.ClientMsgID != "" {
@@ -1248,20 +1458,44 @@ func mergeRecord(existing, incoming engine.MessageRecord) engine.MessageRecord {
 	if incoming.SenderLabel != "" {
 		merged.SenderLabel = incoming.SenderLabel
 	}
-	if incoming.ContentType != 0 {
+	if !preferExistingPayload && incoming.ContentType != 0 {
 		merged.ContentType = incoming.ContentType
 	}
-	if !merged.Revoked && incoming.Content != "" {
-		merged.Content = incoming.Content
+	if !merged.Revoked {
+		if incomingAuthoritative {
+			merged.Content = incoming.Content
+		} else if !preferExistingPayload && incoming.Content != "" {
+			merged.Content = incoming.Content
+		}
 	}
-	if incoming.SendTime > 0 {
+	if !preferExistingPayload && incoming.SendTime > 0 {
 		merged.SendTime = incoming.SendTime
 	}
-	if incoming.CreateTime > 0 {
+	if !preferExistingPayload && incoming.CreateTime > 0 {
 		merged.CreateTime = incoming.CreateTime
 	}
-	if deliveryPriority(incoming.DeliveryState) > deliveryPriority(merged.DeliveryState) {
-		merged.DeliveryState = incoming.DeliveryState
+	if incoming.DeliveryState == string(sdktypes.MessageDeliveryFailed) {
+		if merged.Sequence == 0 && deliveryPriority(merged.DeliveryState) < deliveryPriority(string(sdktypes.MessageDeliveryCommitted)) {
+			merged.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+			merged.Status = sdktypes.MessageStatusFailed
+			if incoming.ErrorCode != 0 {
+				merged.ErrorCode = incoming.ErrorCode
+			}
+			if incoming.ErrorReason != "" {
+				merged.ErrorReason = incoming.ErrorReason
+			}
+		}
+	} else {
+		if incoming.DeliveryState != "" && deliveryPriority(incoming.DeliveryState) > deliveryPriority(merged.DeliveryState) {
+			merged.DeliveryState = incoming.DeliveryState
+			if deliveryPriority(merged.DeliveryState) >= deliveryPriority(string(sdktypes.MessageDeliveryCommitted)) {
+				merged.ErrorCode = 0
+				merged.ErrorReason = ""
+			}
+		}
+		if incoming.Status != 0 && !(merged.Sequence > 0 && incoming.Status == sdktypes.MessageStatusFailed) {
+			merged.Status = incoming.Status
+		}
 	}
 	if incoming.Revoked && incoming.MutationVersion >= merged.MutationVersion {
 		merged.Revoked = true
@@ -1279,7 +1513,7 @@ func deliveryPriority(state string) int {
 		return 1
 	case string(sdktypes.MessageDeliveryBrokerAccepted):
 		return 2
-	case string(sdktypes.MessageDeliveryCommitted):
+	case "sent", string(sdktypes.MessageDeliveryCommitted):
 		return 3
 	case string(sdktypes.MessageDeliveryDelivered):
 		return 4

@@ -74,75 +74,109 @@ function computeBubbleRadius(
 
 function DeliveryBadge({
   state,
+  locale,
   failedTitle,
 }: {
   state: MessageRecord["deliveryState"];
+  locale: "zh-CN" | "en-US";
   failedTitle?: string;
 }) {
-  if (state === "failed") {
-    return (
-      <span
-        title={failedTitle || "发送失败"}
-        className="inline-flex items-center"
-        style={{ color: "var(--status-danger)" }}
-      >
-        <AlertCircle size={14} strokeWidth={2.2} />
-      </span>
-    );
+  const isEn = locale === "en-US";
+  switch (state) {
+    case "failed":
+      return (
+        <span
+          title={failedTitle || (isEn ? "Failed to send" : "发送失败")}
+          aria-label={failedTitle || (isEn ? "Failed to send" : "发送失败")}
+          className="inline-flex items-center"
+          style={{ color: "var(--status-danger)" }}
+        >
+          <AlertCircle size={14} strokeWidth={2.2} />
+        </span>
+      );
+    case "sending":
+      return (
+        <span
+          title={isEn ? "Sending" : "发送中"}
+          aria-label={isEn ? "Sending" : "发送中"}
+          className="inline-flex items-center"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          <Clock size={13} strokeWidth={2} />
+        </span>
+      );
+    case "read":
+      return (
+        <span
+          title={isEn ? "Read" : "对方已读"}
+          aria-label={isEn ? "Read" : "对方已读"}
+          className="inline-flex items-center"
+          style={{ color: "var(--status-ok)" }}
+        >
+          <CheckCheck size={15} strokeWidth={2.5} />
+        </span>
+      );
+    case "delivered":
+      return (
+        <span
+          title={isEn ? "Delivered" : "已送达"}
+          aria-label={isEn ? "Delivered" : "已送达"}
+          className="inline-flex items-center"
+          style={{ color: "var(--ink-secondary)" }}
+        >
+          <CheckCheck size={15} strokeWidth={2.2} />
+        </span>
+      );
+    case "broker_accepted":
+      return (
+        <span
+          title={isEn ? "Accepted" : "已受理"}
+          aria-label={isEn ? "Accepted" : "已受理"}
+          className="inline-flex items-center"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          <Check size={14} strokeWidth={2.2} />
+        </span>
+      );
+    case "sent":
+    case "committed":
+    default:
+      return (
+        <span
+          title={isEn ? "Sent" : "已发送"}
+          aria-label={isEn ? "Sent" : "已发送"}
+          className="inline-flex items-center"
+          style={{ color: "var(--ink-tertiary)" }}
+        >
+          <Check size={14} strokeWidth={2.2} />
+        </span>
+      );
   }
-  if (state === "sending") {
-    return (
-      <span
-        title="发送中"
-        className="inline-flex items-center"
-        style={{ color: "var(--ink-tertiary)" }}
-      >
-        <Clock size={13} strokeWidth={2} />
-      </span>
-    );
+}
+
+function resolveFailedMessageReason(
+  msg: MessageRecord,
+  failedMessageErrors: Record<string, import("../../../i18n/errors/index").StructuredErrorInfo> | undefined,
+  locale: "zh-CN" | "en-US",
+): string {
+  const errInfo =
+    (msg.clientMsgId ? failedMessageErrors?.[msg.clientMsgId] : undefined) ??
+    (msg.serverMsgId ? failedMessageErrors?.[msg.serverMsgId] : undefined) ??
+    failedMessageErrors?.[msg.localId];
+  if (errInfo) {
+    return formatErrorDisplay(locale, errInfo);
   }
-  if (state === "read") {
-    return (
-      <span
-        title="对方已读"
-        className="inline-flex items-center"
-        style={{ color: "var(--status-ok)" }}
-      >
-        <CheckCheck size={15} strokeWidth={2.5} />
-      </span>
-    );
+  if ((msg.errorCode && msg.errorCode > 0) || (msg.errorReason && msg.errorReason.trim())) {
+    return formatErrorDisplay(locale, {
+      code: msg.errorCode,
+      trustedMessage: msg.errorReason?.trim() || undefined,
+      kind: msg.errorCode && msg.errorCode > 0 ? "platform" : "unknown",
+      fallbackKey: "FAILED_MESSAGE_GENERIC",
+    });
   }
-  if (state === "delivered") {
-    return (
-      <span
-        title="已送达"
-        className="inline-flex items-center"
-        style={{ color: "var(--ink-secondary)" }}
-      >
-        <CheckCheck size={15} strokeWidth={2.2} />
-      </span>
-    );
-  }
-  if (state === "broker_accepted") {
-    return (
-      <span
-        title="已受理"
-        className="inline-flex items-center"
-        style={{ color: "var(--ink-tertiary)" }}
-      >
-        <Check size={14} strokeWidth={2.2} />
-      </span>
-    );
-  }
-  return (
-    <span
-      title="已发送"
-      className="inline-flex items-center"
-      style={{ color: "var(--ink-tertiary)" }}
-    >
-      <Check size={14} strokeWidth={2.2} />
-    </span>
-  );
+  return resolveErrorMessage(locale, {
+    fallbackKey: "FAILED_MESSAGE_GENERIC",
+  });
 }
 
 export interface ChatPaneProps {
@@ -680,7 +714,9 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                             ),
                           onClick: () => void handleCopy(row.msg),
                         },
-                        ...(!isDismissedGroup && row.msg.serverMsgId
+                        ...(!isDismissedGroup &&
+                        row.msg.serverMsgId &&
+                        row.msg.deliveryState !== "failed"
                           ? [
                               {
                                 key: "reply",
@@ -700,7 +736,10 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                               },
                             ]
                           : []),
-                        ...(!isDismissedGroup && row.isSelf && row.msg.serverMsgId
+                        ...(!isDismissedGroup &&
+                        row.isSelf &&
+                        row.msg.serverMsgId &&
+                        row.msg.deliveryState !== "failed"
                           ? [
                               {
                                 key: "revoke",
@@ -717,6 +756,10 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                             ]
                           : []),
                       ];
+                      const failedReason =
+                        row.isSelf && row.msg.deliveryState === "failed"
+                          ? resolveFailedMessageReason(row.msg, failedMessageErrors, locale)
+                          : undefined;
                       const useGlassActions =
                         Boolean(preferences.liquidGlass) && hoveredMsgId === row.msg.localId;
                       return (
@@ -862,20 +905,8 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                 <div className="shrink-0 pb-1">
                                   <DeliveryBadge
                                     state={row.msg.deliveryState}
-                                    failedTitle={
-                                      row.msg.deliveryState === "failed"
-                                        ? (() => {
-                                            const errInfo =
-                                              failedMessageErrors?.[row.msg.clientMsgId] ??
-                                              failedMessageErrors?.[row.msg.localId];
-                                            return errInfo
-                                              ? formatErrorDisplay(locale, errInfo)
-                                              : resolveErrorMessage(locale, {
-                                                  fallbackKey: "FAILED_MESSAGE_GENERIC",
-                                                });
-                                          })()
-                                        : undefined
-                                    }
+                                    locale={locale}
+                                    failedTitle={failedReason}
                                   />
                                 </div>
                               )}
@@ -905,6 +936,15 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                 </div>
                               )}
                             </div>
+                            {failedReason && (
+                              <div
+                                role="alert"
+                                className="mt-1 px-1 text-[11.5px] leading-snug text-right max-w-full break-words"
+                                style={{ color: "var(--status-danger)" }}
+                              >
+                                {failedReason}
+                              </div>
+                            )}
                           </div>
                         </div>
                       );

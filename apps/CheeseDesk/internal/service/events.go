@@ -28,9 +28,10 @@ type ChatBatchEvent struct {
 	Conversations        []engine.ConversationRecord `json:"conversations,omitempty"`
 	RemovedConversations []string                    `json:"removedConversations,omitempty"`
 	MessagesByConv       map[string][]engine.MessageRecord `json:"messagesByConv,omitempty"`
-	DeliveryUpdates      []sdktypes.DeliveryUpdate   `json:"deliveryUpdates,omitempty"`
-	ReadUpdates          []sdktypes.ReadUpdate       `json:"readUpdates,omitempty"`
-	RevokeUpdates        []sdktypes.RevokeUpdate     `json:"revokeUpdates,omitempty"`
+	DeliveryUpdates      []sdktypes.DeliveryUpdate            `json:"deliveryUpdates,omitempty"`
+	ReadUpdates          []sdktypes.ReadUpdate                `json:"readUpdates,omitempty"`
+	RevokeUpdates        []sdktypes.RevokeUpdate              `json:"revokeUpdates,omitempty"`
+	SendRejections       []sdktypes.MessageSendRejectedUpdate `json:"sendRejections,omitempty"`
 }
 
 // TypingEvent 推送瞬时输入中状态或过期清理信号。

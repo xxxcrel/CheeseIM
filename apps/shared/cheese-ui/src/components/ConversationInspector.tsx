@@ -176,10 +176,11 @@ export function ConversationInspector() {
           <div className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
             同步水位
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {[
               { label: "Max Seq", value: conv.maxSeq },
               { label: "已读水位", value: conv.readSeq },
+              { label: "对端送达", value: conv.peerDeliveredSeq },
               { label: "对端已读", value: conv.peerReadSeq },
             ].map((stat) => (
               <div

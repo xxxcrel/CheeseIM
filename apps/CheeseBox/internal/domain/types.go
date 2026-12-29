@@ -42,7 +42,10 @@ type MessageItem struct {
 	Self            bool
 	SendTime        int64
 	CreateTime      int64
+	Status          int32
 	DeliveryState   string
+	ErrorCode       int
+	ErrorReason     string
 	Revoked         bool
 	RevokedBy       string
 	RevokedAt       int64

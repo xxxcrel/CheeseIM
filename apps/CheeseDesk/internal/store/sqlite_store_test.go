@@ -316,3 +316,236 @@ func TestSQLiteStoreKeepsDistinctSendersWithSameClientMsgID(t *testing.T) {
 	}
 }
 
+func TestSQLiteStoreUpsertConversationsAdvancesOutgoingStatesAndProtectsAuthoritativeHistory(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "im.db"))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer st.Close()
+
+	const convID = "s:u1:u2"
+	// 1. 先落盘三条已定序自发消息（seq=11, 12, 13），模拟离线期间未收到在线 CHAT_DELIVERY / CHAT_READ。
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{
+		{
+			ID:             "srv-11",
+			ConversationID: convID,
+			Sequence:       11,
+			ClientMsgID:    "cli-11",
+			ServerMsgID:    "srv-11",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "msg-11",
+			SendTime:       1100,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+		{
+			ID:             "srv-12",
+			ConversationID: convID,
+			Sequence:       12,
+			ClientMsgID:    "cli-12",
+			ServerMsgID:    "srv-12",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "msg-12",
+			SendTime:       1200,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+		{
+			ID:             "srv-13",
+			ConversationID: convID,
+			Sequence:       13,
+			ClientMsgID:    "cli-13",
+			ServerMsgID:    "srv-13",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "msg-13",
+			SendTime:       1300,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	// 2. 重连经 /read-snapshots -> UpsertConversations 推进 PeerReadSeq=11, PeerDeliveredSeq=12。
+	if err := st.UpsertConversations([]engine.ConversationRecord{{
+		ConversationID:   convID,
+		Title:            "u2",
+		ServerMaxSeq:     13,
+		PeerDeliveredSeq: 12,
+		PeerReadSeq:      11,
+	}}); err != nil {
+		t.Fatalf("UpsertConversations() error = %v", err)
+	}
+
+	msgs, err := st.ListMessages(convID, 0, 10)
+	if err != nil || len(msgs) != 3 {
+		t.Fatalf("ListMessages() = %+v, err=%v", msgs, err)
+	}
+	if msgs[0].DeliveryState != string(sdktypes.MessageDeliveryRead) {
+		t.Fatalf("seq=11 state = %q, want read", msgs[0].DeliveryState)
+	}
+	if msgs[1].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
+		t.Fatalf("seq=12 state = %q, want delivered", msgs[1].DeliveryState)
+	}
+	if msgs[2].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("seq=13 state = %q, want committed", msgs[2].DeliveryState)
+	}
+
+	// 3. 权威历史（seq > 0）覆盖本地未定序乐观草稿，且迟到的乐观草稿（seq == 0）不得反盖权威载荷。
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{{
+		ID:             "cli-14",
+		ConversationID: convID,
+		Sequence:       0,
+		ClientMsgID:    "cli-14",
+		SenderID:       "u1",
+		Self:           true,
+		ContentType:    101,
+		Content:        "optimistic draft",
+		SendTime:       1400,
+		DeliveryState:  string(sdktypes.MessageDeliverySending),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(draft) error = %v", err)
+	}
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{{
+		ID:             "srv-14",
+		ConversationID: convID,
+		Sequence:       14,
+		ClientMsgID:    "cli-14",
+		ServerMsgID:    "srv-14",
+		SenderID:       "u1",
+		Self:           true,
+		ContentType:    101,
+		Content:        "authoritative server text",
+		SendTime:       1450,
+		CreateTime:     1455,
+		DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(authoritative) error = %v", err)
+	}
+	// 迟到的 seq=0 乐观记录再次写入，不得覆盖权威正文和时间。
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{{
+		ID:             "cli-14",
+		ConversationID: convID,
+		Sequence:       0,
+		ClientMsgID:    "cli-14",
+		SenderID:       "u1",
+		Self:           true,
+		ContentType:    101,
+		Content:        "stale draft overwrite attempt",
+		SendTime:       1399,
+		DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages(stale draft) error = %v", err)
+	}
+
+	msgsAfter, err := st.ListMessages(convID, 0, 10)
+	if err != nil || len(msgsAfter) != 4 {
+		t.Fatalf("ListMessages() after merge = %+v, err=%v", msgsAfter, err)
+	}
+	m14 := msgsAfter[3]
+	if m14.Sequence != 14 || m14.ServerMsgID != "srv-14" || m14.Content != "authoritative server text" || m14.SendTime != 1450 {
+		t.Fatalf("authoritative payload corrupted: %+v", m14)
+	}
+}
+
+func TestSQLiteStoreApplySendRejectedConvergesAndProtectsCommitted(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(filepath.Join(dir, "im.db"))
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer st.Close()
+
+	const convID = "g:grp-reject"
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{
+		{
+			ID:             "cli-pending",
+			ConversationID: convID,
+			Sequence:       0,
+			ClientMsgID:    "cli-pending",
+			ServerMsgID:    "srv-pending",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "muted attempt",
+			SendTime:       1000,
+			Status:         sdktypes.MessageStatusAccepted,
+			DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
+		},
+		{
+			ID:             "srv-committed",
+			ConversationID: convID,
+			Sequence:       25,
+			ClientMsgID:    "cli-committed",
+			ServerMsgID:    "srv-committed",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "already committed",
+			SendTime:       900,
+			Status:         sdktypes.MessageStatusDelivered,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	rej, changed, err := st.ApplySendRejected(sdktypes.MessageSendRejectedUpdate{
+		ConversationID: convID,
+		ServerMsgID:    "srv-pending",
+		ClientMsgID:    "cli-pending",
+		SenderID:       "u1",
+		Code:           1104,
+		Permission:     "GROUP_MEMBER_MUTED",
+		Reason:         "member is muted",
+	}, "u1")
+	if err != nil || !changed {
+		t.Fatalf("ApplySendRejected() changed=%v err=%v", changed, err)
+	}
+	if rej.DeliveryState != string(sdktypes.MessageDeliveryFailed) ||
+		rej.Status != sdktypes.MessageStatusFailed ||
+		rej.ErrorCode != 1104 ||
+		rej.ErrorReason != "member is muted" {
+		t.Fatalf("rejected record = %+v", rej)
+	}
+
+	// 幂等重放返回 changed=false
+	if _, changedAgain, err := st.ApplySendRejected(sdktypes.MessageSendRejectedUpdate{
+		ConversationID: convID,
+		ServerMsgID:    "srv-pending",
+		ClientMsgID:    "cli-pending",
+		SenderID:       "u1",
+		Code:           1104,
+		Reason:         "member is muted",
+	}, "u1"); err != nil || changedAgain {
+		t.Fatalf("duplicate ApplySendRejected() changed=%v err=%v, want false,nil", changedAgain, err)
+	}
+
+	// 已定序消息绝不因过时拒收通知降级，且后续 UpsertConversations 推进水位也不得把 failed 误改为 delivered/read。
+	if _, changedCommitted, err := st.ApplySendRejected(sdktypes.MessageSendRejectedUpdate{
+		ConversationID: convID,
+		ServerMsgID:    "srv-committed",
+		ClientMsgID:    "cli-committed",
+		SenderID:       "u1",
+		Code:           1103,
+		Reason:         "stale rejection",
+	}, "u1"); err != nil || changedCommitted {
+		t.Fatalf("committed msg downgraded: changed=%v err=%v", changedCommitted, err)
+	}
+
+	msgs, err := st.ListMessages(convID, 0, 10)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("ListMessages() = %+v, err=%v", msgs, err)
+	}
+	if msgs[0].Sequence != 25 || msgs[0].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("committed msg unexpected: %+v", msgs[0])
+	}
+	if msgs[1].DeliveryState != string(sdktypes.MessageDeliveryFailed) || msgs[1].ErrorCode != 1104 || msgs[1].ErrorReason != "member is muted" {
+		t.Fatalf("failed msg unexpected after reload: %+v", msgs[1])
+	}
+}
+

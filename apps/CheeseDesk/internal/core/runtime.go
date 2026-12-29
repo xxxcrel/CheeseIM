@@ -391,6 +391,11 @@ func (r *Runtime) forwardEngineEvents(stop <-chan struct{}, eng *engine.Engine) 
 					pending.RevokeUpdates = append(pending.RevokeUpdates, *ev.Revoke)
 					dirty = true
 				}
+	case engine.EventMessageSendRejected:
+				if ev.SendRejected != nil {
+					pending.SendRejections = append(pending.SendRejections, *ev.SendRejected)
+					dirty = true
+				}
 			case engine.EventTypingUpdated:
 				if ev.TypingCleared || ev.Typing == nil {
 					r.publish(EventChatTyping, TypingEvent{

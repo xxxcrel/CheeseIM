@@ -52,11 +52,15 @@ type MessageRecord struct {
 	ServerMsgID     string `json:"server_msg_id"`
 	SenderID        string `json:"sender_id"`
 	SenderLabel     string `json:"sender_label"`
+	ContentType     int32  `json:"content_type,omitempty"`
 	Content         string `json:"content"`
 	Self            bool   `json:"self"`
 	SendTime        int64  `json:"send_time"`
 	CreateTime      int64  `json:"create_time"`
+	Status          int32  `json:"status,omitempty"`
 	DeliveryState   string `json:"delivery_state,omitempty"`
+	ErrorCode       int    `json:"error_code,omitempty"`
+	ErrorReason     string `json:"error_reason,omitempty"`
 	Revoked         bool   `json:"revoked,omitempty"`
 	RevokedBy       string `json:"revoked_by,omitempty"`
 	RevokedAt       int64  `json:"revoked_at,omitempty"`

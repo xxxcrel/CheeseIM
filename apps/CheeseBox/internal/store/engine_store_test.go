@@ -102,3 +102,165 @@ func TestJSONEngineStoreSaveIncomingWithDeliveryAckRollsBackOnDiskFailure(t *tes
 		t.Fatalf("state not rolled back on save failure: msgs=%d acks=%d", len(msgs), len(acks))
 	}
 }
+
+func TestJSONEngineStoreUpsertConversationsAdvancesWatermarksAndProtectsAuthoritativePayload(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONEngineStore() error = %v", err)
+	}
+
+	const convID = "s:u1:u2"
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{
+		{
+			ID:             "cli-1",
+			ConversationID: convID,
+			Sequence:       0,
+			ClientMsgID:    "cli-1",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "draft-1",
+			SendTime:       1000,
+			DeliveryState:  string(sdktypes.MessageDeliverySending),
+		},
+		{
+			ID:             "srv-2",
+			ConversationID: convID,
+			Sequence:       2,
+			ClientMsgID:    "cli-2",
+			ServerMsgID:    "srv-2",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "committed-2",
+			SendTime:       1200,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+		{
+			ID:             "srv-3",
+			ConversationID: convID,
+			Sequence:       3,
+			ClientMsgID:    "cli-3",
+			ServerMsgID:    "srv-3",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "committed-3",
+			SendTime:       1300,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	// 权威历史 seq=1 覆盖本地草稿 cli-1，随后迟到草稿 seq=0 不得反盖权威内容。
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{
+		{
+			ID:             "srv-1",
+			ConversationID: convID,
+			Sequence:       1,
+			ClientMsgID:    "cli-1",
+			ServerMsgID:    "srv-1",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "authoritative-1",
+			SendTime:       1050,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+		{
+			ID:             "cli-1",
+			ConversationID: convID,
+			Sequence:       0,
+			ClientMsgID:    "cli-1",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    101,
+			Content:        "stale-draft-1",
+			SendTime:       999,
+			DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages(merge) error = %v", err)
+	}
+
+	// UpsertConversations 推进 PeerReadSeq=1, PeerDeliveredSeq=2，并持久化到磁盘后重开验证。
+	if err := st.UpsertConversations([]engine.ConversationRecord{{
+		ConversationID:   convID,
+		Title:            "u2",
+		ServerMaxSeq:     3,
+		PeerReadSeq:      1,
+		PeerDeliveredSeq: 2,
+	}}); err != nil {
+		t.Fatalf("UpsertConversations() error = %v", err)
+	}
+
+	reopened, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("reopen NewJSONEngineStore() error = %v", err)
+	}
+	msgs, err := reopened.ListMessages(convID, 0, 10)
+	if err != nil || len(msgs) != 3 {
+		t.Fatalf("ListMessages() = %+v, err=%v", msgs, err)
+	}
+	if msgs[0].Content != "authoritative-1" || msgs[0].DeliveryState != string(sdktypes.MessageDeliveryRead) {
+		t.Fatalf("seq=1 = %+v, want authoritative-1 & read", msgs[0])
+	}
+	if msgs[1].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
+		t.Fatalf("seq=2 = %+v, want delivered", msgs[1])
+	}
+	if msgs[2].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("seq=3 = %+v, want committed", msgs[2])
+	}
+}
+
+func TestJSONEngineStoreApplySendRejectedPersistsAndProtectsCommitted(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONEngineStore() error = %v", err)
+	}
+
+	const convID = "g:box-grp"
+	if _, err := st.UpsertMessages(convID, []engine.MessageRecord{{
+		ID:             "cli-rej",
+		ConversationID: convID,
+		Sequence:       0,
+		ClientMsgID:    "cli-rej",
+		ServerMsgID:    "srv-rej",
+		SenderID:       "u1",
+		Self:           true,
+		ContentType:    101,
+		Content:        "blocked msg",
+		SendTime:       1000,
+		DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
+	}}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	updated, changed, err := st.ApplySendRejected(sdktypes.MessageSendRejectedUpdate{
+		ConversationID: convID,
+		ServerMsgID:    "srv-rej",
+		ClientMsgID:    "cli-rej",
+		SenderID:       "u1",
+		Code:           1103,
+		Permission:     "GROUP_NOT_MEMBER",
+		Reason:         "not a group member",
+	}, "u1")
+	if err != nil || !changed {
+		t.Fatalf("ApplySendRejected() changed=%v err=%v", changed, err)
+	}
+	if updated.DeliveryState != string(sdktypes.MessageDeliveryFailed) || updated.ErrorCode != 1103 {
+		t.Fatalf("updated = %+v, want failed code=1103", updated)
+	}
+
+	reopened, err := NewJSONEngineStore(dir)
+	if err != nil {
+		t.Fatalf("reopen error = %v", err)
+	}
+	msgs, _ := reopened.ListMessages(convID, 0, 10)
+	if len(msgs) != 1 || msgs[0].DeliveryState != string(sdktypes.MessageDeliveryFailed) || msgs[0].ErrorReason != "not a group member" {
+		t.Fatalf("persisted rejected msg = %+v", msgs)
+	}
+}

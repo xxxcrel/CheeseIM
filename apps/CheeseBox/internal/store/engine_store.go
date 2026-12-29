@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	_ engine.Store         = (*JSONEngineStore)(nil)
-	_ engine.CoverageStore = (*JSONEngineStore)(nil)
+	_ engine.Store              = (*JSONEngineStore)(nil)
+	_ engine.CoverageStore      = (*JSONEngineStore)(nil)
+	_ engine.SendRejectionStore = (*JSONEngineStore)(nil)
 )
 
 // JSONEngineStore 将 CheeseBox 按用户隔离的原子 JSON v2 存储适配为 sdks/go/engine.Store 与 CoverageStore。
@@ -88,6 +89,8 @@ func (s *JSONEngineStore) UpsertConversations(items []engine.ConversationRecord)
 	prevDelivered := cloneSeqMap(s.ps.deliveredSeqByConv)
 	prevRead := cloneSeqMap(s.ps.readSeqByConv)
 	prevCovered := cloneCoveredMap(s.ps.coveredRangesByConv)
+	prevMessages := cloneAllMessagesMap(s.ps.messages)
+	touchedConvs := make(map[string]struct{})
 
 	for _, item := range items {
 		if item.ConversationID == "" {
@@ -136,13 +139,24 @@ func (s *JSONEngineStore) UpsertConversations(items []engine.ConversationRecord)
 		}
 		if item.PeerDeliveredSeq > s.ps.deliveredSeqByConv[item.ConversationID] {
 			s.ps.deliveredSeqByConv[item.ConversationID] = item.PeerDeliveredSeq
+			touchedConvs[item.ConversationID] = struct{}{}
+		} else if item.PeerDeliveredSeq > 0 {
+			touchedConvs[item.ConversationID] = struct{}{}
 		}
 		if item.PeerReadSeq > s.ps.readSeqByConv[item.ConversationID] {
 			s.ps.readSeqByConv[item.ConversationID] = item.PeerReadSeq
+			touchedConvs[item.ConversationID] = struct{}{}
+		} else if item.PeerReadSeq > 0 {
+			touchedConvs[item.ConversationID] = struct{}{}
 		}
 		if len(item.CoveredRanges) > 0 {
-			s.ps.coveredRangesByConv[item.ConversationID] = imsync.NormalizeIntervals(item.CoveredRanges)
+			s.ps.coveredRangesByConv[item.ConversationID] = imsync.NormalizeIntervals(
+				append(append([]imsync.SeqInterval(nil), s.ps.coveredRangesByConv[item.ConversationID]...), item.CoveredRanges...),
+			)
 		}
+	}
+	for convID := range touchedConvs {
+		s.reapplyWatermarksToMessagesLocked(convID)
 	}
 
 	if err := s.ps.save(); err != nil {
@@ -150,6 +164,7 @@ func (s *JSONEngineStore) UpsertConversations(items []engine.ConversationRecord)
 		s.ps.deliveredSeqByConv = prevDelivered
 		s.ps.readSeqByConv = prevRead
 		s.ps.coveredRangesByConv = prevCovered
+		s.ps.messages = prevMessages
 		return err
 	}
 	return nil
@@ -343,9 +358,27 @@ func (s *JSONEngineStore) ApplySendAck(clientMsgID, serverMsgID string) (engine.
 			}
 			if updated.DeliveryState == "" || updated.DeliveryState == string(sdktypes.MessageDeliverySending) {
 				updated.DeliveryState = string(sdktypes.MessageDeliveryBrokerAccepted)
+				updated.Status = sdktypes.MessageStatusAccepted
+			}
+			copied := append([]MessageRecord(nil), msgs...)
+			// 合并可能已经先到的同 serverMsgID 实时回显消息。
+			for j := range copied {
+				if j == idx || serverMsgID == "" || copied[j].ServerMsgID != serverMsgID {
+					continue
+				}
+				if copied[j].Sequence > updated.Sequence {
+					updated.Sequence = copied[j].Sequence
+				}
+				if copied[j].CreateTime > 0 {
+					updated.CreateTime = copied[j].CreateTime
+				}
+				copied = append(copied[:j], copied[j+1:]...)
+				if j < idx {
+					idx--
+				}
+				break
 			}
 			updated = s.applyControlToEngineMsgLocked(convID, updated)
-			copied := append([]MessageRecord(nil), msgs...)
 			copied[idx] = fromEngineMessageRecord(updated)
 			s.ps.messages[convID] = copied
 			if err := s.ps.save(); err != nil {
@@ -476,6 +509,102 @@ func (s *JSONEngineStore) ApplyRevoke(tombstone engine.RevokeTombstone) (engine.
 		return engine.MessageRecord{}, false, err
 	}
 	return updatedMsg, found, nil
+}
+
+// ApplySendRejected 将尚未提交落盘的己方发送消息幂等收敛为失败态，永不降级已定序/已提交消息。
+func (s *JSONEngineStore) ApplySendRejected(update sdktypes.MessageSendRejectedUpdate, currentUserID string) (engine.MessageRecord, bool, error) {
+	if update.SenderID != "" && currentUserID != "" && update.SenderID != currentUserID {
+		return engine.MessageRecord{}, false, nil
+	}
+	if update.ServerMsgID == "" && update.ClientMsgID == "" {
+		return engine.MessageRecord{}, false, nil
+	}
+	s.ps.mu.Lock()
+	defer s.ps.mu.Unlock()
+
+	applyInConv := func(convID string) (engine.MessageRecord, bool, error) {
+		msgs := s.ps.messages[convID]
+		idx := findRejectedSelfStoredMessage(msgs, update, currentUserID)
+		if idx < 0 {
+			return engine.MessageRecord{}, false, nil
+		}
+		existing := toEngineMessageRecord(msgs[idx])
+		if existing.Sequence > 0 || deliveryStateRank(existing.DeliveryState) >= deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+			return existing, false, nil
+		}
+		reason := firstNonEmptyStore(update.Reason, update.Permission)
+		next := existing
+		if next.ServerMsgID == "" && update.ServerMsgID != "" {
+			next.ServerMsgID = update.ServerMsgID
+		}
+		next.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+		next.Status = sdktypes.MessageStatusFailed
+		if update.Code != 0 {
+			next.ErrorCode = update.Code
+		}
+		if reason != "" {
+			next.ErrorReason = reason
+		}
+		if next.ServerMsgID == existing.ServerMsgID &&
+			next.DeliveryState == existing.DeliveryState &&
+			next.Status == existing.Status &&
+			next.ErrorCode == existing.ErrorCode &&
+			next.ErrorReason == existing.ErrorReason {
+			return existing, false, nil
+		}
+		prev := append([]MessageRecord(nil), msgs...)
+		copied := append([]MessageRecord(nil), msgs...)
+		copied[idx] = fromEngineMessageRecord(next)
+		s.ps.messages[convID] = copied
+		if err := s.ps.save(); err != nil {
+			s.ps.messages[convID] = prev
+			return engine.MessageRecord{}, false, err
+		}
+		return next, true, nil
+	}
+
+	if update.ConversationID != "" {
+		return applyInConv(update.ConversationID)
+	}
+	for convID := range s.ps.messages {
+		msg, changed, err := applyInConv(convID)
+		if err != nil || changed {
+			return msg, changed, err
+		}
+	}
+	return engine.MessageRecord{}, false, nil
+}
+
+func isSelfStoredMessage(item MessageRecord, currentUserID string) bool {
+	if currentUserID != "" {
+		if item.SenderID != "" {
+			return item.SenderID == currentUserID
+		}
+		return item.Self
+	}
+	return item.Self
+}
+
+func findRejectedSelfStoredMessage(items []MessageRecord, update sdktypes.MessageSendRejectedUpdate, currentUserID string) int {
+	if update.ServerMsgID != "" {
+		for i, item := range items {
+			if isSelfStoredMessage(item, currentUserID) && item.ServerMsgID == update.ServerMsgID {
+				return i
+			}
+		}
+	}
+	if update.ClientMsgID != "" {
+		for i, item := range items {
+			if !isSelfStoredMessage(item, currentUserID) || item.ClientMsgID != update.ClientMsgID {
+				continue
+			}
+			if update.ServerMsgID != "" && item.ServerMsgID != "" && update.ServerMsgID != item.ServerMsgID {
+				continue
+			}
+			return i
+		}
+	}
+	return -1
 }
 
 func (s *JSONEngineStore) GetConversationCursor() (sdktypes.ConversationSyncCursor, error) {
@@ -707,13 +836,13 @@ func (s *JSONEngineStore) applyControlToEngineMsgLocked(conversationID string, m
 			m = applyRevokeToEngineMsg(m, info)
 		}
 	}
-	if m.Self && m.Sequence > 0 {
+	if m.Self && m.Sequence > 0 && m.DeliveryState != string(sdktypes.MessageDeliveryFailed) {
 		if readSeq := s.ps.readSeqByConv[conversationID]; readSeq >= m.Sequence {
 			m.DeliveryState = string(sdktypes.MessageDeliveryRead)
 		} else if deliveredSeq := s.ps.deliveredSeqByConv[conversationID]; deliveredSeq >= m.Sequence &&
 			m.DeliveryState != string(sdktypes.MessageDeliveryRead) {
 			m.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
-		} else if m.DeliveryState != "failed" &&
+		} else if m.DeliveryState == "sent" ||
 			deliveryStateRank(m.DeliveryState) < deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
 			m.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
 		}
@@ -755,16 +884,28 @@ func applyRevokeToEngineMsg(m engine.MessageRecord, info domain.RevokeInfo) engi
 
 func mergeEngineMessageRecord(existing, incoming engine.MessageRecord) engine.MessageRecord {
 	out := existing
-	if incoming.ID != "" {
+	incomingAuthoritative := incoming.Sequence > 0
+	existingAuthoritative := existing.Sequence > 0
+	preferExistingPayload := existingAuthoritative && !incomingAuthoritative
+
+	if incomingAuthoritative {
+		if incoming.ID != "" {
+			out.ID = incoming.ID
+		}
+	} else if !existingAuthoritative && incoming.ID != "" {
 		out.ID = incoming.ID
 	}
-	if incoming.Sequence > 0 {
+	if incoming.Sequence > out.Sequence {
 		out.Sequence = incoming.Sequence
 	}
 	if incoming.ClientMsgID != "" {
 		out.ClientMsgID = incoming.ClientMsgID
 	}
-	if incoming.ServerMsgID != "" {
+	if incomingAuthoritative {
+		if incoming.ServerMsgID != "" {
+			out.ServerMsgID = incoming.ServerMsgID
+		}
+	} else if !existingAuthoritative && incoming.ServerMsgID != "" {
 		out.ServerMsgID = incoming.ServerMsgID
 	}
 	if incoming.SenderID != "" {
@@ -773,21 +914,45 @@ func mergeEngineMessageRecord(existing, incoming engine.MessageRecord) engine.Me
 	if incoming.SenderLabel != "" {
 		out.SenderLabel = incoming.SenderLabel
 	}
-	if incoming.ContentType != 0 {
+	if !preferExistingPayload && incoming.ContentType != 0 {
 		out.ContentType = incoming.ContentType
 	}
-	if incoming.Content != "" && !out.Revoked {
-		out.Content = incoming.Content
+	if !out.Revoked {
+		if incomingAuthoritative {
+			out.Content = incoming.Content
+		} else if !preferExistingPayload && incoming.Content != "" {
+			out.Content = incoming.Content
+		}
 	}
-	if incoming.SendTime > 0 {
+	if !preferExistingPayload && incoming.SendTime > 0 {
 		out.SendTime = incoming.SendTime
 	}
-	if incoming.CreateTime > 0 {
+	if !preferExistingPayload && incoming.CreateTime > 0 {
 		out.CreateTime = incoming.CreateTime
 	}
 	out.Self = out.Self || incoming.Self
-	if deliveryStateRank(incoming.DeliveryState) > deliveryStateRank(out.DeliveryState) {
-		out.DeliveryState = incoming.DeliveryState
+	if incoming.DeliveryState == string(sdktypes.MessageDeliveryFailed) {
+		if out.Sequence == 0 && deliveryStateRank(out.DeliveryState) < deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+			out.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+			out.Status = sdktypes.MessageStatusFailed
+			if incoming.ErrorCode != 0 {
+				out.ErrorCode = incoming.ErrorCode
+			}
+			if incoming.ErrorReason != "" {
+				out.ErrorReason = incoming.ErrorReason
+			}
+		}
+	} else {
+		if incoming.DeliveryState != "" && deliveryStateRank(incoming.DeliveryState) > deliveryStateRank(out.DeliveryState) {
+			out.DeliveryState = incoming.DeliveryState
+			if deliveryStateRank(out.DeliveryState) >= deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+				out.ErrorCode = 0
+				out.ErrorReason = ""
+			}
+		}
+		if incoming.Status != 0 && !(out.Sequence > 0 && incoming.Status == sdktypes.MessageStatusFailed) {
+			out.Status = incoming.Status
+		}
 	}
 	if incoming.Revoked && incoming.MutationVersion >= out.MutationVersion {
 		out.Revoked = true
@@ -805,7 +970,7 @@ func deliveryStateRank(state string) int {
 		return 1
 	case string(sdktypes.MessageDeliveryBrokerAccepted):
 		return 2
-	case string(sdktypes.MessageDeliveryCommitted):
+	case "sent", string(sdktypes.MessageDeliveryCommitted):
 		return 3
 	case string(sdktypes.MessageDeliveryDelivered):
 		return 4
@@ -856,11 +1021,15 @@ func toEngineMessageRecord(m MessageRecord) engine.MessageRecord {
 		ServerMsgID:     m.ServerMsgID,
 		SenderID:        m.SenderID,
 		SenderLabel:     m.SenderLabel,
+		ContentType:     m.ContentType,
 		Content:         m.Content,
 		Self:            m.Self,
 		SendTime:        m.SendTime,
 		CreateTime:      m.CreateTime,
+		Status:          m.Status,
 		DeliveryState:   m.DeliveryState,
+		ErrorCode:       m.ErrorCode,
+		ErrorReason:     m.ErrorReason,
 		Revoked:         m.Revoked,
 		RevokedBy:       m.RevokedBy,
 		RevokedAt:       m.RevokedAt,
@@ -877,11 +1046,15 @@ func fromEngineMessageRecord(m engine.MessageRecord) MessageRecord {
 		ServerMsgID:     m.ServerMsgID,
 		SenderID:        m.SenderID,
 		SenderLabel:     m.SenderLabel,
+		ContentType:     m.ContentType,
 		Content:         m.Content,
 		Self:            m.Self,
 		SendTime:        m.SendTime,
 		CreateTime:      m.CreateTime,
+		Status:          m.Status,
 		DeliveryState:   m.DeliveryState,
+		ErrorCode:       m.ErrorCode,
+		ErrorReason:     m.ErrorReason,
 		Revoked:         m.Revoked,
 		RevokedBy:       m.RevokedBy,
 		RevokedAt:       m.RevokedAt,

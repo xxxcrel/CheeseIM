@@ -163,6 +163,7 @@ function mapPlatformId(platformName?: string): number {
 function normalizeDeliveryState(raw?: string, seq?: number): MessageDeliveryState {
   switch (raw) {
     case "sending":
+    case "sent":
     case "broker_accepted":
     case "committed":
     case "delivered":
@@ -265,8 +266,11 @@ function mapConversation(
 }
 
 function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
-  const rawWithPreview = raw as GoMessageRecord & {
+  const rawWithExt = raw as GoMessageRecord & {
     previewType?: string;
+    status?: number;
+    errorCode?: number;
+    errorReason?: string;
   };
   const derived = deriveTargetFromConversationId(raw.conversationId, selfUserId);
   const senderId = raw.senderId || (raw.self ? selfUserId : "");
@@ -275,6 +279,14 @@ function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
     raw.serverMsgId || raw.clientMsgId || raw.id || `seq-${raw.seq}-${raw.sendTime || 0}`;
   const contentType = raw.contentType || 101;
   const revoked = Boolean(raw.revoked);
+  const deliveryState = normalizeDeliveryState(raw.deliveryState, raw.seq);
+  const status = revoked
+    ? MessageStatus.REVOKED
+    : deliveryState === "failed" || rawWithExt.status === MessageStatus.FAILED
+      ? MessageStatus.FAILED
+      : typeof rawWithExt.status === "number" && rawWithExt.status > 0
+        ? rawWithExt.status
+        : MessageStatus.DELIVERED;
 
   return {
     localId,
@@ -289,11 +301,13 @@ function mapMessage(raw: GoMessageRecord, selfUserId: string): MessageRecord {
     contentType,
     chatType: isGroup ? ChatType.GROUP : ChatType.PRIVATE,
     text: raw.content || "",
-    previewType: rawWithPreview.previewType || inferPreviewTypeFromContentType(contentType, revoked),
+    previewType: rawWithExt.previewType || inferPreviewTypeFromContentType(contentType, revoked),
     sendTime: raw.sendTime || raw.createTime || Date.now(),
     createTime: raw.createTime || raw.sendTime || Date.now(),
-    status: revoked ? MessageStatus.REVOKED : MessageStatus.DELIVERED,
-    deliveryState: normalizeDeliveryState(raw.deliveryState, raw.seq),
+    status,
+    deliveryState,
+    errorCode: rawWithExt.errorCode || undefined,
+    errorReason: rawWithExt.errorReason || undefined,
     revoked,
     revokeOperatorUserId: raw.revokedBy || undefined,
     revokeOperatorName: raw.revokedBy || undefined,
@@ -439,28 +453,174 @@ function messageKey(m: MessageRecord): string {
   return `l:${m.localId}:${m.sendTime}`;
 }
 
-function mergeMessages(existing: MessageRecord[], incoming: MessageRecord[]): MessageRecord[] {
+function deliveryRank(state?: MessageDeliveryState): number {
+  switch (state) {
+    case "sending":
+      return 1;
+    case "broker_accepted":
+      return 2;
+    case "sent":
+    case "committed":
+      return 3;
+    case "delivered":
+      return 4;
+    case "read":
+      return 5;
+    default:
+      return 0;
+  }
+}
+
+function sameMessageSender(a: MessageRecord, b: MessageRecord): boolean {
+  if (a.senderId && b.senderId) {
+    return a.senderId === b.senderId;
+  }
+  return true;
+}
+
+function mergeSingleMessage(existing: MessageRecord, incoming: MessageRecord): MessageRecord {
+  const incomingAuthoritative = incoming.seq > 0;
+  const existingAuthoritative = existing.seq > 0;
+  const preferExistingPayload = existingAuthoritative && !incomingAuthoritative;
+  const revoked = Boolean(existing.revoked || incoming.revoked);
+
+  let deliveryState = existing.deliveryState;
+  let status = existing.status;
+  let errorCode = existing.errorCode;
+  let errorReason = existing.errorReason;
+
+  if (incoming.deliveryState === "failed") {
+    if (existing.seq <= 0 && deliveryRank(existing.deliveryState) < deliveryRank("committed")) {
+      deliveryState = "failed";
+      status = MessageStatus.FAILED;
+      errorCode = incoming.errorCode ?? existing.errorCode;
+      errorReason = incoming.errorReason ?? existing.errorReason;
+    }
+  } else {
+    if (deliveryRank(incoming.deliveryState) >= deliveryRank(existing.deliveryState)) {
+      deliveryState = incoming.deliveryState;
+      if (deliveryRank(deliveryState) >= deliveryRank("committed")) {
+        errorCode = undefined;
+        errorReason = undefined;
+      }
+    }
+    if (!preferExistingPayload) {
+      status = revoked ? MessageStatus.REVOKED : incoming.status;
+    }
+  }
+
+  return {
+    ...existing,
+    ...incoming,
+    localId: existing.localId,
+    seq: incomingAuthoritative ? incoming.seq : existing.seq,
+    serverMsgId: incomingAuthoritative
+      ? incoming.serverMsgId || existing.serverMsgId
+      : existingAuthoritative
+        ? existing.serverMsgId || incoming.serverMsgId
+        : incoming.serverMsgId || existing.serverMsgId,
+    clientMsgId: incoming.clientMsgId || existing.clientMsgId,
+    contentType: preferExistingPayload
+      ? existing.contentType || incoming.contentType
+      : incoming.contentType || existing.contentType,
+    text: revoked
+      ? ""
+      : incomingAuthoritative
+        ? incoming.text
+        : existingAuthoritative
+          ? existing.text
+          : incoming.text || existing.text,
+    previewType: preferExistingPayload
+      ? existing.previewType || incoming.previewType
+      : incoming.previewType || existing.previewType,
+    sendTime: preferExistingPayload
+      ? existing.sendTime || incoming.sendTime
+      : incoming.sendTime || existing.sendTime,
+    createTime: preferExistingPayload
+      ? existing.createTime || incoming.createTime
+      : incoming.createTime || existing.createTime,
+    status: revoked ? MessageStatus.REVOKED : status,
+    deliveryState,
+    errorCode,
+    errorReason,
+    revoked,
+    revokeOperatorUserId: incoming.revokeOperatorUserId || existing.revokeOperatorUserId,
+    revokeOperatorName: incoming.revokeOperatorName || existing.revokeOperatorName,
+    revokedAt: incoming.revokedAt || existing.revokedAt,
+  };
+}
+
+function mergeMessages(
+  existing: MessageRecord[],
+  incoming: MessageRecord[],
+  selfUserId = "",
+  peerDeliveredSeq = 0,
+  peerReadSeq = 0,
+): MessageRecord[] {
   const result = [...existing];
   for (const msg of incoming) {
     const idx = result.findIndex(
       (item) =>
         (msg.serverMsgId && item.serverMsgId === msg.serverMsgId) ||
-        (msg.clientMsgId && item.clientMsgId === msg.clientMsgId) ||
-        (msg.seq > 0 && item.seq === msg.seq) ||
+        (msg.clientMsgId &&
+          item.clientMsgId === msg.clientMsgId &&
+          sameMessageSender(item, msg) &&
+          (!msg.serverMsgId || !item.serverMsgId || msg.serverMsgId === item.serverMsgId)) ||
+        (msg.seq > 0 &&
+          item.seq === msg.seq &&
+          (!msg.serverMsgId || !item.serverMsgId || msg.serverMsgId === item.serverMsgId)) ||
         messageKey(item) === messageKey(msg),
     );
     if (idx >= 0) {
-      result[idx] = { ...result[idx], ...msg };
+      result[idx] = mergeSingleMessage(result[idx], msg);
     } else {
       result.push(msg);
     }
   }
-  result.sort((a, b) => {
+  const decorated =
+    selfUserId && (peerDeliveredSeq > 0 || peerReadSeq > 0)
+      ? applyWatermarksToMessages(result, selfUserId, peerDeliveredSeq, peerReadSeq)
+      : result;
+  decorated.sort((a, b) => {
     if (a.seq > 0 && b.seq > 0 && a.seq !== b.seq) return a.seq - b.seq;
     if (a.sendTime !== b.sendTime) return a.sendTime - b.sendTime;
     return a.localId.localeCompare(b.localId);
   });
-  return result;
+  return decorated;
+}
+
+function applyWatermarksToMessages(
+  items: MessageRecord[],
+  selfUserId: string,
+  peerDeliveredSeq: number,
+  peerReadSeq: number,
+): MessageRecord[] {
+  if (!selfUserId) return items;
+  let changed = false;
+  const next = items.map((m) => {
+    if (m.senderId !== selfUserId || m.seq <= 0 || m.deliveryState === "failed") {
+      return m;
+    }
+    if (peerReadSeq > 0 && m.seq <= peerReadSeq && m.deliveryState !== "read") {
+      changed = true;
+      return { ...m, deliveryState: "read" as const };
+    }
+    if (
+      peerDeliveredSeq > 0 &&
+      m.seq <= peerDeliveredSeq &&
+      m.deliveryState !== "read" &&
+      m.deliveryState !== "delivered"
+    ) {
+      changed = true;
+      return { ...m, deliveryState: "delivered" as const };
+    }
+    if (m.deliveryState === "sent" || deliveryRank(m.deliveryState) < deliveryRank("committed")) {
+      changed = true;
+      return { ...m, deliveryState: "committed" as const };
+    }
+    return m;
+  });
+  return changed ? next : items;
 }
 
 function trimMessageWindow(items: MessageRecord[]): MessageRecord[] {
@@ -556,6 +716,20 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         const mappedRoster = mapRoster(rawRoster);
         set((prev) => {
           const baseSession = buildSessionState(selfId, prev.session, diagnostics);
+          const nextConversations = sortConversations(
+            (rawConvs ?? []).map((c) => mapConversation(c, selfId, mappedRoster)),
+          );
+          const activeConv = prev.activeConversationId
+            ? nextConversations.find((c) => c.conversationId === prev.activeConversationId)
+            : undefined;
+          const nextActiveMessages = activeConv
+            ? applyWatermarksToMessages(
+                prev.activeMessages,
+                selfId,
+                activeConv.peerDeliveredSeq,
+                activeConv.peerReadSeq,
+              )
+            : prev.activeMessages;
           return {
             session: myProfile
               ? {
@@ -564,15 +738,35 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
                   avatarUrl: myProfile.avatarUrl || baseSession.avatarUrl,
                 }
               : baseSession,
-            conversations: sortConversations(
-              (rawConvs ?? []).map((c) => mapConversation(c, selfId, mappedRoster)),
-            ),
+            conversations: nextConversations,
+            activeMessages: nextActiveMessages,
             roster: mappedRoster,
             blacklist: blacklist ?? [],
             userReceiveOpt: receiveOpt ?? ReceiveOption.RECEIVE,
             diagnostics,
           };
         });
+        const currentActiveId = get().activeConversationId;
+        if (currentActiveId) {
+          void ChatService.OpenConversation(currentActiveId, 60)
+            .then((rawMsgs) => {
+              if (get().activeConversationId !== currentActiveId) return;
+              const conv = get().conversations.find((c) => c.conversationId === currentActiveId);
+              const mapped = (rawMsgs ?? []).map((m) => mapMessage(m, selfId));
+              set((prev) => ({
+                activeMessages: trimMessageWindow(
+                  mergeMessages(
+                    prev.activeMessages,
+                    mapped,
+                    selfId,
+                    conv?.peerDeliveredSeq ?? 0,
+                    conv?.peerReadSeq ?? 0,
+                  ),
+                ),
+              }));
+            })
+            .catch(() => {});
+        }
       }
     } catch (err) {
       get().showErrorToast?.(err);
@@ -845,7 +1039,16 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         return;
       }
       const older = olderRaw.map((m) => mapMessage(m, selfId));
-      const merged = mergeMessages(older, get().activeMessages);
+      const activeConv = get().conversations.find(
+        (c) => c.conversationId === activeConversationId,
+      );
+      const merged = mergeMessages(
+        older,
+        get().activeMessages,
+        selfId,
+        activeConv?.peerDeliveredSeq ?? 0,
+        activeConv?.peerReadSeq ?? 0,
+      );
       set({
         activeMessages: merged.slice(0, MAX_ACTIVE_WINDOW_MESSAGES),
         loadingOlder: false,
@@ -1314,13 +1517,49 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     if (state === "connected") {
       const selfId = userId || get().session?.userId || "";
       void ChatService.ListConversations()
-        .then((raw) =>
-          set((prev) => ({
-            conversations: sortConversations(
+        .then((raw) => {
+          set((prev) => {
+            const nextConversations = sortConversations(
               (raw ?? []).map((c) => mapConversation(c, selfId, prev.roster)),
-            ),
-          })),
-        )
+            );
+            const activeConv = prev.activeConversationId
+              ? nextConversations.find((c) => c.conversationId === prev.activeConversationId)
+              : undefined;
+            const nextActiveMessages = activeConv
+              ? applyWatermarksToMessages(
+                  prev.activeMessages,
+                  selfId,
+                  activeConv.peerDeliveredSeq,
+                  activeConv.peerReadSeq,
+                )
+              : prev.activeMessages;
+            return {
+              conversations: nextConversations,
+              activeMessages: nextActiveMessages,
+            };
+          });
+          const activeId = get().activeConversationId;
+          if (activeId) {
+            void ChatService.OpenConversation(activeId, 60)
+              .then((rawMsgs) => {
+                if (get().activeConversationId !== activeId) return;
+                const conv = get().conversations.find((c) => c.conversationId === activeId);
+                const mapped = (rawMsgs ?? []).map((m) => mapMessage(m, selfId));
+                set((prev) => ({
+                  activeMessages: trimMessageWindow(
+                    mergeMessages(
+                      prev.activeMessages,
+                      mapped,
+                      selfId,
+                      conv?.peerDeliveredSeq ?? 0,
+                      conv?.peerReadSeq ?? 0,
+                    ),
+                  ),
+                }));
+              })
+              .catch(() => {});
+          }
+        })
         .catch(() => {});
     }
   },
@@ -1349,7 +1588,17 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         for (const item of batch.conversations) {
           const mapped = mapConversation(item, selfId, prev.roster);
           if (!isNotificationConversation(mapped)) {
-            map.set(mapped.conversationId, mapped);
+            const existing = map.get(mapped.conversationId);
+            map.set(
+              mapped.conversationId,
+              existing
+                ? {
+                    ...mapped,
+                    peerDeliveredSeq: Math.max(existing.peerDeliveredSeq, mapped.peerDeliveredSeq),
+                    peerReadSeq: Math.max(existing.peerReadSeq, mapped.peerReadSeq),
+                  }
+                : mapped,
+            );
           }
         }
         conversations = sortConversations(Array.from(map.values()));
@@ -1357,6 +1606,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
 
       let activeConversationId = prev.activeConversationId;
       let activeMessages = prev.activeMessages;
+      let failedMessageErrors = prev.failedMessageErrors;
 
       if (batch.removedConversations && batch.removedConversations.length > 0) {
         const removed = new Set(batch.removedConversations);
@@ -1367,44 +1617,149 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         }
       }
 
+      const activeConv = activeConversationId
+        ? conversations.find((c) => c.conversationId === activeConversationId)
+        : undefined;
+      let effectivePeerDelivered = activeConv?.peerDeliveredSeq ?? 0;
+      let effectivePeerRead = activeConv?.peerReadSeq ?? 0;
+
+      if (batch.deliveryUpdates?.length) {
+        const deliveryMaxByConv = new Map<string, number>();
+        for (const d of batch.deliveryUpdates) {
+          if (!d.ConversationID || d.RecipientID === selfId || d.DeliveredSeq <= 0) continue;
+          deliveryMaxByConv.set(
+            d.ConversationID,
+            Math.max(deliveryMaxByConv.get(d.ConversationID) ?? 0, d.DeliveredSeq),
+          );
+        }
+        if (deliveryMaxByConv.size > 0) {
+          conversations = conversations.map((c) => {
+            const nextSeq = deliveryMaxByConv.get(c.conversationId) ?? 0;
+            return nextSeq > c.peerDeliveredSeq ? { ...c, peerDeliveredSeq: nextSeq } : c;
+          });
+          if (activeConversationId && deliveryMaxByConv.has(activeConversationId)) {
+            effectivePeerDelivered = Math.max(
+              effectivePeerDelivered,
+              deliveryMaxByConv.get(activeConversationId)!,
+            );
+          }
+        }
+      }
+
+      if (batch.readUpdates?.length) {
+        const readMaxByConv = new Map<string, number>();
+        for (const r of batch.readUpdates) {
+          if (!r.ConversationID || r.ReaderID === selfId || r.ReadSeq <= 0) continue;
+          readMaxByConv.set(
+            r.ConversationID,
+            Math.max(readMaxByConv.get(r.ConversationID) ?? 0, r.ReadSeq),
+          );
+        }
+        if (readMaxByConv.size > 0) {
+          conversations = conversations.map((c) => {
+            const nextSeq = readMaxByConv.get(c.conversationId) ?? 0;
+            return nextSeq > c.peerReadSeq ? { ...c, peerReadSeq: nextSeq } : c;
+          });
+          if (activeConversationId && readMaxByConv.has(activeConversationId)) {
+            effectivePeerRead = Math.max(
+              effectivePeerRead,
+              readMaxByConv.get(activeConversationId)!,
+            );
+          }
+        }
+      }
+
       if (activeConversationId && batch.messagesByConv?.[activeConversationId]) {
         const incoming = (batch.messagesByConv[activeConversationId] ?? []).map((m) =>
           mapMessage(m, selfId),
         );
-        activeMessages = trimMessageWindow(mergeMessages(activeMessages, incoming));
+        for (const m of incoming) {
+          if (m.deliveryState === "failed" && (m.errorCode || m.errorReason)) {
+            const info = extractStructuredError({
+              code: m.errorCode ?? 0,
+              trustedMessage: m.errorReason,
+              kind: m.errorCode ? "platform" : "unknown",
+            });
+            const nextErrors = { ...(failedMessageErrors ?? {}) };
+            if (m.clientMsgId) nextErrors[m.clientMsgId] = info;
+            if (m.serverMsgId) nextErrors[m.serverMsgId] = info;
+            nextErrors[m.localId] = info;
+            failedMessageErrors = nextErrors;
+          }
+        }
+        activeMessages = trimMessageWindow(
+          mergeMessages(
+            activeMessages,
+            incoming,
+            selfId,
+            effectivePeerDelivered,
+            effectivePeerRead,
+          ),
+        );
+      } else if (activeConversationId && (effectivePeerDelivered > 0 || effectivePeerRead > 0)) {
+        activeMessages = applyWatermarksToMessages(
+          activeMessages,
+          selfId,
+          effectivePeerDelivered,
+          effectivePeerRead,
+        );
       }
 
-      if (activeConversationId && batch.deliveryUpdates?.length) {
-        for (const d of batch.deliveryUpdates) {
-          if (d.ConversationID !== activeConversationId) continue;
-          activeMessages = activeMessages.map((m) =>
-            m.senderId === selfId &&
-            m.seq > 0 &&
-            m.seq <= d.DeliveredSeq &&
-            m.deliveryState !== "read"
-              ? { ...m, deliveryState: "delivered" }
-              : m,
-          );
+      const rawBatch = batch as ChatBatchEvent & {
+        sendRejections?: Array<{
+          conversationId?: string;
+          serverMsgId?: string;
+          clientMsgId?: string;
+          senderId?: string;
+          code?: number;
+          permission?: string;
+          reason?: string;
+        }>;
+      };
+      if (rawBatch.sendRejections?.length) {
+        const nextErrors = { ...(failedMessageErrors ?? {}) };
+        for (const rej of rawBatch.sendRejections) {
+          if (rej.senderId && selfId && rej.senderId !== selfId) continue;
+          const info = extractStructuredError({
+            code: rej.code ?? 0,
+            trustedMessage: rej.reason || rej.permission,
+            kind: (rej.code ?? 0) > 0 ? "platform" : "unknown",
+          });
+          if (rej.clientMsgId) nextErrors[rej.clientMsgId] = info;
+          if (rej.serverMsgId) nextErrors[rej.serverMsgId] = info;
         }
-      }
-
-      if (activeConversationId && batch.readUpdates?.length) {
-        for (const r of batch.readUpdates) {
-          if (r.ConversationID !== activeConversationId || r.ReaderID === selfId) continue;
-          activeMessages = activeMessages.map((m) =>
-            m.senderId === selfId && m.seq > 0 && m.seq <= r.ReadSeq
-              ? { ...m, deliveryState: "read" }
-              : m,
-          );
-        }
+        failedMessageErrors = nextErrors;
       }
 
       return {
         conversations,
         activeConversationId,
         activeMessages,
+        failedMessageErrors,
       };
     });
+
+    const rawBatchForToast = batch as ChatBatchEvent & {
+      sendRejections?: Array<{
+        senderId?: string;
+        code?: number;
+        permission?: string;
+        reason?: string;
+      }>;
+    };
+    if (rawBatchForToast.sendRejections?.length) {
+      for (const rej of rawBatchForToast.sendRejections) {
+        if (rej.senderId && selfId && rej.senderId !== selfId) continue;
+        get().showErrorToast?.(
+          {
+            code: rej.code ?? 0,
+            trustedMessage: rej.reason || rej.permission,
+            kind: (rej.code ?? 0) > 0 ? "platform" : "unknown",
+          },
+          "MSG_SEND_FAILED",
+        );
+      }
+    }
 
     if (shouldChime) {
       playSubtleChime();
@@ -1416,6 +1771,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
       activeId &&
       incomingForActive &&
       incomingForActive.length > 0 &&
+      typeof document !== "undefined" &&
       document.visibilityState === "visible"
     ) {
       const maxSeq = incomingForActive.reduce((max, m) => (m.seq > max ? m.seq : max), 0);

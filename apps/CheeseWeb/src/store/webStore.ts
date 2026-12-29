@@ -161,6 +161,27 @@ function ensureEngine(get: () => WebStoreState, set: (partial: Partial<WebStoreS
         playSubtleChime();
       }
     },
+    onMessageSendRejected: (payload) => {
+      const st = get();
+      const info = extractStructuredError(
+        {
+          code: payload.code || 0,
+          trustedMessage: payload.reason || payload.permission || undefined,
+          kind: payload.code > 0 ? "platform" : "unknown",
+        },
+        "MSG_SEND_FAILED",
+      );
+      const nextErrors = { ...(st.failedMessageErrors ?? {}) };
+      if (payload.clientMsgId) {
+        nextErrors[payload.clientMsgId] = info;
+      }
+      if (payload.serverMsgId) {
+        nextErrors[payload.serverMsgId] = info;
+      }
+      set({ failedMessageErrors: nextErrors });
+      const locale = normalizeAppLocale(st.preferences.locale);
+      st.showToast("error", formatErrorDisplay(locale, info), info);
+    },
     onGroupDismissed: (groupId, groupName) => {
       const convId = buildGroupConversationId(groupId);
       const st = get();

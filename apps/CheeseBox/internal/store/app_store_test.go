@@ -87,3 +87,75 @@ func TestAppStoreTypingProjectionAndExpiry(t *testing.T) {
 		t.Fatal("typing indicator should be cleared")
 	}
 }
+
+func TestAppStoreConversationWatermarksReconcileMessagesAndProtectAuthoritativeHistory(t *testing.T) {
+	s := New()
+	const convID = "s:u1:u2"
+
+	// 本地先有草稿，再合入权威历史，再收到迟到草稿。
+	s.AppendMessage(convID, domain.MessageItem{
+		ID:            "cli-1",
+		ConversationID: convID,
+		Sequence:      0,
+		ClientMsgID:   "cli-1",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "draft",
+		SendTime:      100,
+		DeliveryState: "sending",
+	})
+	s.AppendMessage(convID, domain.MessageItem{
+		ID:            "srv-1",
+		ConversationID: convID,
+		Sequence:      1,
+		ClientMsgID:   "cli-1",
+		ServerMsgID:   "srv-1",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "authoritative",
+		SendTime:      120,
+		DeliveryState: "sent",
+	})
+	s.AppendMessage(convID, domain.MessageItem{
+		ID:            "cli-1",
+		ConversationID: convID,
+		Sequence:      0,
+		ClientMsgID:   "cli-1",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "late-draft",
+		SendTime:      90,
+		DeliveryState: "broker_accepted",
+	})
+	s.AppendMessage(convID, domain.MessageItem{
+		ID:            "srv-2",
+		ConversationID: convID,
+		Sequence:      2,
+		ClientMsgID:   "cli-2",
+		ServerMsgID:   "srv-2",
+		SenderID:      "u1",
+		Self:          true,
+		Content:       "second",
+		SendTime:      200,
+		DeliveryState: "committed",
+	})
+
+	// ApplyConversations 推进 PeerReadSeq=1, PeerDeliveredSeq=2，联动刷新本地缓存消息状态。
+	s.ApplyConversations([]engine.ConversationRecord{{
+		ConversationID:   convID,
+		Title:            "u2",
+		PeerReadSeq:      1,
+		PeerDeliveredSeq: 2,
+	}})
+
+	items := s.MessagesByConv[convID]
+	if len(items) != 2 {
+		t.Fatalf("len(items) = %d, want 2: %+v", len(items), items)
+	}
+	if items[0].Content != "authoritative" || items[0].DeliveryState != "read" {
+		t.Fatalf("items[0] = %+v, want authoritative & read", items[0])
+	}
+	if items[1].DeliveryState != "delivered" {
+		t.Fatalf("items[1] = %+v, want delivered", items[1])
+	}
+}

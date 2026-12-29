@@ -230,6 +230,11 @@ func (m RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.hasSettings {
 			m.appStore.SetUserReceiveOpt(msg.receiveOpt)
 		}
+		if active := m.appStore.ActiveConversation; active != "" {
+			if msgs, err := m.engine.Messages(active, 0, 200); err == nil && len(msgs) > 0 {
+				m.appStore.ApplyMessages(active, msgs)
+			}
+		}
 		m.appStore.ClearToast()
 		m.debugLog.AppendInfo("LOGIN connected as " + msg.session.UserID)
 		return m, m.waitEngineEventCmd()
@@ -1068,6 +1073,28 @@ func (m RootModel) handleEngineEvent(event engine.Event) (tea.Model, tea.Cmd) {
 			}
 			if conv, ok, err := m.engine.Conversation(event.ConversationID); err == nil && ok {
 				m.appStore.ApplyConversation(conv)
+			}
+		}
+		return m, m.waitEngineEventCmd()
+	case engine.EventMessageSendRejected:
+		if event.SendRejected != nil {
+			rej := event.SendRejected
+			reason := firstNonEmpty(rej.Reason, rej.Permission)
+			meta := domain.ErrorMeta{
+				Code:           rej.Code,
+				Kind:           "platform",
+				TrustedMessage: sanitizeTrustedSDKMessage(reason, rej.Code, 0),
+			}
+			if rej.Code == 0 {
+				meta.Kind = "unknown"
+			}
+			formatted := FormatErrorDisplay(m.locale, meta)
+			m.appStore.PushErrorToast(formatted, meta)
+			m.debugLog.AppendError("REJECTED " + formatted)
+		}
+		if event.ConversationID != "" {
+			if msgs, err := m.engine.Messages(event.ConversationID, 0, 200); err == nil && len(msgs) > 0 {
+				m.appStore.ApplyMessages(event.ConversationID, msgs)
 			}
 		}
 		return m, m.waitEngineEventCmd()

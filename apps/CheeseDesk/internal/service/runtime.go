@@ -84,6 +84,7 @@ func (r *DeskRuntime) bridgeCoreEvents(ch <-chan core.Event, app *application.Ap
 					DeliveryUpdates:      p.DeliveryUpdates,
 					ReadUpdates:          p.ReadUpdates,
 					RevokeUpdates:        p.RevokeUpdates,
+					SendRejections:       p.SendRejections,
 				})
 			}
 		case core.EventChatTyping:

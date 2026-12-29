@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { HttpApiError, WsCommandError } from "@cheeseim/sdk";
+import { CheeseSyncEngine, encodeUtf8, HttpApiError, WsCommandError } from "@cheeseim/sdk";
 import {
   ChatType,
   ContentType,
@@ -230,5 +230,189 @@ describe("T9 shared error i18n & CheeseWeb adaptation", () => {
     expect(resolveMessagePreview(state.activeMessages[0], state.preferences.locale, state.session?.userId)).toBe(
       "[File] spec.pdf",
     );
+  });
+
+  it("consumes TS SDK peerDeliveredSeq offline recovery and post-ACK group send rejection in CheeseWeb", async () => {
+    const convId = "s:u1:u2";
+    const groupConvId = "g:g1";
+    let conversations: ConversationRecord[] = [];
+    let activeMessages: MessageRecord[] = [];
+    const rejectedEvents: Array<{ code: number; clientMsgId: string; reason?: string }> = [];
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://127.0.0.1:18079", wsUrl: "ws://127.0.0.1:5147/ws", serverApiSecret: "" },
+      {
+        onConversationsChanged: (next) => {
+          conversations = next;
+        },
+        onMessagesChanged: (cid, next) => {
+          if (cid === convId || cid === groupConvId) {
+            activeMessages = next;
+          }
+        },
+        onMessageSendRejected: (payload) => {
+          rejectedEvents.push(payload);
+          const info = extractStructuredError(
+            {
+              code: payload.code,
+              trustedMessage: payload.reason || payload.permission,
+              kind: payload.code > 0 ? "platform" : "unknown",
+            },
+            "MSG_SEND_FAILED",
+          );
+          useWebStore.setState({
+            failedMessageErrors: {
+              ...useWebStore.getState().failedMessageErrors,
+              [payload.clientMsgId]: info,
+            },
+          });
+          useWebStore.getState().showErrorToast?.(
+            {
+              code: payload.code,
+              trustedMessage: payload.reason || payload.permission,
+              kind: "platform",
+            },
+            "MSG_SEND_FAILED",
+          );
+        },
+      },
+      {
+        fetch: async (input) => {
+          const url = String(input);
+          if (url.includes("/conversations/sync/incremental")) {
+            return new Response(
+              JSON.stringify({
+                versionId: "v1",
+                version: 1,
+                idHash: 1,
+                full: false,
+                insert: [],
+                update: [],
+                delete: [],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/read-snapshots")) {
+            return new Response(
+              JSON.stringify([
+                {
+                  conversationId: convId,
+                  readSeq: 1,
+                  maxSeq: 2,
+                  unreadCount: 0,
+                  peerDeliveredSeq: 2,
+                },
+              ]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/max-seqs")) {
+            return new Response(
+              JSON.stringify([{ conversationId: convId, maxSeq: 2 }]),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/control-events")) {
+            return new Response(
+              JSON.stringify({ events: [], nextCursor: 0, hasMore: false }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/settings")) {
+            return new Response(
+              JSON.stringify({ receiveOpt: 0 }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          if (url.includes("/users/me")) {
+            return new Response(
+              JSON.stringify({ userId: "u1", nickname: "Alice" }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        },
+        webSocket: class FakeWS {
+          readyState = 1;
+          binaryType = "arraybuffer";
+          onopen = null;
+          onmessage = null;
+          onerror = null;
+          onclose = null;
+          send() {}
+          close() {}
+        } as never,
+      },
+    );
+
+    await engine.start({
+      token: "tok-u1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: 5,
+      nickname: "Alice",
+      loginMode: "token",
+    });
+
+    // 收到己方已定序回显 seq=2，结合 /read-snapshots 的 peerDeliveredSeq=2 自动收敛为 delivered
+    engine.handleIncomingWsMessage({
+      seq: 2,
+      clientMsgId: "c-2",
+      serverMsgId: "s-2",
+      senderId: "u1",
+      receiverId: "u2",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("hello delivered"),
+      sendTime: 2000,
+      createTime: 2000,
+    });
+    expect(conversations.find((c) => c.conversationId === convId)?.peerDeliveredSeq).toBe(2);
+    expect(activeMessages.find((m) => m.serverMsgId === "s-2")?.deliveryState).toBe("delivered");
+
+    // 群聊先有一条 broker_accepted 的乐观消息（seq=0），随后收到 ContentType=7004 拒收控制帧
+    engine.handleIncomingWsMessage({
+      seq: 0,
+      clientMsgId: "c-grp-rej",
+      serverMsgId: "s-grp-rej",
+      senderId: "u1",
+      groupId: "g1",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("blocked in group"),
+      sendTime: 3000,
+      createTime: 3000,
+    });
+    engine.handleIncomingWsMessage({
+      chatType: ChatType.GROUP,
+      groupId: "g1",
+      contentType: ContentType.MESSAGE_SEND_REJECTED,
+      content: encodeUtf8(
+        JSON.stringify({
+          conversationId: groupConvId,
+          serverMsgId: "s-grp-rej",
+          clientMsgId: "c-grp-rej",
+          senderId: "u1",
+          code: 1104,
+          permission: "GROUP_MEMBER_MUTED",
+          reason: "Muted by admin",
+          rejectedAt: 3100,
+        }),
+      ),
+    });
+
+    expect(rejectedEvents).toHaveLength(1);
+    const failedMsg = engine.getMessages(groupConvId).find((m) => m.clientMsgId === "c-grp-rej");
+    expect(failedMsg?.deliveryState).toBe("failed");
+    expect(failedMsg?.errorCode).toBe(1104);
+    expect(failedMsg?.errorReason).toBe("Muted by admin");
+    expect(useWebStore.getState().failedMessageErrors?.["c-grp-rej"]?.code).toBe(1104);
+    expect(useWebStore.getState().toast?.text).toContain(DEFAULT_ERROR_TABLES["zh-CN"].GROUP_MEMBER_MUTED);
+
+    await engine.stop();
   });
 });

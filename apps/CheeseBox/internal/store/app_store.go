@@ -172,17 +172,19 @@ func (s *AppStore) ApplyRoster(roster engine.RosterSnapshot) {
 	s.SetGroups(groups)
 }
 
-// ApplyConversations 用 engine 快照全量刷新会话列表投影。
+// ApplyConversations 用 engine 快照全量刷新会话列表投影，并按最新水位同步本地已缓存消息的送达/已读态。
 func (s *AppStore) ApplyConversations(records []engine.ConversationRecord) {
 	next := make(map[string]domain.ConversationSummary, len(records))
 	for _, rec := range records {
-		next[rec.ConversationID] = toDomainConversationSummary(rec)
+		summary := toDomainConversationSummary(rec)
+		next[rec.ConversationID] = summary
+		s.reconcileViewMessagesWithWatermarks(summary)
 	}
 	s.Conversations = next
 	s.sortConversationOrder()
 }
 
-// ApplyConversation 增量更新单个会话摘要投影。
+// ApplyConversation 增量更新单个会话摘要投影，并联动推进该会话中本地缓存自发消息的送达/已读态。
 func (s *AppStore) ApplyConversation(rec engine.ConversationRecord) {
 	s.UpsertConversation(toDomainConversationSummary(rec))
 }
@@ -191,7 +193,16 @@ func (s *AppStore) UpsertConversation(summary domain.ConversationSummary) {
 	if summary.ConversationID == "" {
 		return
 	}
+	if prev, ok := s.Conversations[summary.ConversationID]; ok {
+		if summary.PeerDeliveredSeq < prev.PeerDeliveredSeq {
+			summary.PeerDeliveredSeq = prev.PeerDeliveredSeq
+		}
+		if summary.PeerReadSeq < prev.PeerReadSeq {
+			summary.PeerReadSeq = prev.PeerReadSeq
+		}
+	}
 	s.Conversations[summary.ConversationID] = summary
+	s.reconcileViewMessagesWithWatermarks(summary)
 	s.sortConversationOrder()
 }
 
@@ -222,16 +233,25 @@ func (s *AppStore) UpsertMessages(conversationID string, records []engine.Messag
 }
 
 func (s *AppStore) SetMessages(conversationID string, items []domain.MessageItem) {
-	s.MessagesByConv[conversationID] = append([]domain.MessageItem(nil), items...)
+	copied := append([]domain.MessageItem(nil), items...)
+	if conv, ok := s.Conversations[conversationID]; ok {
+		applyWatermarksToViewItems(copied, conv.PeerDeliveredSeq, conv.PeerReadSeq)
+	}
+	s.MessagesByConv[conversationID] = copied
 }
 
 func (s *AppStore) AppendMessage(conversationID string, item domain.MessageItem) {
+	if conv, ok := s.Conversations[conversationID]; ok {
+		item = decorateViewItemWithWatermarks(item, conv.PeerDeliveredSeq, conv.PeerReadSeq)
+	}
 	existing := s.MessagesByConv[conversationID]
-	key := viewMessageKey(item)
 	for i := range existing {
-		if viewMessageKey(existing[i]) == key ||
-			(item.ClientMsgID != "" && existing[i].ClientMsgID == item.ClientMsgID) {
-			existing[i] = item
+		if matchesViewMessage(existing[i], item) {
+			merged := mergeViewMessage(existing[i], item)
+			if conv, ok := s.Conversations[conversationID]; ok {
+				merged = decorateViewItemWithWatermarks(merged, conv.PeerDeliveredSeq, conv.PeerReadSeq)
+			}
+			existing[i] = merged
 			sortViewMessages(existing)
 			s.MessagesByConv[conversationID] = existing
 			return
@@ -240,6 +260,15 @@ func (s *AppStore) AppendMessage(conversationID string, item domain.MessageItem)
 	existing = append(existing, item)
 	sortViewMessages(existing)
 	s.MessagesByConv[conversationID] = existing
+}
+
+func (s *AppStore) reconcileViewMessagesWithWatermarks(conv domain.ConversationSummary) {
+	items := s.MessagesByConv[conv.ConversationID]
+	if len(items) == 0 || (conv.PeerDeliveredSeq <= 0 && conv.PeerReadSeq <= 0) {
+		return
+	}
+	applyWatermarksToViewItems(items, conv.PeerDeliveredSeq, conv.PeerReadSeq)
+	s.MessagesByConv[conv.ConversationID] = items
 }
 
 func (s *AppStore) SetTyping(indicator engine.TypingIndicator) {
@@ -339,12 +368,141 @@ func toDomainMessageItem(rec engine.MessageRecord) domain.MessageItem {
 		Self:            rec.Self,
 		SendTime:        rec.SendTime,
 		CreateTime:      rec.CreateTime,
+		Status:          rec.Status,
 		DeliveryState:   rec.DeliveryState,
+		ErrorCode:       rec.ErrorCode,
+		ErrorReason:     rec.ErrorReason,
 		Revoked:         rec.Revoked,
 		RevokedBy:       rec.RevokedBy,
 		RevokedAt:       rec.RevokedAt,
 		MutationVersion: rec.MutationVersion,
 	}
+}
+
+func matchesViewMessage(existing, incoming domain.MessageItem) bool {
+	if existing.ServerMsgID != "" && incoming.ServerMsgID != "" {
+		return existing.ServerMsgID == incoming.ServerMsgID
+	}
+	if existing.ClientMsgID != "" && incoming.ClientMsgID != "" && existing.ClientMsgID == incoming.ClientMsgID {
+		if existing.SenderID != "" && incoming.SenderID != "" {
+			return existing.SenderID == incoming.SenderID
+		}
+		return existing.Self == incoming.Self
+	}
+	if existing.Sequence > 0 && incoming.Sequence > 0 && existing.Sequence == incoming.Sequence {
+		return true
+	}
+	return viewMessageKey(existing) == viewMessageKey(incoming)
+}
+
+func mergeViewMessage(existing, incoming domain.MessageItem) domain.MessageItem {
+	out := existing
+	incomingAuthoritative := incoming.Sequence > 0
+	existingAuthoritative := existing.Sequence > 0
+	preferExistingPayload := existingAuthoritative && !incomingAuthoritative
+
+	if incomingAuthoritative {
+		if incoming.ID != "" {
+			out.ID = incoming.ID
+		}
+	} else if !existingAuthoritative && incoming.ID != "" {
+		out.ID = incoming.ID
+	}
+	if incoming.ConversationID != "" {
+		out.ConversationID = incoming.ConversationID
+	}
+	if incoming.Sequence > out.Sequence {
+		out.Sequence = incoming.Sequence
+	}
+	if incoming.ClientMsgID != "" {
+		out.ClientMsgID = incoming.ClientMsgID
+	}
+	if incomingAuthoritative {
+		if incoming.ServerMsgID != "" {
+			out.ServerMsgID = incoming.ServerMsgID
+		}
+	} else if !existingAuthoritative && incoming.ServerMsgID != "" {
+		out.ServerMsgID = incoming.ServerMsgID
+	}
+	if incoming.SenderID != "" {
+		out.SenderID = incoming.SenderID
+	}
+	if incoming.SenderLabel != "" {
+		out.SenderLabel = incoming.SenderLabel
+	}
+	if !preferExistingPayload && incoming.ContentType != 0 {
+		out.ContentType = incoming.ContentType
+	}
+	if !preferExistingPayload && incoming.PreviewType != "" {
+		out.PreviewType = incoming.PreviewType
+	}
+	if !out.Revoked {
+		if incomingAuthoritative {
+			out.Content = incoming.Content
+		} else if !preferExistingPayload && incoming.Content != "" {
+			out.Content = incoming.Content
+		}
+	}
+	if !preferExistingPayload && incoming.SendTime > 0 {
+		out.SendTime = incoming.SendTime
+	}
+	if !preferExistingPayload && incoming.CreateTime > 0 {
+		out.CreateTime = incoming.CreateTime
+	}
+	out.Self = out.Self || incoming.Self
+	if incoming.DeliveryState == string(sdktypes.MessageDeliveryFailed) {
+		if out.Sequence == 0 && deliveryStateRank(out.DeliveryState) < deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+			out.DeliveryState = string(sdktypes.MessageDeliveryFailed)
+			out.Status = sdktypes.MessageStatusFailed
+			if incoming.ErrorCode != 0 {
+				out.ErrorCode = incoming.ErrorCode
+			}
+			if incoming.ErrorReason != "" {
+				out.ErrorReason = incoming.ErrorReason
+			}
+		}
+	} else {
+		if incoming.DeliveryState != "" && deliveryStateRank(incoming.DeliveryState) > deliveryStateRank(out.DeliveryState) {
+			out.DeliveryState = incoming.DeliveryState
+			if deliveryStateRank(out.DeliveryState) >= deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+				out.ErrorCode = 0
+				out.ErrorReason = ""
+			}
+		}
+		if incoming.Status != 0 && !(out.Sequence > 0 && incoming.Status == sdktypes.MessageStatusFailed) {
+			out.Status = incoming.Status
+		}
+	}
+	if incoming.Revoked && incoming.MutationVersion >= out.MutationVersion {
+		out.Revoked = true
+		out.Content = incoming.Content
+		out.RevokedBy = incoming.RevokedBy
+		out.RevokedAt = incoming.RevokedAt
+		out.MutationVersion = incoming.MutationVersion
+	}
+	return out
+}
+
+func applyWatermarksToViewItems(items []domain.MessageItem, peerDeliveredSeq, peerReadSeq int64) {
+	for i := range items {
+		items[i] = decorateViewItemWithWatermarks(items[i], peerDeliveredSeq, peerReadSeq)
+	}
+}
+
+func decorateViewItemWithWatermarks(item domain.MessageItem, peerDeliveredSeq, peerReadSeq int64) domain.MessageItem {
+	if !item.Self || item.Sequence <= 0 || item.DeliveryState == string(sdktypes.MessageDeliveryFailed) {
+		return item
+	}
+	if peerReadSeq > 0 && item.Sequence <= peerReadSeq {
+		item.DeliveryState = string(sdktypes.MessageDeliveryRead)
+	} else if peerDeliveredSeq > 0 && item.Sequence <= peerDeliveredSeq &&
+		item.DeliveryState != string(sdktypes.MessageDeliveryRead) {
+		item.DeliveryState = string(sdktypes.MessageDeliveryDelivered)
+	} else if item.DeliveryState == "sent" ||
+		deliveryStateRank(item.DeliveryState) < deliveryStateRank(string(sdktypes.MessageDeliveryCommitted)) {
+		item.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
+	}
+	return item
 }
 
 func viewMessageKey(item domain.MessageItem) string {
