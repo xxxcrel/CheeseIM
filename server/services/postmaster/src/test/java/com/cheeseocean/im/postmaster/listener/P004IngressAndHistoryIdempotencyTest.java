@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -242,6 +243,65 @@ class P004IngressAndHistoryIdempotencyTest {
         assertEquals(1_000_000L, redrive.getSendTime(), "重放必须复原首次 sendTime");
     }
 
+    @Test
+    void retryingSamePersistentMessage100TimesShouldProduceSingleHistoryRecordSingleSeqAndSingleMapping() {
+        QueueAdapter queue = mock(QueueAdapter.class);
+        ConversationStateStore state = mock(ConversationStateStore.class);
+        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
+        InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
+
+        IngressEventListener listener = new IngressEventListener(
+                new IngressPostCommitFanoutCoordinator(
+                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new GroupFanoutPlanner(200, 10, 524288)),
+                mock(GroupMembershipFacade.class),
+                new DefaultMessagePolicyEngine(),
+                state,
+                writer,
+                historyRepo,
+                false);
+        ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
+
+        long baseSendTime = 1_735_000_000_000L;
+        // 1. 连续单条重试 100 次（携带递增网关时间戳与动态 needOfflinePush 漂移）
+        for (int attempt = 0; attempt < 100; attempt++) {
+            Message retry = privateMessage(
+                    "msg_retry_100",
+                    "cli-retry-100",
+                    "A",
+                    "B",
+                    "immutable-payload-100",
+                    baseSendTime + attempt * 100L,
+                    attempt % 2 == 0);
+            retry.setGatewayRecvAtMs(baseSendTime + attempt * 100L);
+            listener.onMessage(List.of(retry));
+
+            assertEquals(1L, retry.getSeq(), "第 " + attempt + " 次重试必须复用唯一 seq=1，绝不分配第二个 seq");
+            assertEquals(baseSendTime, retry.getSendTime(), "每次重放必须复原首次已提交 sendTime");
+            assertEquals("msg_retry_100", retry.getServerMsgId());
+        }
+
+        // 2. 同批次内重复 100 条同一消息一并消费
+        List<Message> inBatchDuplicates = new ArrayList<>(100);
+        for (int i = 0; i < 100; i++) {
+            inBatchDuplicates.add(privateMessage(
+                    "msg_retry_100",
+                    "cli-retry-100",
+                    "A",
+                    "B",
+                    "immutable-payload-100",
+                    baseSendTime + 50_000L + i,
+                    false));
+        }
+        listener.onMessage(inBatchDuplicates);
+
+        assertEquals(1, historyRepo.persistedSlots.size(), "仅允许产生 1 条持久化历史记录");
+        assertEquals(1, historyRepo.byIdentity.size(), "仅允许产生 1 条幂等身份映射");
+        assertEquals(1L, historyRepo.findCommittedMaxSeq("s:A:B"), "会话最大已提交 seq 必须严格停留在 1");
+        assertNotNull(historyRepo.findMappingByClientMessageId("s:A:B", "A", "cli-retry-100"));
+        assertEquals(1L, historyRepo.findMappingByClientMessageId("s:A:B", "A", "cli-retry-100").getSeq());
+    }
+
     private static Message privateMessage(
             String serverMsgId, String clientMsgId, String senderId, String receiverId,
             String body, long sendTime, boolean needOfflinePush) {
@@ -266,10 +326,12 @@ class P004IngressAndHistoryIdempotencyTest {
 
     private static final class InMemoryHistoryCommitRepo extends AbstractInMemoryMessageHistoryRepository {
         int commitCallCount = 0;
+        final List<MessageSlot> persistedSlots = new ArrayList<>();
 
         void seedPersisted(String convId, long seq, Message message) {
             String fp = MessageSendFingerprint.resolvePayloadFingerprint(message);
             MessageSlot slot = toSnapshotSlot(message, seq, 0L);
+            persistedSlots.add(slot);
             ClientMessageIdentity id = new ClientMessageIdentity(convId, message.getSenderId(), message.getClientMsgId());
             byIdentity.put(id, new HistoryCommitResult(
                     0, convId, message.getSenderId(), message.getClientMsgId(),
@@ -296,6 +358,7 @@ class P004IngressAndHistoryIdempotencyTest {
                 Message msg = input.message();
                 long sendTime = msg.getSendTime() == null ? 0L : msg.getSendTime();
                 MessageSlot slot = toSnapshotSlot(msg, seq, input.candidateMembershipVersion());
+                persistedSlots.add(slot);
                 HistoryCommitResult committed = new HistoryCommitResult(
                         input.originalIndex(),
                         input.conversationId(),

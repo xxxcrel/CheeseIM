@@ -79,7 +79,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
             local stateKey = KEYS[1]
             local requested = tonumber(ARGV[1]) or 0
             local ttlSeconds = tonumber(ARGV[2]) or 0
-            local minBatchSeq = tonumber(ARGV[3]) or 0
             local vals = redis.call('HMGET', stateKey, 'm', 'u')
             local rawMax = vals[1]
             local rawUnread = vals[2]
@@ -101,10 +100,6 @@ public class RedisConversationStateStore implements ConversationStateStore {
             if rawUnread ~= false and rawUnread ~= nil then
                 if delta > 0 then
                     redis.call('HINCRBY', stateKey, 'u', delta)
-                end
-            elseif rawMax == false or rawMax == nil then
-                if minBatchSeq == 1 then
-                    redis.call('HSET', stateKey, 'u', delta)
                 end
             end
             if ttlSeconds > 0 then

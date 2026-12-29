@@ -103,8 +103,10 @@ class IngressP002ConversationCreationTest {
         assertTrue(h.conversationService.getConversationIds("u2").contains("s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u1", "s:u1:u2"));
         assertEquals(1, h.conversationService.insertLogCount("u2", "s:u1:u2"));
-        assertEquals(0, h.stateStore.getUnread("u1", "s:u1:u2"));
-        assertEquals(1, h.stateStore.getUnread("u2", "s:u1:u2"));
+        assertEquals(1L, h.stateStore.getUserMaxSeq("u1", "s:u1:u2"));
+        assertEquals(1L, h.stateStore.getUserMaxSeq("u2", "s:u1:u2"));
+        assertNull(h.stateStore.getUnreadOrNull("u1", "s:u1:u2"));
+        assertNull(h.stateStore.getUnreadOrNull("u2", "s:u1:u2"));
     }
 
     @Test
@@ -229,6 +231,7 @@ class IngressP002ConversationCreationTest {
     @Test
     void scenario07CreateConversationSuccessDeliveryFailureRetryPreservesSingleInsertLogAndUnread() {
         Harness h = new Harness(true);
+        h.stateStore.warmUnreadState("u2", "s:u1:u2", 0L, 0L, 0);
         h.failNextDelivery.set(true);
 
         Message msg = privateMessage("srv-07", "u1", "u2");
@@ -651,6 +654,7 @@ class IngressP002ConversationCreationTest {
     @Test
     void scenario25RevokedMessageReplayDoesNotResurrectDeletedConversationOrIncreaseUnread() {
         Harness h = new Harness(true);
+        h.stateStore.warmUnreadState("u2", "s:u1:u2", 0L, 0L, 0);
         Message m1 = privateMessage("srv-rev-1", "u1", "u2");
         h.listener.onMessage(List.of(m1));
         assertEquals(1, h.stateStore.getUnread("u2", "s:u1:u2"));
@@ -1144,10 +1148,8 @@ class IngressP002ConversationCreationTest {
                 }
             }
             Integer rawUnread = userUnread.get(key);
-            if (rawUnread != null) {
+            if (rawUnread != null && delta > 0) {
                 userUnread.put(key, rawUnread + delta);
-            } else if (rawMax == null && minBatchSeq == 1L) {
-                userUnread.put(key, delta);
             }
         }
 
@@ -1198,6 +1200,24 @@ class IngressP002ConversationCreationTest {
         @Override
         public void setUnread(String userId, String conversationId, int unreadCount) {
             userUnread.put(userId + "\0" + conversationId, unreadCount);
+        }
+
+        @Override
+        public synchronized void warmUnreadState(
+                String userId,
+                String conversationId,
+                long expectedMaxSeq,
+                long expectedReadSeq,
+                int exactUnread) {
+            String key = userId + "\0" + conversationId;
+            long currentMax = userMaxSeq.getOrDefault(key, 0L);
+            if (currentMax > expectedMaxSeq) {
+                return;
+            }
+            if (expectedMaxSeq > currentMax) {
+                userMaxSeq.put(key, expectedMaxSeq);
+            }
+            userUnread.put(key, Math.max(0, exactUnread));
         }
 
         @Override

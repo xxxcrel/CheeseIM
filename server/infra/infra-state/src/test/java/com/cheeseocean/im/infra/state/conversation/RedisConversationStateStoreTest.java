@@ -17,11 +17,15 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+
+import org.springframework.data.redis.core.script.RedisScript;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -371,6 +375,8 @@ class RedisConversationStateStoreTest {
         String advanceMaxLua = advanceMaxScript.getScriptAsString();
         assertTrue(advanceMaxLua.contains("HMGET") && advanceMaxLua.contains("HINCRBY"),
                 "advanceUserMaxSeq 必须在单 HASH 上执行 HMGET m u 与 HINCRBY u");
+        assertFalse(advanceMaxLua.contains("minBatchSeq == 1"),
+                "冷缓存严禁按 minBatchSeq == 1 推断写入 u，必须保持 u 缺失以触发回源精确重算");
 
         Field readStateField = RedisConversationStateStore.class.getDeclaredField("ADVANCE_READ_STATE_SCRIPT");
         readStateField.setAccessible(true);
@@ -384,6 +390,89 @@ class RedisConversationStateStoreTest {
         DefaultRedisScript<?> readOnlyScript = (DefaultRedisScript<?>) readOnlyField.get(null);
         assertTrue(readOnlyScript.getScriptAsString().contains("redis.call('HDEL', stateKey, 'm', 'u')"),
                 "超级群已读推进必须清理遗留字段 m 与 u 且保留 r");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void coldSparseReplayWithMinBatchSeqOneShouldOnlyAdvanceMaxAndKeepUnreadMissing() {
+        Map<String, Map<String, String>> hashes = new HashMap<>();
+        Map<String, Long> ttls = new HashMap<>();
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        when(redisTemplate.execute(any(RedisScript.class), any(List.class), any(Object[].class)))
+                .thenAnswer(inv -> {
+                    RedisScript<?> script = inv.getArgument(0);
+                    List<String> keys = inv.getArgument(1);
+                    Object[] varargs = new Object[inv.getArguments().length - 2];
+                    System.arraycopy(inv.getArguments(), 2, varargs, 0, varargs.length);
+                    return simulateAdvanceUserMaxSeqAwareLua(
+                            script.getScriptAsString(), hashes, ttls, keys.get(0), varargs);
+                });
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 3600L);
+        String stateKey = RedisKeys.userConvState("u1", "s:u1:u2");
+
+        // 1. 冷缓存下稀疏重放批次 [1, 11]（minBatchSeq=1, maxSeq=11, unreadSeqs=[1, 11]）：只写 m=11，u 必须保持缺失（绝不写 u=2）。
+        store.advanceUserMaxSeq("u1", "s:u1:u2", 11L, 1L, List.of(1L, 11L));
+        Map<String, String> coldState = hashes.get(stateKey);
+        assertEquals("11", coldState.get("m"));
+        assertFalse(coldState.containsKey("u"), "冷缓存推进 maxSeq 时不得按 minBatchSeq == 1 推断写入虚假未读数");
+        assertEquals(3600L, ttls.get(stateKey));
+
+        // 2. 仍处于未读缺失态时后续消息到达（maxSeq=12, unreadSeqs=[12]）：继续推进 m=12，u 依然保持缺失等待同步回源重算。
+        store.advanceUserMaxSeq("u1", "s:u1:u2", 12L, 12L, List.of(12L));
+        assertEquals("12", coldState.get("m"));
+        assertFalse(coldState.containsKey("u"));
+
+        // 3. 回源预热可信未读基线后（例如历史精确未读 9 条），新批次 [12, 13, 15] 仅对 > 12 的新 seq 增量累加 +2 -> 11。
+        coldState.put("u", "9");
+        store.advanceUserMaxSeq("u1", "s:u1:u2", 15L, 12L, List.of(12L, 13L, 15L));
+        assertEquals("15", coldState.get("m"));
+        assertEquals("11", coldState.get("u"));
+    }
+
+    /**
+     * 严格对齐 ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT Lua 语义并校验脚本分支结构，模拟内存 HASH 演进。
+     */
+    private static Long simulateAdvanceUserMaxSeqAwareLua(
+            String lua,
+            Map<String, Map<String, String>> hashes,
+            Map<String, Long> ttls,
+            String stateKey,
+            Object[] argv) {
+        assertFalse(lua.contains("HSET', stateKey, 'u'"),
+                "ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT 不得包含直接 HSET 'u' 的推断分支");
+        assertTrue(lua.contains("if rawUnread ~= false and rawUnread ~= nil then"),
+                "ADVANCE_USER_MAX_SEQ_AWARE_SCRIPT 必须仅在 rawUnread 存在时更新未读数");
+
+        long requested = Long.parseLong(String.valueOf(argv[0]));
+        long ttlSeconds = Long.parseLong(String.valueOf(argv[1]));
+        Map<String, String> hash = hashes.get(stateKey);
+        String rawMax = hash == null ? null : hash.get("m");
+        String rawUnread = hash == null ? null : hash.get("u");
+        long current = rawMax == null ? 0L : Long.parseLong(rawMax);
+        if (requested <= current) {
+            if (ttlSeconds > 0L && hash != null && !hash.isEmpty()) {
+                ttls.put(stateKey, ttlSeconds);
+            }
+            return current;
+        }
+        Map<String, String> target = hashes.computeIfAbsent(stateKey, k -> new LinkedHashMap<>());
+        target.put("m", String.valueOf(requested));
+        long delta = 0L;
+        for (int i = 3; i < argv.length; i++) {
+            long seq = Long.parseLong(String.valueOf(argv[i]));
+            if (seq > current) {
+                delta++;
+            }
+        }
+        if (rawUnread != null && delta > 0L) {
+            long nextUnread = Long.parseLong(rawUnread) + delta;
+            target.put("u", String.valueOf(nextUnread));
+        }
+        if (ttlSeconds > 0L) {
+            ttls.put(stateKey, ttlSeconds);
+        }
+        return requested;
     }
 
     @SuppressWarnings("unchecked")

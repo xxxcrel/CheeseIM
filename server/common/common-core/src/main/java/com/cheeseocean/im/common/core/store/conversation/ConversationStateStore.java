@@ -155,7 +155,7 @@ public interface ConversationStateStore {
      * 按本批精确未读消息 seq 集合原子推进用户 maxSeq 与热未读数。
      *
      * <p>仅对大于当前 {@code uc:max} 的 seq 计数，避免部分批次重放重复累加；
-     * 热未读键缺失且非首个会话批次（{@code minBatchSeq > 1}）时不凭空从 0 累加，留待读路径从持久化历史冷恢复。</p>
+     * 热未读键缺失（冷缓存）时仅单调推进 {@code maxSeq}，绝不凭空推断写入未读数，留待读路径从持久化历史精确冷恢复。</p>
      */
     void advanceUserMaxSeq(
             String userId,
