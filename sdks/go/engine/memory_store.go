@@ -135,13 +135,17 @@ func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
 			}
 		}
 		wm := s.controlWatermarks[item.ConversationID]
+		peerDeliveredAdvanced := false
 		if item.PeerDeliveredSeq > wm.peerDeliveredSeq {
 			wm.peerDeliveredSeq = item.PeerDeliveredSeq
+			peerDeliveredAdvanced = true
 		} else {
 			item.PeerDeliveredSeq = wm.peerDeliveredSeq
 		}
+		peerReadAdvanced := false
 		if item.PeerReadSeq > wm.peerReadSeq {
 			wm.peerReadSeq = item.PeerReadSeq
+			peerReadAdvanced = true
 		} else {
 			item.PeerReadSeq = wm.peerReadSeq
 		}
@@ -153,6 +157,12 @@ func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
 		}
 		item.CoveredRanges = append([]imsync.SeqInterval(nil), s.coveredRanges[item.ConversationID]...)
 		s.conversations[item.ConversationID] = item
+		if peerDeliveredAdvanced {
+			s.updatePeerDeliveredLocked(item.ConversationID, item.PeerDeliveredSeq)
+		}
+		if peerReadAdvanced {
+			s.updatePeerReadLocked(item.ConversationID, item.PeerReadSeq)
+		}
 	}
 	return nil
 }
@@ -457,7 +467,8 @@ func (s *MemoryStore) updatePeerDeliveredLocked(conversationID string, delivered
 	items := s.messages[conversationID]
 	for i := range items {
 		if items[i].Self && items[i].Sequence > 0 && items[i].Sequence <= deliveredSeq &&
-			items[i].DeliveryState != string(sdktypes.MessageDeliveryRead) {
+			items[i].DeliveryState != string(sdktypes.MessageDeliveryRead) &&
+			items[i].DeliveryState != string(sdktypes.MessageDeliveryFailed) {
 			items[i].DeliveryState = string(sdktypes.MessageDeliveryDelivered)
 		}
 	}
@@ -592,10 +603,18 @@ func sameMessageSender(a, b MessageRecord) bool {
 
 func mergeMessageRecord(existing, incoming MessageRecord) MessageRecord {
 	merged := existing
+	incomingAuthoritative := incoming.Sequence > 0
+	existingAuthoritative := existing.Sequence > 0
+	preferExistingPayload := existingAuthoritative && !incomingAuthoritative
+
 	if incoming.Sequence > merged.Sequence {
 		merged.Sequence = incoming.Sequence
 	}
-	if incoming.ServerMsgID != "" {
+	if incomingAuthoritative {
+		if incoming.ServerMsgID != "" {
+			merged.ServerMsgID = incoming.ServerMsgID
+		}
+	} else if !existingAuthoritative && incoming.ServerMsgID != "" {
 		merged.ServerMsgID = incoming.ServerMsgID
 	}
 	if incoming.ClientMsgID != "" {
@@ -607,16 +626,20 @@ func mergeMessageRecord(existing, incoming MessageRecord) MessageRecord {
 	if incoming.SenderLabel != "" {
 		merged.SenderLabel = incoming.SenderLabel
 	}
-	if incoming.ContentType != 0 {
+	if !preferExistingPayload && incoming.ContentType != 0 {
 		merged.ContentType = incoming.ContentType
 	}
-	if !merged.Revoked && incoming.Content != "" {
-		merged.Content = incoming.Content
+	if !merged.Revoked {
+		if incomingAuthoritative {
+			merged.Content = incoming.Content
+		} else if !preferExistingPayload && incoming.Content != "" {
+			merged.Content = incoming.Content
+		}
 	}
-	if incoming.SendTime > 0 {
+	if !preferExistingPayload && incoming.SendTime > 0 {
 		merged.SendTime = incoming.SendTime
 	}
-	if incoming.CreateTime > 0 {
+	if !preferExistingPayload && incoming.CreateTime > 0 {
 		merged.CreateTime = incoming.CreateTime
 	}
 	if incoming.DeliveryState == string(sdktypes.MessageDeliveryFailed) {

@@ -94,6 +94,7 @@ function deliveryStateRank(state?: MessageRecord["deliveryState"]): number {
       return 1;
     case "broker_accepted":
       return 2;
+    case "sent":
     case "committed":
       return 3;
     case "delivered":
@@ -153,14 +154,37 @@ export function mergeConversationMessages(
     }
 
     const prev = key ? byKey.get(key) : undefined;
+    const incomingAuthoritative = msg.seq > 0;
+    const prevAuthoritative = Boolean(prev && prev.seq > 0);
+    const preferPrevPayload = Boolean(prevAuthoritative && !incomingAuthoritative);
+    const finalRevoked = Boolean(msg.revoked || prev?.revoked);
+
     const merged: MessageRecord = prev
       ? {
           ...prev,
           ...msg,
           localId: prev.localId,
-          seq: msg.seq > 0 ? msg.seq : prev.seq,
-          serverMsgId: msg.serverMsgId || prev.serverMsgId,
+          seq: incomingAuthoritative ? msg.seq : prev.seq,
+          serverMsgId: incomingAuthoritative
+            ? msg.serverMsgId || prev.serverMsgId
+            : prevAuthoritative
+              ? prev.serverMsgId || msg.serverMsgId
+              : msg.serverMsgId || prev.serverMsgId,
           clientMsgId: msg.clientMsgId || prev.clientMsgId,
+          contentType: preferPrevPayload
+            ? prev.contentType || msg.contentType
+            : msg.contentType || prev.contentType,
+          sendTime: preferPrevPayload
+            ? prev.sendTime || msg.sendTime
+            : incomingAuthoritative
+              ? msg.sendTime || prev.sendTime
+              : msg.sendTime || prev.sendTime,
+          createTime: preferPrevPayload
+            ? prev.createTime || msg.createTime
+            : incomingAuthoritative
+              ? msg.createTime || prev.createTime
+              : msg.createTime || prev.createTime,
+          status: preferPrevPayload ? prev.status : msg.status,
           deliveryState:
             msg.deliveryState === "failed"
               ? prev.seq > 0 || deliveryStateRank(prev.deliveryState) >= deliveryStateRank("committed")
@@ -169,13 +193,28 @@ export function mergeConversationMessages(
               : deliveryStateRank(msg.deliveryState) >= deliveryStateRank(prev.deliveryState)
                 ? msg.deliveryState
                 : prev.deliveryState,
-          text: msg.revoked || prev.revoked ? "" : msg.text || prev.text,
-          revoked: msg.revoked || prev.revoked,
+          text: finalRevoked
+            ? ""
+            : incomingAuthoritative
+              ? msg.text
+              : prevAuthoritative
+                ? prev.text
+                : msg.text || prev.text,
+          revoked: finalRevoked,
           revokeOperatorUserId: msg.revokeOperatorUserId || prev.revokeOperatorUserId,
           revokeOperatorName: msg.revokeOperatorName || prev.revokeOperatorName,
           revokedAt: msg.revokedAt || prev.revokedAt,
-          replyToMsgId: msg.replyToMsgId || prev.replyToMsgId,
-          replyToPreview: msg.replyToPreview || prev.replyToPreview,
+          replyToMsgId: preferPrevPayload
+            ? prev.replyToMsgId || msg.replyToMsgId
+            : msg.replyToMsgId || prev.replyToMsgId,
+          replyToPreview: preferPrevPayload
+            ? prev.replyToPreview || msg.replyToPreview
+            : msg.replyToPreview || prev.replyToPreview,
+          attributes: preferPrevPayload
+            ? prev.attributes ?? msg.attributes
+            : incomingAuthoritative
+              ? msg.attributes ?? prev.attributes
+              : msg.attributes ?? prev.attributes,
         }
       : {
           ...msg,
@@ -191,7 +230,10 @@ export function mergeConversationMessages(
         merged.deliveryState = "read";
       } else if (peerDeliveredSeq >= merged.seq) {
         merged.deliveryState = "delivered";
-      } else if (deliveryStateRank(merged.deliveryState) < deliveryStateRank("committed")) {
+      } else if (
+        merged.deliveryState === "sent" ||
+        deliveryStateRank(merged.deliveryState) < deliveryStateRank("committed")
+      ) {
         merged.deliveryState = "committed";
       }
     }
@@ -612,6 +654,7 @@ export class CheeseSyncEngine {
     ]);
 
     let changed = false;
+    const deliveredAdvancedConvIds = new Set<string>();
     if (snapshotsRes.status === "fulfilled") {
       for (const snap of snapshotsRes.value) {
         if (!snap.conversationId) continue;
@@ -625,8 +668,18 @@ export class CheeseSyncEngine {
         conv.readSeq = Math.max(conv.readSeq, snap.readSeq);
         conv.maxSeq = Math.max(conv.maxSeq, snap.maxSeq);
         conv.unreadCount = snap.unreadCount;
+        const nextPeerDeliveredSeq = Math.max(conv.peerDeliveredSeq, snap.peerDeliveredSeq ?? 0);
+        if (nextPeerDeliveredSeq > conv.peerDeliveredSeq) {
+          conv.peerDeliveredSeq = nextPeerDeliveredSeq;
+          deliveredAdvancedConvIds.add(snap.conversationId);
+        } else if ((snap.peerDeliveredSeq ?? 0) > 0 && this.messagesByConv.has(snap.conversationId)) {
+          deliveredAdvancedConvIds.add(snap.conversationId);
+        }
         changed = true;
       }
+    }
+    for (const convId of deliveredAdvancedConvIds) {
+      this.recomputeOutgoingStates(convId);
     }
     if (maxSeqsRes.status === "fulfilled") {
       for (const item of maxSeqsRes.value) {

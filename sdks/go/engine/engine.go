@@ -814,11 +814,21 @@ func (e *Engine) mergeWatermarkConversations(
 	sort.Strings(convIDs)
 
 	upserts := make([]ConversationRecord, 0, len(convIDs))
+	var peerDeliveredUpdates []struct {
+		convID string
+		seq    int64
+	}
 	for _, convID := range convIDs {
 		snap, hasSnap := readSnapshots[convID]
 		targetMax := maxSeqs[convID]
 		if hasSnap && snap.MaxSeq > targetMax {
 			targetMax = snap.MaxSeq
+		}
+		if hasSnap && snap.PeerDeliveredSeq > 0 {
+			peerDeliveredUpdates = append(peerDeliveredUpdates, struct {
+				convID string
+				seq    int64
+			}{convID: convID, seq: snap.PeerDeliveredSeq})
 		}
 		existing, exists, err := st.GetConversation(convID)
 		if err != nil {
@@ -827,11 +837,12 @@ func (e *Engine) mergeWatermarkConversations(
 		if !exists {
 			kind := inferConversationKind(convID)
 			existing = ConversationRecord{
-				ConversationID: convID,
-				Title:          e.resolveConversationTitle(convID, "", "", kind),
-				Kind:           kind,
-				ServerMaxSeq:   targetMax,
-				UnreadCount:    int(snap.UnreadCount),
+				ConversationID:   convID,
+				Title:            e.resolveConversationTitle(convID, "", "", kind),
+				Kind:             kind,
+				ServerMaxSeq:     targetMax,
+				UnreadCount:      int(snap.UnreadCount),
+				PeerDeliveredSeq: snap.PeerDeliveredSeq,
 			}
 			upserts = append(upserts, existing)
 			continue
@@ -845,14 +856,25 @@ func (e *Engine) mergeWatermarkConversations(
 			existing.UnreadCount = int(snap.UnreadCount)
 			changed = true
 		}
+		if hasSnap && snap.PeerDeliveredSeq > existing.PeerDeliveredSeq {
+			existing.PeerDeliveredSeq = snap.PeerDeliveredSeq
+			changed = true
+		}
 		if changed {
 			upserts = append(upserts, existing)
 		}
 	}
-	if len(upserts) == 0 {
-		return nil
+	if len(upserts) > 0 {
+		if err := st.UpsertConversations(upserts); err != nil {
+			return err
+		}
 	}
-	return st.UpsertConversations(upserts)
+	for _, upd := range peerDeliveredUpdates {
+		if err := st.UpdatePeerDelivered(upd.convID, upd.seq); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) syncIncrementalConversations(ctx context.Context, st Store) error {
@@ -2121,6 +2143,7 @@ func (e *Engine) toConversationRecord(conv sdktypes.Conversation, serverMaxSeq i
 		LastMessageTime:    conv.LastMessageTime,
 		UnreadCount:        unread,
 		ServerMaxSeq:       maxSeq,
+		PeerDeliveredSeq:   readSnapshot.PeerDeliveredSeq,
 		Pinned:             conv.Pinned,
 		NotNotify:          conv.ReceiveOpt != 0,
 		ReceiveOpt:         conv.ReceiveOpt,

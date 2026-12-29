@@ -1623,4 +1623,323 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     expect(msgs[0].status).toBe(MessageStatus.DELIVERED);
     expect(msgs[0].deliveryState).toBe("committed");
   });
+
+  it("parses peerDeliveredSeq from /read-snapshots and /read-snapshots/page defaulting omitted values to 0", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/im/conversations/read-snapshots/page")) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                conversationId: "s:u1:u2",
+                readSeq: 5,
+                maxSeq: 8,
+                unreadCount: 0,
+                peerDeliveredSeq: 7,
+              },
+              {
+                conversationId: "g:grp-1",
+                readSeq: 3,
+                maxSeq: 4,
+                unreadCount: 1,
+              },
+            ],
+            nextCursor: "8|s:u1:u2",
+            hasMore: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/read-snapshots")) {
+        return new Response(
+          JSON.stringify([
+            {
+              conversationId: "s:u1:u2",
+              readSeq: 5,
+              maxSeq: 8,
+              unreadCount: 0,
+              peerDeliveredSeq: 8,
+            },
+            {
+              conversationId: "g:grp-1",
+              readSeq: 3,
+              maxSeq: 4,
+              unreadCount: 1,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local" },
+      {},
+      { fetch: fetchMock as unknown as typeof fetch },
+    );
+    const list = await engine.http.getConversationReadSnapshots("tok-1");
+    expect(list).toEqual([
+      { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 8 },
+      { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0 },
+    ]);
+
+    const page = await engine.http.getConversationReadSnapshotsPage("tok-1", {
+      cursor: "0|",
+      limit: 2,
+    });
+    expect(page).toEqual({
+      items: [
+        { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 7 },
+        { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0 },
+      ],
+      nextCursor: "8|s:u1:u2",
+      hasMore: true,
+    });
+  });
+
+  it("recovers peerDeliveredSeq and advances committed/sent outgoing messages to delivered on reconnect solely via readSnapshots", async () => {
+    const convId = "s:u1:u2";
+    let snapshotPeerDeliveredSeq = 12;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/im/conversations/sync/incremental")) {
+        return new Response(
+          JSON.stringify({
+            versionId: "v1",
+            version: 1,
+            idHash: 1,
+            full: false,
+            insert: [],
+            update: [
+              {
+                conversationId: convId,
+                conversationType: ChatType.PRIVATE,
+                targetId: "u2",
+                title: "u2",
+                unreadCount: 0,
+              },
+            ],
+            delete: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/read-snapshots")) {
+        return new Response(
+          JSON.stringify([
+            {
+              conversationId: convId,
+              readSeq: 13,
+              maxSeq: 13,
+              unreadCount: 0,
+              peerDeliveredSeq: snapshotPeerDeliveredSeq,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/max-seqs")) {
+        return new Response(
+          JSON.stringify([{ conversationId: convId, maxSeq: 13 }]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/control-events")) {
+        return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/im/user/settings")) {
+        return new Response(JSON.stringify({ receiveOpt: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/im/user/profile")) {
+        return new Response(JSON.stringify({ userId: "u1", nickname: "u1", avatarUrl: "" }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    });
+
+    const changedPayloads: MessageRecord[][] = [];
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local" },
+      {
+        onMessagesChanged: (cid, list) => {
+          if (cid === convId) {
+            changedPayloads.push(list);
+          }
+        },
+      },
+      { fetch: fetchMock as unknown as typeof fetch },
+    );
+    (engine as unknown as { session: SessionState }).session = makeSession("u1", "tok-u1");
+
+    const conv = makeConv(convId, 1000);
+    (engine as unknown as { conversations: Map<string, ConversationRecord> }).conversations.set(
+      convId,
+      conv,
+    );
+    (engine as unknown as { messagesByConv: Map<string, MessageRecord[]> }).messagesByConv.set(
+      convId,
+      [
+        makeMsg({
+          localId: "srv-11",
+          conversationId: convId,
+          seq: 11,
+          clientMsgId: "c-11",
+          serverMsgId: "srv-11",
+          senderId: "u1",
+          deliveryState: "sent",
+        }),
+        makeMsg({
+          localId: "srv-12",
+          conversationId: convId,
+          seq: 12,
+          clientMsgId: "c-12",
+          serverMsgId: "srv-12",
+          senderId: "u1",
+          deliveryState: "committed",
+        }),
+        makeMsg({
+          localId: "srv-13",
+          conversationId: convId,
+          seq: 13,
+          clientMsgId: "c-13",
+          serverMsgId: "srv-13",
+          senderId: "u1",
+          deliveryState: "committed",
+        }),
+      ],
+    );
+
+    // 断线重连后仅靠 bootstrapHttp (readSnapshots 返回 peerDeliveredSeq=12，无在线 CHAT_DELIVERY、无 controlEvents)
+    await engine.bootstrapHttp();
+
+    const updatedConv = engine.getConversations().find((c) => c.conversationId === convId);
+    expect(updatedConv?.peerDeliveredSeq).toBe(12);
+    const msgs = engine.getMessages(convId);
+    expect(msgs.map((m) => [m.seq, m.deliveryState])).toEqual([
+      [11, "delivered"],
+      [12, "delivered"],
+      [13, "committed"],
+    ]);
+    expect(changedPayloads.length).toBeGreaterThan(0);
+
+    // 单调性保护：若后续快照返回更低的 peerDeliveredSeq，不得回退水位与消息状态
+    snapshotPeerDeliveredSeq = 5;
+    await engine.bootstrapHttp();
+    expect(engine.getConversations().find((c) => c.conversationId === convId)?.peerDeliveredSeq).toBe(
+      12,
+    );
+    expect(engine.getMessages(convId).map((m) => m.deliveryState)).toEqual([
+      "delivered",
+      "delivered",
+      "committed",
+    ]);
+  });
+
+  it("ensures authoritative server history (seq > 0) always overwrites optimistic local payload across clientMsgId and serverMsgId", () => {
+    // 场景 1：本地残留伪造/复用 clientMsgId 的乐观消息（seq === 0），服务端拉回权威历史（seq > 0）
+    const tamperedOptimistic = makeMsg({
+      localId: "c-reuse-1",
+      clientMsgId: "c-reuse-1",
+      serverMsgId: "",
+      seq: 0,
+      contentType: ContentType.IMAGE,
+      text: '{"attachmentId":"fake-local"}',
+      sendTime: 9999,
+      createTime: 9999,
+      deliveryState: "sending",
+    });
+    const authoritativeByClientMsgId = makeMsg({
+      localId: "srv-auth-1",
+      clientMsgId: "c-reuse-1",
+      serverMsgId: "srv-auth-1",
+      seq: 21,
+      contentType: ContentType.TEXT,
+      text: "authoritative server text",
+      sendTime: 5000,
+      createTime: 5001,
+      status: MessageStatus.DELIVERED,
+      deliveryState: "committed",
+    });
+
+    const merged1 = mergeConversationMessages(
+      [tamperedOptimistic],
+      [authoritativeByClientMsgId],
+      "u1",
+      0,
+      0,
+    );
+    expect(merged1).toHaveLength(1);
+    expect(merged1[0].seq).toBe(21);
+    expect(merged1[0].serverMsgId).toBe("srv-auth-1");
+    expect(merged1[0].contentType).toBe(ContentType.TEXT);
+    expect(merged1[0].text).toBe("authoritative server text");
+    expect(merged1[0].sendTime).toBe(5000);
+    expect(merged1[0].createTime).toBe(5001);
+
+    // 场景 2：权威历史已在本地（seq > 0），迟到的乐观/未定序回执（seq === 0，同 serverMsgId 或 clientMsgId）不得反向污染权威内容
+    const lateTamperedUnsequenced = makeMsg({
+      localId: "c-reuse-1",
+      clientMsgId: "c-reuse-1",
+      serverMsgId: "srv-auth-1",
+      seq: 0,
+      contentType: ContentType.CUSTOM,
+      text: "forged late local text",
+      sendTime: 88888,
+      createTime: 88889,
+      deliveryState: "broker_accepted",
+    });
+    const merged2 = mergeConversationMessages(
+      merged1,
+      [lateTamperedUnsequenced],
+      "u1",
+      21,
+      0,
+    );
+    expect(merged2).toHaveLength(1);
+    expect(merged2[0].seq).toBe(21);
+    expect(merged2[0].serverMsgId).toBe("srv-auth-1");
+    expect(merged2[0].contentType).toBe(ContentType.TEXT);
+    expect(merged2[0].text).toBe("authoritative server text");
+    expect(merged2[0].sendTime).toBe(5000);
+    expect(merged2[0].deliveryState).toBe("delivered");
+
+    // 场景 3：权威历史的空正文（msg.text === ""）同样必须覆盖本地乐观非空伪正文
+    const optimisticNonEmpty = makeMsg({
+      localId: "c-empty-auth",
+      clientMsgId: "c-empty-auth",
+      serverMsgId: "srv-empty-auth",
+      seq: 0,
+      text: "stale optimistic text",
+      sendTime: 7000,
+      deliveryState: "broker_accepted",
+    });
+    const authoritativeEmpty = makeMsg({
+      localId: "srv-empty-auth",
+      clientMsgId: "c-empty-auth",
+      serverMsgId: "srv-empty-auth",
+      seq: 22,
+      text: "",
+      contentType: ContentType.CUSTOM,
+      sendTime: 6500,
+      status: MessageStatus.DELIVERED,
+      deliveryState: "committed",
+    });
+    const merged3 = mergeConversationMessages(
+      [optimisticNonEmpty],
+      [authoritativeEmpty],
+      "u1",
+      0,
+      0,
+    );
+    expect(merged3).toHaveLength(1);
+    expect(merged3[0].seq).toBe(22);
+    expect(merged3[0].text).toBe("");
+    expect(merged3[0].contentType).toBe(ContentType.CUSTOM);
+    expect(merged3[0].sendTime).toBe(6500);
+  });
 });

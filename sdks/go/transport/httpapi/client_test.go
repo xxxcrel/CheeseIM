@@ -198,22 +198,57 @@ func TestClientGetConversationMaxSeqs(t *testing.T) {
 func TestClientGetConversationReadSnapshots(t *testing.T) {
 	client := New("https://example.invalid", time.Second)
 	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if got := r.URL.Path; got != "/api/im/conversations/read-snapshots" {
-			t.Fatalf("path = %q", got)
+		switch r.URL.Path {
+		case "/api/im/conversations/read-snapshots":
+			return jsonResponse([]map[string]any{
+				{
+					"conversationId":   "s:user-1:user-2",
+					"readSeq":          int64(8),
+					"maxSeq":           int64(11),
+					"unreadCount":      int64(3),
+					"peerDeliveredSeq": int64(10),
+				},
+				{
+					"conversationId": "g:group-1",
+					"readSeq":        int64(4),
+					"maxSeq":         int64(5),
+					"unreadCount":    int64(1),
+				},
+			}), nil
+		case "/api/im/conversations/read-snapshots/page":
+			if r.URL.Query().Get("cursor") != "200|s:user-1:user-2" || r.URL.Query().Get("limit") != "20" {
+				t.Fatalf("unexpected page query = %q", r.URL.RawQuery)
+			}
+			return jsonResponse(map[string]any{
+				"items": []map[string]any{{
+					"conversationId":   "s:user-1:user-2",
+					"readSeq":          int64(9),
+					"maxSeq":           int64(11),
+					"unreadCount":      int64(2),
+					"peerDeliveredSeq": int64(11),
+				}},
+				"nextCursor": "100|g:group-1",
+				"hasMore":    true,
+			}), nil
+		default:
+			t.Fatalf("path = %q", r.URL.Path)
+			return nil, nil
 		}
-		return jsonResponse([]map[string]any{{
-			"conversationId": "s:user-1:user-2",
-			"readSeq":        int64(8),
-			"maxSeq":         int64(11),
-			"unreadCount":    int64(3),
-		}}), nil
 	})
 	items, err := client.GetConversationReadSnapshots(context.Background(), "token-1")
 	if err != nil {
 		t.Fatalf("GetConversationReadSnapshots() error = %v", err)
 	}
-	if len(items) != 1 || items[0].ReadSeq != 8 || items[0].UnreadCount != 3 {
+	if len(items) != 2 || items[0].ReadSeq != 8 || items[0].UnreadCount != 3 || items[0].PeerDeliveredSeq != 10 || items[1].PeerDeliveredSeq != 0 {
 		t.Fatalf("unexpected read snapshots = %#v", items)
+	}
+
+	page, err := client.GetConversationReadSnapshotsPage(context.Background(), "token-1", "200|s:user-1:user-2", 20)
+	if err != nil {
+		t.Fatalf("GetConversationReadSnapshotsPage() error = %v", err)
+	}
+	if !page.HasMore || page.NextCursor != "100|g:group-1" || len(page.Items) != 1 || page.Items[0].PeerDeliveredSeq != 11 {
+		t.Fatalf("unexpected read snapshot page = %#v", page)
 	}
 }
 

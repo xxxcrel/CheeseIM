@@ -136,6 +136,7 @@ export type ConnectionStatus =
 
 export type MessageDeliveryState =
   | "sending"
+  | "sent"
   | "broker_accepted"
   | "committed"
   | "delivered"
@@ -335,6 +336,13 @@ export interface ReadSnapshot {
   readSeq: number;
   maxSeq: number;
   unreadCount: number;
+  peerDeliveredSeq: number;
+}
+
+export interface ReadSnapshotPageResult {
+  items: ReadSnapshot[];
+  nextCursor: string;
+  hasMore: boolean;
 }
 
 export interface MessageSendRejectedPayload {

@@ -22,6 +22,7 @@ import {
   type OnlineDeviceRecord,
   PlatformType,
   type ReadSnapshot,
+  type ReadSnapshotPageResult,
 } from "../types/im.js";
 import { decodeMessageContentPayload } from "../utils/encoding.js";
 import { deriveTargetFromConversationId } from "../utils/conversation.js";
@@ -429,13 +430,49 @@ export class CheeseHttpClient {
     return raw ?? [];
   }
 
-  async getConversationReadSnapshots(token: string): Promise<ReadSnapshot[]> {
-    const raw = await this.requestJson<ReadSnapshot[]>(
+  async getConversationReadSnapshots(
+    token: string,
+    conversationIds?: string[],
+  ): Promise<ReadSnapshot[]> {
+    const query = buildConversationIdsQuery(conversationIds);
+    const raw = await this.requestJson<RawReadSnapshot[]>(
       "GET",
-      "/api/im/conversations/read-snapshots",
+      `/api/im/conversations/read-snapshots${query}`,
       token,
     );
-    return raw ?? [];
+    return (raw ?? []).map(mapReadSnapshot);
+  }
+
+  async getConversationReadSnapshotsPage(
+    token: string,
+    params: { conversationIds?: string[]; cursor?: string; limit?: number } = {},
+  ): Promise<ReadSnapshotPageResult> {
+    const search = new URLSearchParams();
+    for (const id of params.conversationIds ?? []) {
+      const clean = id.trim();
+      if (clean) search.append("conversationIds", clean);
+    }
+    if (params.cursor) {
+      search.set("cursor", params.cursor);
+    }
+    if (typeof params.limit === "number" && params.limit > 0) {
+      search.set("limit", String(params.limit));
+    }
+    const qs = search.toString();
+    const raw = await this.requestJson<{
+      items?: RawReadSnapshot[];
+      nextCursor?: string;
+      hasMore?: boolean;
+    }>(
+      "GET",
+      `/api/im/conversations/read-snapshots/page${qs ? `?${qs}` : ""}`,
+      token,
+    );
+    return {
+      items: (raw?.items ?? []).map(mapReadSnapshot),
+      nextCursor: raw?.nextCursor ?? "",
+      hasMore: Boolean(raw?.hasMore),
+    };
   }
 
   async pullMessages(
@@ -1262,6 +1299,35 @@ interface RawConversation {
   lastMessageTime?: number;
   notification?: boolean;
   updatedAt?: number;
+}
+
+interface RawReadSnapshot {
+  conversationId?: string;
+  readSeq?: number;
+  maxSeq?: number;
+  unreadCount?: number;
+  peerDeliveredSeq?: number;
+}
+
+function buildConversationIdsQuery(conversationIds?: string[]): string {
+  if (!conversationIds || conversationIds.length === 0) return "";
+  const search = new URLSearchParams();
+  for (const id of conversationIds) {
+    const clean = id.trim();
+    if (clean) search.append("conversationIds", clean);
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
+
+function mapReadSnapshot(raw: RawReadSnapshot): ReadSnapshot {
+  return {
+    conversationId: raw.conversationId ?? "",
+    readSeq: raw.readSeq ?? 0,
+    maxSeq: raw.maxSeq ?? 0,
+    unreadCount: raw.unreadCount ?? 0,
+    peerDeliveredSeq: raw.peerDeliveredSeq ?? 0,
+  };
 }
 
 interface RawSyncMessage {

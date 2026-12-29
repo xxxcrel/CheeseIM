@@ -213,10 +213,17 @@ type ControlEventSyncResult struct {
 }
 
 type ReadSnapshot struct {
-	ConversationID string
-	ReadSeq        int64
-	MaxSeq         int64
-	UnreadCount    int64
+	ConversationID   string `json:"conversationId"`
+	ReadSeq          int64  `json:"readSeq"`
+	MaxSeq           int64  `json:"maxSeq"`
+	UnreadCount      int64  `json:"unreadCount"`
+	PeerDeliveredSeq int64  `json:"peerDeliveredSeq"`
+}
+
+type ReadSnapshotPage struct {
+	Items      []ReadSnapshot `json:"items"`
+	NextCursor string         `json:"nextCursor"`
+	HasMore    bool           `json:"hasMore"`
 }
 
 type SeqRange struct {

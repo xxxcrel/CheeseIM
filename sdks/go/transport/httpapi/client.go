@@ -219,13 +219,16 @@ func (c *Client) GetConversationMaxSeqs(ctx context.Context, accessToken string)
 	return items, nil
 }
 
+type readSnapshotDTO struct {
+	ConversationID   string `json:"conversationId"`
+	ReadSeq          int64  `json:"readSeq"`
+	MaxSeq           int64  `json:"maxSeq"`
+	UnreadCount      int64  `json:"unreadCount"`
+	PeerDeliveredSeq int64  `json:"peerDeliveredSeq"`
+}
+
 func (c *Client) GetConversationReadSnapshots(ctx context.Context, accessToken string) ([]types.ReadSnapshot, error) {
-	var response []struct {
-		ConversationID string `json:"conversationId"`
-		ReadSeq        int64  `json:"readSeq"`
-		MaxSeq         int64  `json:"maxSeq"`
-		UnreadCount    int64  `json:"unreadCount"`
-	}
+	var response []readSnapshotDTO
 	if err := c.doJSON(ctx, http.MethodGet, "/api/im/conversations/read-snapshots", accessToken, nil, &response); err != nil {
 		return nil, err
 	}
@@ -234,6 +237,37 @@ func (c *Client) GetConversationReadSnapshots(ctx context.Context, accessToken s
 		items = append(items, types.ReadSnapshot(item))
 	}
 	return items, nil
+}
+
+func (c *Client) GetConversationReadSnapshotsPage(ctx context.Context, accessToken, cursor string, limit int) (types.ReadSnapshotPage, error) {
+	values := url.Values{}
+	if cursor != "" {
+		values.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		values.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/api/im/conversations/read-snapshots/page"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var response struct {
+		Items      []readSnapshotDTO `json:"items"`
+		NextCursor string            `json:"nextCursor"`
+		HasMore    bool              `json:"hasMore"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, accessToken, nil, &response); err != nil {
+		return types.ReadSnapshotPage{}, err
+	}
+	items := make([]types.ReadSnapshot, 0, len(response.Items))
+	for _, item := range response.Items {
+		items = append(items, types.ReadSnapshot(item))
+	}
+	return types.ReadSnapshotPage{
+		Items:      items,
+		NextCursor: response.NextCursor,
+		HasMore:    response.HasMore,
+	}, nil
 }
 
 func (c *Client) SyncConversations(ctx context.Context, accessToken string, cursor types.ConversationSyncCursor) (types.ConversationSyncResult, error) {

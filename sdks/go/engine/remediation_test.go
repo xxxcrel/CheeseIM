@@ -961,3 +961,115 @@ func TestEngineMessageSendRejectedNeverDowngradesCommittedMessage(t *testing.T) 
 		t.Fatalf("committed msg must not be downgraded by stale rejection: %+v", msgs)
 	}
 }
+
+func TestEngineReconnectRecoversPeerDeliveredSeqFromReadSnapshotsWithoutOnlineDeliveryNotify(t *testing.T) {
+	const convID = "s:u1:u2"
+	memStore := NewMemoryStore()
+	sdk := newFakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 12},
+		ReadSnapshots: map[string]sdktypes.ReadSnapshot{
+			convID: {ConversationID: convID, ReadSeq: 10, MaxSeq: 12, UnreadCount: 0, PeerDeliveredSeq: 0},
+		},
+	}
+
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return memStore, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
+		t.Fatalf("LoginWithToken() error = %v", err)
+	}
+
+	// 本地已有两条已定序自发消息（seq=11, seq=12），发送方随后离线，期间对端签收了 seq=11（无在线 CHAT_DELIVERY、无 DELIVERY_ADVANCED Outbox）。
+	if _, err := memStore.UpsertMessages(convID, []MessageRecord{
+		{
+			ID:             "srv-11",
+			ConversationID: convID,
+			Sequence:       11,
+			ClientMsgID:    "cli-11",
+			ServerMsgID:    "srv-11",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    sdktypes.ContentTypeText,
+			Content:        "offline-11",
+			SendTime:       1100,
+			Status:         sdktypes.MessageStatusAccepted,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+		{
+			ID:             "srv-12",
+			ConversationID: convID,
+			Sequence:       12,
+			ClientMsgID:    "cli-12",
+			ServerMsgID:    "srv-12",
+			SenderID:       "u1",
+			Self:           true,
+			ContentType:    sdktypes.ContentTypeText,
+			Content:        "offline-12",
+			SendTime:       1200,
+			Status:         sdktypes.MessageStatusAccepted,
+			DeliveryState:  string(sdktypes.MessageDeliveryCommitted),
+		},
+	}); err != nil {
+		t.Fatalf("UpsertMessages() error = %v", err)
+	}
+
+	// 重连：SyncConversations 返回 Full=true（模拟会话全量刷新不含 peerDeliveredSeq），ReadSnapshots 返回 PeerDeliveredSeq=11。
+	sdk.mu.Lock()
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		MaxSeqs:       map[string]int64{convID: 12},
+		ReadSnapshots: map[string]sdktypes.ReadSnapshot{
+			convID: {ConversationID: convID, ReadSeq: 12, MaxSeq: 12, UnreadCount: 0, PeerDeliveredSeq: 11},
+		},
+	}
+	sdk.syncConvResult = sdktypes.ConversationSyncResult{
+		Full:   true,
+		Update: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+		ConversationSyncCursor: sdktypes.ConversationSyncCursor{
+			VersionID: "v1",
+			Version:   2,
+		},
+	}
+	sdk.mu.Unlock()
+
+	if _, err := eng.Reconnect(context.Background()); err != nil {
+		t.Fatalf("Reconnect() error = %v", err)
+	}
+
+	conv, ok, err := memStore.GetConversation(convID)
+	if err != nil || !ok {
+		t.Fatalf("GetConversation() ok=%v err=%v", ok, err)
+	}
+	if conv.PeerDeliveredSeq != 11 {
+		t.Fatalf("conv.PeerDeliveredSeq = %d, want 11", conv.PeerDeliveredSeq)
+	}
+
+	msgs, err := memStore.ListMessages(convID, 0, 10)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("ListMessages() = %+v, err=%v", msgs, err)
+	}
+	if msgs[0].Sequence != 11 || msgs[0].DeliveryState != string(sdktypes.MessageDeliveryDelivered) {
+		t.Fatalf("msg seq=11 = %+v, want delivered", msgs[0])
+	}
+	if msgs[1].Sequence != 12 || msgs[1].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
+		t.Fatalf("msg seq=12 = %+v, want committed", msgs[1])
+	}
+
+	// 单调性保护：后续重连若返回较低 PeerDeliveredSeq=5，不得回退会话水位与已送达消息态。
+	sdk.mu.Lock()
+	sdk.bootstrap.ReadSnapshots = map[string]sdktypes.ReadSnapshot{
+		convID: {ConversationID: convID, ReadSeq: 12, MaxSeq: 12, UnreadCount: 0, PeerDeliveredSeq: 5},
+	}
+	sdk.mu.Unlock()
+	if _, err := eng.Reconnect(context.Background()); err != nil {
+		t.Fatalf("second Reconnect() error = %v", err)
+	}
+	convAfter, _, _ := memStore.GetConversation(convID)
+	if convAfter.PeerDeliveredSeq != 11 {
+		t.Fatalf("conv.PeerDeliveredSeq regressed to %d, want 11", convAfter.PeerDeliveredSeq)
+	}
+}
