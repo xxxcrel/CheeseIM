@@ -292,7 +292,7 @@ class IngressP002ConversationCreationTest {
             ReflectionTestUtils.setField(this.ingressListener, "conversationService", conversationService);
 
             this.fanoutListener = new GroupFanoutEventListener(
-                    mapper, membership, planner, producer, stateStore, 500);
+                    mapper, membership, planner, producer, 500);
         }
     }
 }

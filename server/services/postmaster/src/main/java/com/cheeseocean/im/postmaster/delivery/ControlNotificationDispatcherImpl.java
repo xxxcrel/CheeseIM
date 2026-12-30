@@ -12,6 +12,7 @@ import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
@@ -198,6 +199,10 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                         asyncTransport.pushDeliveryBatchAsync(entry.getKey(), nodeReqs);
                 if (future != null) {
                     nodeFutures.add(new PendingBatchNode(items, future));
+                } else {
+                    CommonLoggers.POSTMASTER.warn(
+                            "event=control_notification_batch_push_null_future gatewayNode={} size={}",
+                            entry.getKey(), nodeReqs.size());
                 }
             }
             for (PendingBatchNode nodeFuture : nodeFutures) {
@@ -209,8 +214,11 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
                             collectPushResult(nodeResults.get(k), item.requestIndex(), accepted);
                         }
                     }
-                } catch (RuntimeException ignored) {
-                    // 单节点直推失败由 outbox 补偿调度器收口。
+                } catch (RuntimeException exception) {
+                    // 控制通知采用尽力在线直推，离线恢复由读快照与 mutation 增量接口兜底。
+                    CommonLoggers.POSTMASTER.warn(
+                            "event=control_notification_batch_push_failed size={} exception={}",
+                            nodeFuture.items().size(), exception.getClass().getSimpleName());
                 }
             }
         }
@@ -221,8 +229,11 @@ public class ControlNotificationDispatcherImpl implements ControlNotificationDis
             }
             try {
                 collectPushResult(pending.future().join(), pending.requestIndex(), accepted);
-            } catch (RuntimeException ignored) {
-                // 单条直推失败由 outbox 补偿调度器收口。
+            } catch (RuntimeException exception) {
+                // 控制通知采用尽力在线直推，离线恢复由读快照与 mutation 增量接口兜底。
+                CommonLoggers.POSTMASTER.warn(
+                        "event=control_notification_push_failed requestIndex={} exception={}",
+                        pending.requestIndex(), exception.getClass().getSimpleName());
             }
         }
     }

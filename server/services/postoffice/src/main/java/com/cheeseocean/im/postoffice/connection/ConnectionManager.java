@@ -604,9 +604,12 @@ public class ConnectionManager {
         try {
             connectionCleanupExecutor.execute(() -> removeConnection(connectionId));
         } catch (RejectedExecutionException exception) {
-            // 锁竞争且清理池满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引。
+            // 锁竞争且清理池满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引与去重环。
             ImMetrics.gatewayEvent("cleanup_overflow");
             registry.removeChannelMapping(channel, connectionId);
+            if (deliveryDedupStore != null) {
+                deliveryDedupStore.evictConnection(connectionId);
+            }
             UserConnection current = registry.getConnection(connectionId);
             if (current != null) {
                 current.markClosed();

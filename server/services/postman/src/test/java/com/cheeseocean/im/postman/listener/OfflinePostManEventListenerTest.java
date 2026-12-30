@@ -37,7 +37,10 @@ class OfflinePostManEventListenerTest {
         MessagePushServiceImpl messagePushService = mock(MessagePushServiceImpl.class);
         OfflinePushEventListener listener = listener(messagePushService, onlineRouteQueryService);
 
-        assertThrows(IllegalArgumentException.class, () -> listener.onMessage(new byte[]{(byte) 0x80}));
+        com.cheeseocean.im.common.core.queue.BatchMessageProcessingException ex = assertThrows(
+                com.cheeseocean.im.common.core.queue.BatchMessageProcessingException.class,
+                () -> listener.onMessage(new byte[]{(byte) 0x80}));
+        org.junit.jupiter.api.Assertions.assertTrue(ex.isNonRetryable());
 
         verify(onlineRouteQueryService, never()).findByUser(any());
         verify(messagePushService, never()).pushOffline(any(OfflinePushEvent.class));

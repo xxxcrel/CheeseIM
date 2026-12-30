@@ -95,8 +95,9 @@ public class OfflinePushEventListener {
             handle(ProtoOfflinePushEventMapper.parse(payload));
             ImMetrics.messageStageLatency(OpsConstants.STAGE_OFFLINE_PUSH, System.nanoTime() - startedAt);
         } catch (IOException exception) {
-            // 交给 QueueAdapter 的有限重试 + DLT，避免毒消息被日志吞掉后直接提交 offset。
-            throw new IllegalArgumentException("Malformed offline push protobuf payload", exception);
+            // 毒消息标记为不可重试，跳过退避重试并直接转入 DLT。
+            throw BatchMessageProcessingException.nonRetryable(
+                    0, "Malformed offline push protobuf payload", exception);
         }
     }
 
@@ -122,11 +123,15 @@ public class OfflinePushEventListener {
             OfflinePushEvent event = item.event();
             boolean nodeFailureCompensation = event.getTriggerReason() == OfflinePushTriggerReason.NODE_DELIVERY_FAILED;
             if (!nodeFailureCompensation) {
-                List<RouteSnapshot> routes = batchRoutes != null
-                        ? batchRoutes.getOrDefault(event.getUserId(), List.of())
-                        : findUserRoutes(event.getUserId());
+                String userId = event.getUserId();
+                List<RouteSnapshot> routes = null;
+                if (userId != null && !userId.isBlank()) {
+                    routes = batchRoutes != null
+                            ? batchRoutes.get(userId)
+                            : findUserRoutes(userId);
+                }
                 // 消费期间用户已重新上线则抑制离线推送，避免在线端重复提醒。
-                if (!routes.isEmpty()) {
+                if (routes != null && !routes.isEmpty()) {
                     ImMetrics.offlinePushOutcome("none", "online_suppressed");
                     continue;
                 }
@@ -151,14 +156,18 @@ public class OfflinePushEventListener {
         // 有界线程池并发派发整批离线推送，记录首个失败的原始批内下标以驱动队列确定性重试/DLT。
         List<CompletableFuture<RuntimeException>> futures = new ArrayList<>(toPush.size());
         for (IndexedPushEvent item : toPush) {
-            futures.add(CompletableFuture.supplyAsync(() -> {
-                try {
-                    dispatchPush(item.event());
-                    return null;
-                } catch (RuntimeException exception) {
-                    return exception;
-                }
-            }, offlinePushExecutor));
+            try {
+                futures.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        dispatchPush(item.event());
+                        return null;
+                    } catch (RuntimeException exception) {
+                        return exception;
+                    }
+                }, offlinePushExecutor));
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                futures.add(CompletableFuture.completedFuture(rejected));
+            }
         }
         RuntimeException firstFailure = null;
         int firstFailureIndex = -1;

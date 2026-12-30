@@ -254,7 +254,7 @@ class IngressDurabilityAndUnreadTest {
 
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432), state, 200);
+                new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432), 200);
         GroupFanoutEvent event = new GroupFanoutEvent();
         event.setJobId("job-1");
         event.setGroupId("crew");

@@ -12,7 +12,6 @@ import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -43,7 +42,6 @@ public class GroupFanoutEventListener {
     private final GroupMembershipFacade groupMembershipFacade;
     private final GroupFanoutPlanner planner;
     private final MessageProducer messageProducer;
-    private final ConversationStateStore conversationStateStore;
     private final int memberPageSize;
     // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，进程内短 TTL 缓存无脏读风险。
     private final BoundedLocalCache<String, GroupMemberPage> memberPageCache =
@@ -58,14 +56,12 @@ public class GroupFanoutEventListener {
             GroupMembershipFacade groupMembershipFacade,
             GroupFanoutPlanner planner,
             MessageProducer messageProducer,
-            ConversationStateStore conversationStateStore,
             @Value("${cheeseim.delivery.group-fanout.member-page-size:500}")
             int memberPageSize) {
         this.objectMapper = objectMapper;
         this.groupMembershipFacade = groupMembershipFacade;
         this.planner = planner;
         this.messageProducer = messageProducer;
-        this.conversationStateStore = conversationStateStore;
         this.memberPageSize = Math.min(2_000, Math.max(planner.batchSize(), memberPageSize));
     }
 
@@ -80,6 +76,7 @@ public class GroupFanoutEventListener {
         if (payloads == null || payloads.isEmpty()) {
             return;
         }
+        BatchMessageProcessingException parseFailure = null;
         Map<FanoutMergeKey, MergedGroupBatch> mergedByGroup = new LinkedHashMap<>();
         for (int i = 0; i < payloads.size(); i++) {
             GroupFanoutEvent event;
@@ -87,9 +84,12 @@ public class GroupFanoutEventListener {
                 event = objectMapper.readValue(payloads.get(i), GroupFanoutEvent.class);
                 validateEvent(event);
             } catch (BatchMessageProcessingException exception) {
-                throw exception;
+                parseFailure = exception;
+                break;
             } catch (Exception exception) {
-                throw new BatchMessageProcessingException(i, SafeLogSanitizer.exceptionSummary(exception), exception);
+                parseFailure = BatchMessageProcessingException.nonRetryable(
+                        i, SafeLogSanitizer.exceptionSummary(exception), exception);
+                break;
             }
             FanoutMergeKey key = new FanoutMergeKey(
                     event.getGroupId(), event.getConversationId(), event.getMembershipVersion());
@@ -109,6 +109,9 @@ public class GroupFanoutEventListener {
                 throw new BatchMessageProcessingException(
                         batch.firstIndex, SafeLogSanitizer.exceptionSummary(exception), exception);
             }
+        }
+        if (parseFailure != null) {
+            throw parseFailure;
         }
     }
 

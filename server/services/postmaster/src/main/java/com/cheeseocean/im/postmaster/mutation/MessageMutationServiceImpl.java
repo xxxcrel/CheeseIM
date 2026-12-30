@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postmaster.mutation;
 
-import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
@@ -173,8 +172,7 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         int pageSize = effectiveLimit(limit);
         PermissionCheckResult permission = access.permission();
         long minSeq = Math.max(0L, permission.getMinSeq());
-        List<MemberVersionRange> visibleVersionRanges = capVisibleVersionRanges(
-                conversationId, permission.getVisibleVersionRanges());
+        List<MemberVersionRange> visibleVersionRanges = permission.getVisibleVersionRanges();
         if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
             return MessageMutationSyncResult.succeeded(List.of(), cursorMillis, afterMutationId, false);
         }
@@ -192,41 +190,6 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         long nextCreatedAt = slice.nextCreatedAt() == null ? cursorMillis : slice.nextCreatedAt().toEpochMilli();
         String nextMutationId = slice.nextMutationId() == null ? afterMutationId : slice.nextMutationId();
         return MessageMutationSyncResult.succeeded(mutations, nextCreatedAt, nextMutationId, slice.hasMore());
-    }
-
-    private List<MemberVersionRange> capVisibleVersionRanges(
-            String conversationId,
-            List<MemberVersionRange> rawRanges) {
-        if (rawRanges == null || rawRanges.isEmpty() || !conversationId.startsWith("g:") || groupMembershipFacade == null) {
-            return rawRanges;
-        }
-        String groupId = conversationId.substring(2);
-        Group group;
-        try {
-            group = groupMembershipFacade.loadGroup(groupId);
-        } catch (RuntimeException exception) {
-            CommonLoggers.POSTMASTER.warn(
-                    "event=mutation_sync_group_version_lookup_failed conversationId={} exception={}",
-                    conversationId, exception.getClass().getSimpleName());
-            return rawRanges;
-        }
-        if (group == null || group.getMembershipVersion() <= 0L) {
-            return rawRanges;
-        }
-        long currentExclusiveUpper = group.getMembershipVersion() == Long.MAX_VALUE
-                ? Long.MAX_VALUE
-                : group.getMembershipVersion() + 1L;
-        List<MemberVersionRange> capped = new ArrayList<>(rawRanges.size());
-        for (MemberVersionRange range : rawRanges) {
-            if (range == null || range.getJoinedVersion() <= 0L) {
-                continue;
-            }
-            long upper = Math.min(range.getLeftVersionExclusive(), currentExclusiveUpper);
-            if (upper > range.getJoinedVersion()) {
-                capped.add(new MemberVersionRange(range.getJoinedVersion(), upper));
-            }
-        }
-        return capped;
     }
 
     private MessageMutationResult toResult(MessageMutation mutation) {

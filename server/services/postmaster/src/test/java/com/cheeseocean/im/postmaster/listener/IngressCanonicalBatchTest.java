@@ -143,7 +143,7 @@ class IngressCanonicalBatchTest {
                 .thenReturn(page);
         MessageProducer spyProducer = org.mockito.Mockito.spy(new MessageProducer(f.queue, f.mapper, f.deliveryDispatcher, 786432));
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
-                f.mapper, f.membership, f.planner, spyProducer, f.state, 200);
+                f.mapper, f.membership, f.planner, spyProducer, 200);
         f.fanouts.forEach(worker::handle);
         verify(spyProducer, times(2)).publishForTargets(anyList(), anyList());
         assertEquals(4, f.deliveries.size());

@@ -379,10 +379,9 @@ class P007GroupPermissionConvergenceTest {
                 new GroupFanoutReceivePermissionResult(11L, List.of("A", "B"));
         when(membership.checkFanoutReceivePermissions("crew", 10L, List.of("A", "B", "C"))).thenReturn(v11Auth);
 
-        ConversationStateStore state = mock(ConversationStateStore.class);
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432), state, 200);
+                new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432), 200);
 
         Message msg = groupMsg("srv-v10", "A", "crew");
         msg.setSeq(5L);
@@ -446,7 +445,6 @@ class P007GroupPermissionConvergenceTest {
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
                 new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
-                mock(ConversationStateStore.class),
                 200);
 
         Message msg = groupMsg("srv-v12", "A", "crew");

@@ -283,6 +283,9 @@ class LocalDeliveryDedupStoreTest {
         AtomicLong now = new AtomicLong(1_000L);
         LocalDeliveryDedupStore store = new LocalDeliveryDedupStore(600, 30, 16, now::get);
 
+        // 先提交一条消息使连接持有活跃环，再申请在途 claim 并执行断连驱逐。
+        DeliveryDedupStore.Claim warm = store.claim("d-warm", "u-1", "conn-gone");
+        assertThat(store.commit(warm)).isTrue();
         DeliveryDedupStore.Claim inFlight = store.claim("d-late", "u-1", "conn-gone");
         assertThat(inFlight.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
         assertThat(store.deliveredConnectionCount()).isEqualTo(1);
@@ -295,6 +298,35 @@ class LocalDeliveryDedupStoreTest {
         assertThat(store.inFlightSize()).isZero();
         assertThat(store.deliveredConnectionCount()).isZero();
         assertThat(store.deliveredCount("conn-gone")).isZero();
+    }
+
+    @Test
+    void claimThenAbortOnClosedConnectionMustNotAllocateDeliveredRing() {
+        AtomicLong now = new AtomicLong(1_000L);
+        LocalDeliveryDedupStore store = new LocalDeliveryDedupStore(600, 30, 16, now::get);
+
+        DeliveryDedupStore.Claim claim = store.claim("d-closed", "u-1", "conn-already-evicted");
+        assertThat(claim.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
+        assertThat(store.deliveredConnectionCount()).isZero();
+
+        assertThat(store.abort(claim)).isTrue();
+        assertThat(store.inFlightSize()).isZero();
+        assertThat(store.deliveredConnectionCount()).isZero();
+    }
+
+    @Test
+    void freshClaimThenEvictThenCommitMustNotCreateOrphanDeliveredRing() {
+        AtomicLong now = new AtomicLong(1_000L);
+        LocalDeliveryDedupStore store = new LocalDeliveryDedupStore(600, 30, 16, now::get);
+
+        DeliveryDedupStore.Claim claim = store.claim("d-fresh", "u-1", "conn-fresh");
+        assertThat(claim.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
+        assertThat(store.deliveredConnectionCount()).isZero();
+
+        store.evictConnection("conn-fresh");
+        assertThat(store.inFlightSize()).isZero();
+        assertThat(store.commit(claim)).isFalse();
+        assertThat(store.deliveredConnectionCount()).isZero();
     }
 
     @SuppressWarnings("unchecked")

@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postmaster.mutation;
 
-import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
@@ -145,12 +144,7 @@ class MessageMutationServiceImplTest {
                 historyRepo, 120L, membership);
         ReflectionTestUtils.setField(service, "conversationPermissionService", permissionService);
 
-        Group group = new Group();
-        group.setGroupId("crew");
-        group.setMembershipVersion(12L);
-        when(membership.loadGroup("crew")).thenReturn(group);
-
-        // 成员在 V10 入群，拥有 minSeq=50 与开放区间 [10, MAX)，应封顶为 [10, 13)。
+        // 成员在 V10 入群，拥有 minSeq=50 与开放区间 [10, MAX)，应原样透传避免并发版本递增时丢失撤回。
         PermissionCheckResult perm = PermissionCheckResult.allow(
                 50L, List.of(new MemberVersionRange(10L, Long.MAX_VALUE)));
         when(permissionService.check(any())).thenReturn(perm);
@@ -172,7 +166,7 @@ class MessageMutationServiceImplTest {
                 eq("g:crew"), eq(Instant.EPOCH), eq(""), eq(20), eq(50L), rangesCaptor.capture());
         assertEquals(1, rangesCaptor.getValue().size());
         assertEquals(10L, rangesCaptor.getValue().get(0).getJoinedVersion());
-        assertEquals(13L, rangesCaptor.getValue().get(0).getLeftVersionExclusive());
+        assertEquals(Long.MAX_VALUE, rangesCaptor.getValue().get(0).getLeftVersionExclusive());
     }
 
     private static MessageIdMapping mapping(String serverMsgId, String conversationId, String senderId, long sendTime) {

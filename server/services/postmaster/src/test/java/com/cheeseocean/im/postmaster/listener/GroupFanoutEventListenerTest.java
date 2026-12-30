@@ -5,7 +5,6 @@ import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
 import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
@@ -43,7 +42,6 @@ class GroupFanoutEventListenerTest {
         GroupMembershipFacade membershipFacade = mock(GroupMembershipFacade.class);
         GroupFanoutPlanner planner = new GroupFanoutPlanner(500, 50, 524_288);
         MessageProducer messageProducer = mock(MessageProducer.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
 
         GroupMemberPage page = new GroupMemberPage();
         page.setUserIds(List.of("u1", "u2", "u3"));
@@ -54,7 +52,7 @@ class GroupFanoutEventListenerTest {
                 .thenReturn(new GroupFanoutReceivePermissionResult(7L, List.of("u1", "u2", "u3")));
 
         GroupFanoutEventListener listener = new GroupFanoutEventListener(
-                objectMapper, membershipFacade, planner, messageProducer, stateStore, 500);
+                objectMapper, membershipFacade, planner, messageProducer, 500);
 
         List<byte[]> payloads = List.of(
                 payload("job-1", "crew", "g:crew", 7L, 101L),
@@ -81,7 +79,6 @@ class GroupFanoutEventListenerTest {
         GroupMembershipFacade membershipFacade = mock(GroupMembershipFacade.class);
         GroupFanoutPlanner planner = new GroupFanoutPlanner(500, 50, 524_288);
         MessageProducer messageProducer = mock(MessageProducer.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
 
         GroupMemberPage page = new GroupMemberPage();
         page.setUserIds(List.of("u1", "u2"));
@@ -92,7 +89,7 @@ class GroupFanoutEventListenerTest {
                 .thenAnswer(inv -> new GroupFanoutReceivePermissionResult(inv.getArgument(1), List.of("u1", "u2")));
 
         GroupFanoutEventListener listener = new GroupFanoutEventListener(
-                objectMapper, membershipFacade, planner, messageProducer, stateStore, 500);
+                objectMapper, membershipFacade, planner, messageProducer, 500);
 
         List<byte[]> payloads = List.of(
                 payload("job-1", "crew", "g:crew", 1L, 10L),
@@ -109,14 +106,22 @@ class GroupFanoutEventListenerTest {
     }
 
     @Test
-    void malformedSinglePayloadShouldThrowBatchExceptionWithExactIndex() throws Exception {
+    @SuppressWarnings("unchecked")
+    void malformedSinglePayloadShouldFlushEarlierValidEventsThenThrowNonRetryableWithExactIndex() throws Exception {
         GroupMembershipFacade membershipFacade = mock(GroupMembershipFacade.class);
         GroupFanoutPlanner planner = new GroupFanoutPlanner(500, 50, 524_288);
         MessageProducer messageProducer = mock(MessageProducer.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+
+        GroupMemberPage page = new GroupMemberPage();
+        page.setUserIds(List.of("u1", "u2"));
+        page.setHasMore(false);
+        when(membershipFacade.loadGroupMembersPage(eq("crew"), eq(1L), anyLong(), anyString(), anyString(), anyInt()))
+                .thenReturn(page);
+        when(membershipFacade.checkFanoutReceivePermissions("crew", 1L, List.of("u1", "u2")))
+                .thenReturn(new GroupFanoutReceivePermissionResult(1L, List.of("u1", "u2")));
 
         GroupFanoutEventListener listener = new GroupFanoutEventListener(
-                objectMapper, membershipFacade, planner, messageProducer, stateStore, 500);
+                objectMapper, membershipFacade, planner, messageProducer, 500);
 
         List<byte[]> payloads = List.of(
                 payload("job-1", "crew", "g:crew", 1L, 10L),
@@ -127,7 +132,10 @@ class GroupFanoutEventListenerTest {
                 BatchMessageProcessingException.class,
                 () -> listener.onBatch(payloads));
         assertEquals(1, exception.getFailedIndex());
-        verify(messageProducer, times(0)).publishForTargets(anyList(), anyList());
+        org.junit.jupiter.api.Assertions.assertTrue(exception.isNonRetryable());
+        ArgumentCaptor<List<Message>> messagesCaptor = ArgumentCaptor.forClass(List.class);
+        verify(messageProducer, times(1)).publishForTargets(messagesCaptor.capture(), anyList());
+        assertEquals(List.of(10L), messagesCaptor.getValue().stream().map(Message::getSeq).toList());
     }
 
     private byte[] payload(String jobId, String groupId, String conversationId, long version, long seq) throws Exception {

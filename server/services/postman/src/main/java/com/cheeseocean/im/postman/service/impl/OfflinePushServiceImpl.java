@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import com.cheeseocean.im.postman.config.OfflinePushExecutorProperties;
 import com.cheeseocean.im.postman.entity.OfflinePushConfig;
 import com.cheeseocean.im.postman.entity.OfflinePushResult;
 import com.cheeseocean.im.postman.entity.PushMessage;
@@ -67,8 +68,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     private final Executor offlinePushExecutor;
     private final int submissionBatchSize;
     private final long submissionBatchTimeoutMillis;
-    private final int maxConcurrencyPerVendor;
-    private final long vendorPermitAcquireTimeoutMillis;
+    private final OfflinePushExecutorProperties executorProperties;
+    private final int fallbackMaxConcurrencyPerVendor;
+    private final long fallbackVendorPermitAcquireTimeoutMillis;
     private final ConcurrentHashMap<String, Semaphore> vendorBulkheads = new ConcurrentHashMap<>();
 
     @Autowired
@@ -78,19 +80,41 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             StringRedisTemplate redisTemplate,
             PushStateStore pushStateStore,
             @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
+            OfflinePushExecutorProperties executorProperties,
             @Value("${cheeseim.push.executor.batch-size:500}") int submissionBatchSize,
-            @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis,
-            @Value("${cheeseim.push.executor.max-concurrency-per-vendor:64}") int maxConcurrencyPerVendor,
-            @Value("${cheeseim.push.executor.vendor-permit-acquire-timeout-ms:200}") long vendorPermitAcquireTimeoutMillis) {
+            @Value("${cheeseim.push.executor.batch-timeout-ms:30000}") long submissionBatchTimeoutMillis) {
         this.pushProviders = pushProviders;
         this.deviceTokenService = deviceTokenService;
         this.redisTemplate = redisTemplate;
         this.pushStateStore = pushStateStore;
         this.offlinePushExecutor = offlinePushExecutor;
+        this.executorProperties = executorProperties;
         this.submissionBatchSize = Math.max(1, submissionBatchSize);
         this.submissionBatchTimeoutMillis = Math.max(100L, submissionBatchTimeoutMillis);
-        this.maxConcurrencyPerVendor = Math.max(1, maxConcurrencyPerVendor);
-        this.vendorPermitAcquireTimeoutMillis = Math.max(1L, vendorPermitAcquireTimeoutMillis);
+        this.fallbackMaxConcurrencyPerVendor = 128;
+        this.fallbackVendorPermitAcquireTimeoutMillis = 200L;
+    }
+
+    public OfflinePushServiceImpl(
+            List<PushProvider> pushProviders,
+            DeviceTokenServiceImpl deviceTokenService,
+            StringRedisTemplate redisTemplate,
+            PushStateStore pushStateStore,
+            Executor offlinePushExecutor,
+            int submissionBatchSize,
+            long submissionBatchTimeoutMillis,
+            int maxConcurrencyPerVendor,
+            long vendorPermitAcquireTimeoutMillis) {
+        this.pushProviders = pushProviders;
+        this.deviceTokenService = deviceTokenService;
+        this.redisTemplate = redisTemplate;
+        this.pushStateStore = pushStateStore;
+        this.offlinePushExecutor = offlinePushExecutor;
+        this.executorProperties = null;
+        this.submissionBatchSize = Math.max(1, submissionBatchSize);
+        this.submissionBatchTimeoutMillis = Math.max(100L, submissionBatchTimeoutMillis);
+        this.fallbackMaxConcurrencyPerVendor = Math.max(1, maxConcurrencyPerVendor);
+        this.fallbackVendorPermitAcquireTimeoutMillis = Math.max(1L, vendorPermitAcquireTimeoutMillis);
     }
 
     public OfflinePushServiceImpl(
@@ -102,7 +126,19 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             int submissionBatchSize,
             long submissionBatchTimeoutMillis) {
         this(pushProviders, deviceTokenService, redisTemplate, pushStateStore,
-                offlinePushExecutor, submissionBatchSize, submissionBatchTimeoutMillis, 16, 200L);
+                offlinePushExecutor, submissionBatchSize, submissionBatchTimeoutMillis, 128, 200L);
+    }
+
+    private int currentMaxConcurrencyPerVendor() {
+        return executorProperties != null
+                ? Math.max(1, executorProperties.getMaxConcurrencyPerVendor())
+                : fallbackMaxConcurrencyPerVendor;
+    }
+
+    private long currentVendorPermitAcquireTimeoutMillis() {
+        return executorProperties != null
+                ? Math.max(1L, executorProperties.getVendorPermitAcquireTimeoutMs())
+                : fallbackVendorPermitAcquireTimeoutMillis;
     }
 
     @Override
@@ -285,7 +321,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             Semaphore bulkhead = vendorBulkhead(provider.getProviderName());
             boolean acquired;
             try {
-                acquired = bulkhead.tryAcquire(vendorPermitAcquireTimeoutMillis, TimeUnit.MILLISECONDS);
+                acquired = bulkhead.tryAcquire(currentVendorPermitAcquireTimeoutMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 anyRetryable = true;
@@ -544,7 +580,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
         String key = providerName == null || providerName.isBlank()
                 ? "default"
                 : providerName.trim().toLowerCase(Locale.ROOT);
-        return vendorBulkheads.computeIfAbsent(key, ignored -> new Semaphore(maxConcurrencyPerVendor));
+        return vendorBulkheads.computeIfAbsent(key, ignored -> new Semaphore(currentMaxConcurrencyPerVendor()));
     }
 
     private PushProvider selectPushProvider(PlatformType platformType, String vendor) {

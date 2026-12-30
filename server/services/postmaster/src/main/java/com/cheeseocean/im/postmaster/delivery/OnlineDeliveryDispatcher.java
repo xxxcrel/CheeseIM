@@ -19,6 +19,7 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
+import com.cheeseocean.im.common.core.node.DrainParticipant;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
@@ -31,6 +32,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+
+import java.time.Duration;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -57,7 +60,7 @@ import java.util.stream.Collectors;
  * @author xxxcrel
  */
 @Component
-public class OnlineDeliveryDispatcher {
+public class OnlineDeliveryDispatcher implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final int GROUP_BATCH_FLUSH_WINDOW = 1_000;
@@ -142,8 +145,28 @@ public class OnlineDeliveryDispatcher {
         this.deliveryShards = deliveryShards;
     }
 
+    @Override
+    public String name() {
+        return "online-delivery-dispatcher";
+    }
+
+    @Override
+    public int order() {
+        return 120;
+    }
+
+    @Override
+    public void awaitFlush(Duration timeout) {
+        long timeoutMs = timeout == null ? 5_000L : Math.max(100L, timeout.toMillis());
+        shutdownWithTimeout(timeoutMs);
+    }
+
     @PreDestroy
     public void shutdown() {
+        shutdownWithTimeout(5_000L);
+    }
+
+    private void shutdownWithTimeout(long timeoutMs) {
         if (deliveryShards == null || deliveryShards.length == 0) {
             return;
         }
@@ -152,7 +175,7 @@ public class OnlineDeliveryDispatcher {
                 shard.shutdown();
             }
         }
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         int totalUndrained = 0;
         for (int i = 0; i < deliveryShards.length; i++) {
             ExecutorService shard = deliveryShards[i];
@@ -353,8 +376,10 @@ public class OnlineDeliveryDispatcher {
             for (String memberId : uniqueMembers) {
                 List<MemberNodeTarget> nodeTargets = nodeTargetsByMember.get(memberId);
                 if (nodeTargets == null || nodeTargets.isEmpty()) {
-                    collectOfflinePushIfNeeded(
-                            offlineEvents, memberId, template, OfflinePushTriggerReason.ROUTE_ABSENT);
+                    if (!memberId.equals(template.getSenderId())) {
+                        collectOfflinePushIfNeeded(
+                                offlineEvents, memberId, template, OfflinePushTriggerReason.ROUTE_ABSENT);
+                    }
                     continue;
                 }
                 Message memberMessage = copyWithReceiver(template, memberId);
@@ -716,14 +741,42 @@ public class OnlineDeliveryDispatcher {
         // 优先按 RouteSnapshot.gatewayNode 走 Netty 直推通道；缺节点或传输不可用时再降级到 Dubbo OnlineDispatcher。
         if (!gatewayNode.isEmpty() && gatewayPushTransport != null && gatewayPushTransport.isAvailable()) {
             long startedAt = ImMetrics.startTimer();
-            CompletableFuture<GatewayPushResult> future = gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport
-                    ? asyncTransport.pushDeliveryAsync(gatewayNode, req)
-                    : CompletableFuture.completedFuture(gatewayPushTransport.pushDelivery(gatewayNode, req));
-            return future.thenApply(pushResult -> {
+            CompletableFuture<GatewayPushResult> future;
+            try {
+                future = gatewayPushTransport instanceof AsyncGatewayPushTransport asyncTransport
+                        ? asyncTransport.pushDeliveryAsync(gatewayNode, req)
+                        : CompletableFuture.completedFuture(gatewayPushTransport.pushDelivery(gatewayNode, req));
+            } catch (RuntimeException exception) {
+                ImMetrics.directPush(OpsConstants.RESULT_FALLBACK, startedAt);
+                ImMetrics.postmasterPushByTarget(gatewayNode, OpsConstants.RESULT_FALLBACK, startedAt);
+                return CompletableFuture.completedFuture(NodeDispatchOutcome.retryable(
+                        gatewayNode,
+                        GatewayPushFailureReason.TRANSPORT_ERROR,
+                        gatewayNode + ":" + exception.getClass().getSimpleName()));
+            }
+            if (future == null) {
+                ImMetrics.directPush(OpsConstants.RESULT_FALLBACK, startedAt);
+                ImMetrics.postmasterPushByTarget(gatewayNode, OpsConstants.RESULT_FALLBACK, startedAt);
+                return CompletableFuture.completedFuture(NodeDispatchOutcome.retryable(
+                        gatewayNode,
+                        GatewayPushFailureReason.EMPTY_RESPONSE,
+                        gatewayNode + ":null_future"));
+            }
+            return future.handle((pushResult, throwable) -> {
+                if (throwable != null) {
+                    ImMetrics.directPush(OpsConstants.RESULT_FALLBACK, startedAt);
+                    ImMetrics.postmasterPushByTarget(gatewayNode, OpsConstants.RESULT_FALLBACK, startedAt);
+                    return NodeDispatchOutcome.retryable(
+                            gatewayNode,
+                            GatewayPushFailureReason.TRANSPORT_ERROR,
+                            gatewayNode + ":" + throwable.getClass().getSimpleName());
+                }
                 GatewayPushResult normalized = pushResult == null
                         ? GatewayPushResult.fallback(GatewayPushFailureReason.EMPTY_RESPONSE, "null_result")
                         : pushResult;
-                ImMetrics.directPush(metricLabel(normalized), startedAt);
+                String label = metricLabel(normalized);
+                ImMetrics.directPush(label, startedAt);
+                ImMetrics.postmasterPushByTarget(gatewayNode, label, startedAt);
                 return NodeDispatchOutcome.fromPushResult(gatewayNode, normalized);
             });
         }
@@ -731,10 +784,17 @@ public class OnlineDeliveryDispatcher {
             return CompletableFuture.completedFuture(NodeDispatchOutcome.notDelivered());
         }
         // 降级：缺少 gatewayNode 或未启用网关直推时，回退至 Dubbo OnlineDispatcher
-        DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
-        return CompletableFuture.completedFuture(hasSuccessfulDispatch(resp)
-                ? NodeDispatchOutcome.deliveredOutcome()
-                : NodeDispatchOutcome.notDelivered());
+        try {
+            DispatchMessageResp resp = onlineDispatcher.dispatchMessage(req);
+            return CompletableFuture.completedFuture(hasSuccessfulDispatch(resp)
+                    ? NodeDispatchOutcome.deliveredOutcome()
+                    : NodeDispatchOutcome.notDelivered());
+        } catch (RuntimeException exception) {
+            return CompletableFuture.completedFuture(NodeDispatchOutcome.retryable(
+                    gatewayNode,
+                    GatewayPushFailureReason.TRANSPORT_ERROR,
+                    "dubbo:" + exception.getClass().getSimpleName()));
+        }
     }
 
     private Map<String, List<RouteSnapshot>> findUsersRoutes(

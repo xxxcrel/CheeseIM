@@ -72,16 +72,17 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         long now = clockMillis.getAsLong();
         String normalizedConnId = normalizeConnectionId(connectionId);
         String key = buildKey(deliveryId, userId, normalizedConnId);
-        ConnectionDeliveredRing ring = getOrCreateActiveRing(normalizedConnId);
 
-        if (ring.containsValid(key, now)) {
+        ConnectionDeliveredRing existingRing = deliveredByConn.get(normalizedConnId);
+        if (existingRing != null && existingRing.containsValid(key, now)) {
             ImMetrics.dedup("delivered");
             return Claim.status(ClaimStatus.DELIVERED);
         }
 
         AtomicReference<Claim> outcome = new AtomicReference<>();
         inFlight.compute(key, (k, existing) -> {
-            if (ring.containsValid(k, now)) {
+            ConnectionDeliveredRing currentRing = deliveredByConn.get(normalizedConnId);
+            if (currentRing != null && currentRing.containsValid(k, now)) {
                 outcome.set(Claim.status(ClaimStatus.DELIVERED));
                 return existing != null && existing.expiresAtMillis() > now ? existing : null;
             }
@@ -91,7 +92,7 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
             }
             String token = UUID.randomUUID().toString();
             outcome.set(Claim.acquired(k, token));
-            return new InFlightEntry(normalizedConnId, token, now + claimTtlMs, ring);
+            return new InFlightEntry(normalizedConnId, token, now + claimTtlMs, currentRing);
         });
 
         Claim claim = outcome.get();
@@ -109,9 +110,18 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         AtomicBoolean committed = new AtomicBoolean(false);
         inFlight.computeIfPresent(claim.key(), (k, existing) -> {
             if (claim.token().equals(existing.token())) {
-                // 仅当连接所属环未被 evictConnection 摘除时写入 deliveredByConn，防止断连后晚到回调重建残留。
-                if (existing.ring().putIfActive(k, now + deliveredTtlMs)) {
-                    committed.set(true);
+                // 仅当连接已持有的环未被 evictConnection 摘除时写入 deliveredByConn；
+                // 若 claim 时尚未创建环，仅在此时按需创建并写入，避免失败写/断连后残留空环。
+                ConnectionDeliveredRing ring = existing.ring();
+                if (ring != null) {
+                    if (ring.putIfActive(k, now + deliveredTtlMs)) {
+                        committed.set(true);
+                    }
+                } else {
+                    ConnectionDeliveredRing activeRing = getOrCreateActiveRing(existing.connectionId());
+                    if (activeRing.putIfActive(k, now + deliveredTtlMs)) {
+                        committed.set(true);
+                    }
                 }
                 return null;
             }
@@ -146,6 +156,7 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         if (removed != null) {
             removed.markEvicted();
         }
+        inFlight.entrySet().removeIf(entry -> connectionId.equals(entry.getValue().connectionId()));
     }
 
     @Override
