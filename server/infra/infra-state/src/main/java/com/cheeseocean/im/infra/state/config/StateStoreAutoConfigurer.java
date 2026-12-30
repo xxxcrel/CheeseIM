@@ -61,7 +61,7 @@ public class StateStoreAutoConfigurer {
     public RedisOnlineRouteService redisOnlineRouteService(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            @Value("${cheeseim.postoffice.route.ttl-seconds:180}") long routeTtlSeconds) {
+            @Value("${cheeseim.postoffice.route.ttl-seconds:600}") long routeTtlSeconds) {
         return new RedisOnlineRouteService(
                 redisTemplate,
                 objectMapper,

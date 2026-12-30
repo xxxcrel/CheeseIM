@@ -3,12 +3,14 @@ package com.cheeseocean.im.infra.state.route;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
+import com.cheeseocean.im.common.core.store.route.RouteUnregister;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.data.redis.connection.RedisClusterConnection;
 import org.springframework.data.redis.core.HashOperations;
@@ -18,11 +20,14 @@ import org.springframework.data.redis.core.script.RedisScript;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -35,6 +40,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -397,6 +403,231 @@ class RedisOnlineRouteServiceTest {
         assertEquals(1, routes.get("u1").size());
         assertEquals("gw-1", routes.get("u1").get(0).getGatewayNode());
         assertTrue(routes.get("u2").isEmpty());
+    }
+
+    @Test
+    void unregisterWithSessionShouldSkipHgetAndDeleteUserAndSessionWhenMatched() {
+        when(redisTemplate.execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-1"))).thenReturn(1L);
+
+        service.unregister("u1", "ios-1", "sess-1", "conn-1");
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate).execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-1"));
+        verify(redisTemplate).execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                eq("u1:ios-1"),
+                eq("conn-1"));
+    }
+
+    @Test
+    void unregisterWithSessionShouldSkipSessionDeleteWhenUserFencingReturnsZero() {
+        when(redisTemplate.execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-old"))).thenReturn(0L);
+
+        service.unregister("u1", "ios-1", "sess-1", "conn-old");
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate, never()).execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                any(),
+                any());
+    }
+
+    @Test
+    void unregisterWithSessionShouldSkipSessionDeleteWhenSessionIdBlank() {
+        when(redisTemplate.execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-1"))).thenReturn(1L);
+
+        service.unregister("u1", "ios-1", "   ", "conn-1");
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate).execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq("conn-1"));
+        verify(redisTemplate, never()).execute(anyLongScript(), anyList(), any(), any());
+    }
+
+    @Test
+    void unregisterWithBlankConnectionIdShouldFallbackSafelyWithoutDeletingMismatchedSession() throws Exception {
+        RouteSnapshot active = new RouteSnapshot();
+        active.setUserId("u1");
+        active.setDeviceId("ios-1");
+        active.setSessionId("sess-1");
+        active.setConnectionId("conn-live");
+        when(hashOps.get(RedisKeys.onlineUser("u1"), "route:ios-1"))
+                .thenReturn(new ObjectMapper().writeValueAsString(active));
+        when(redisTemplate.execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineUser("u1"))),
+                eq("ios-1"),
+                eq(String.valueOf(TTL.toSeconds())),
+                eq(" "))).thenReturn(0L);
+
+        service.unregister("u1", "ios-1", "sess-1", " ");
+
+        verify(redisTemplate, never()).execute(
+                anyLongScript(),
+                eq(List.of(RedisKeys.onlineSession("sess-1"))),
+                any(),
+                any());
+    }
+
+    @Test
+    void unregisterWithBlankUserOrDeviceShouldNoOp() {
+        service.unregister(" ", "ios-1", "sess-1", "conn-1");
+        service.unregister("u1", "", "sess-1", "conn-1");
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate, never()).execute(anyLongScript(), anyList(), any(), any(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unregisterBatchShouldFilterInvalidAndRunPhase2OnlyForPhase1MatchedItems() throws Exception {
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Object> removed = mock(RedisFuture.class);
+        RedisFuture<Object> skipped = mock(RedisFuture.class);
+        when(removed.get(anyLong(), any(TimeUnit.class))).thenReturn(1L);
+        when(skipped.get(anyLong(), any(TimeUnit.class))).thenReturn(0L);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(removed, skipped, removed, removed);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        service.unregisterBatch(Arrays.asList(
+                null,
+                new RouteUnregister(null, "ios-0", "sess-0", "conn-0"),
+                new RouteUnregister(" ", "ios-0", "sess-0", "conn-0"),
+                new RouteUnregister("u0", " ", "sess-0", "conn-0"),
+                new RouteUnregister("u0", "ios-0", "sess-0", null),
+                new RouteUnregister("u0", "ios-0", "sess-0", "   "),
+                new RouteUnregister("u1", "ios-1", "sess-1", "conn-1"),
+                new RouteUnregister("u2", "ios-2", "sess-2", "conn-old"),
+                new RouteUnregister("u3", "ios-3", "", "conn-3")));
+
+        verifyNoInteractions(hashOps);
+        verify(clusterConn, never()).openPipeline();
+        verify(redisTemplate, times(2)).execute(any(RedisCallback.class));
+
+        ArgumentCaptor<byte[][]> keysCaptor = ArgumentCaptor.forClass(byte[][].class);
+        ArgumentCaptor<byte[][]> argsCaptor = ArgumentCaptor.forClass(byte[][].class);
+        verify(async, times(4)).evalsha(
+                any(String.class), eq(ScriptOutputType.INTEGER), keysCaptor.capture(), argsCaptor.capture());
+
+        List<byte[][]> allKeys = keysCaptor.getAllValues();
+        List<byte[][]> allArgs = argsCaptor.getAllValues();
+        assertEquals(RedisKeys.onlineUser("u1"), new String(allKeys.get(0)[0], StandardCharsets.UTF_8));
+        assertEquals("conn-1", new String(allArgs.get(0)[2], StandardCharsets.UTF_8));
+        assertEquals(RedisKeys.onlineUser("u2"), new String(allKeys.get(1)[0], StandardCharsets.UTF_8));
+        assertEquals(RedisKeys.onlineUser("u3"), new String(allKeys.get(2)[0], StandardCharsets.UTF_8));
+        assertEquals(RedisKeys.onlineSession("sess-1"), new String(allKeys.get(3)[0], StandardCharsets.UTF_8));
+        assertEquals("u1:ios-1", new String(allArgs.get(3)[0], StandardCharsets.UTF_8));
+        assertEquals("conn-1", new String(allArgs.get(3)[1], StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unregisterBatchShouldSkipPhase2WhenAllPhase1ReturnZero() throws Exception {
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Object> skipped = mock(RedisFuture.class);
+        when(skipped.get(anyLong(), any(TimeUnit.class))).thenReturn(0L);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(async.evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(skipped);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        service.unregisterBatch(List.of(
+                new RouteUnregister("u1", "ios-1", "sess-1", "conn-old-1"),
+                new RouteUnregister("u2", "ios-2", "sess-2", "conn-old-2")));
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate, times(1)).execute(any(RedisCallback.class));
+        verify(async, times(2)).evalsha(
+                any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void unregisterBatchShouldSplitIntoChunksOfAtMost500() throws Exception {
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        RedisFuture<Object> removed = mock(RedisFuture.class);
+        RedisFuture<Object> skipped = mock(RedisFuture.class);
+        when(removed.get(anyLong(), any(TimeUnit.class))).thenReturn(1L);
+        when(skipped.get(anyLong(), any(TimeUnit.class))).thenReturn(0L);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+
+        AtomicInteger callbackSeq = new AtomicInteger();
+        AtomicInteger currentBatchCalls = new AtomicInteger();
+        List<Integer> batchSizes = new ArrayList<>();
+        when(async.evalsha(any(String.class), eq(ScriptOutputType.INTEGER), any(byte[][].class), any(byte[][].class)))
+                .thenAnswer(inv -> {
+                    currentBatchCalls.incrementAndGet();
+                    return callbackSeq.get() == 3 ? skipped : removed;
+                });
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            callbackSeq.incrementAndGet();
+            currentBatchCalls.set(0);
+            RedisCallback<?> callback = inv.getArgument(0);
+            Object result = callback.doInRedis(clusterConn);
+            batchSizes.add(currentBatchCalls.get());
+            return result;
+        });
+
+        List<RouteUnregister> items = new ArrayList<>(1_050);
+        for (int i = 0; i < 1_050; i++) {
+            items.add(new RouteUnregister("u" + i, "dev-" + i, "sess-" + i, "conn-" + i));
+        }
+
+        service.unregisterBatch(items);
+
+        verifyNoInteractions(hashOps);
+        verify(clusterConn, never()).openPipeline();
+        assertEquals(List.of(500, 500, 500, 50, 50), batchSizes);
+    }
+
+    @Test
+    void unregisterBatchShouldNoOpWhenEmptyOrAllEntriesInvalid() {
+        service.unregisterBatch(null);
+        service.unregisterBatch(List.of());
+        service.unregisterBatch(Arrays.asList(
+                null,
+                new RouteUnregister("u1", "ios-1", "sess-1", null),
+                new RouteUnregister("u1", "ios-1", "sess-1", " ")));
+
+        verifyNoInteractions(hashOps);
+        verify(redisTemplate, never()).execute(any(RedisCallback.class));
     }
 
     private static RedisScript<Long> anyLongScript() {

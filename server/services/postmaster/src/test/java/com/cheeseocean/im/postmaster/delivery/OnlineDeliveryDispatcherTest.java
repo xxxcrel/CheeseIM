@@ -9,6 +9,7 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.ContentType;
+import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.protocol.ProtoOfflinePushEventMapper;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
@@ -18,22 +19,33 @@ import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
+import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postmaster.sender.OfflinePushEventProducer;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -435,6 +447,400 @@ class OnlineDeliveryDispatcherTest {
                 shard.shutdownNow();
             }
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shardWorkerShouldCoalesceHighCardinalityMessagesIntoBatchedHandleBatchCalls() throws Exception {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        CountDownLatch firstBatchEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstBatch = new CountDownLatch(1);
+        AtomicInteger routeLookupCalls = new AtomicInteger();
+        List<Integer> observedPushBatchSizes = Collections.synchronizedList(new ArrayList<>());
+
+        when(routeReader.findByUsers(any())).thenAnswer(inv -> {
+            Collection<String> users = inv.getArgument(0);
+            if (routeLookupCalls.incrementAndGet() == 1) {
+                firstBatchEntered.countDown();
+                releaseFirstBatch.await(5, TimeUnit.SECONDS);
+            }
+            Map<String, List<RouteSnapshot>> routes = new LinkedHashMap<>();
+            for (String userId : users) {
+                if (userId.startsWith("recv-")) {
+                    RouteSnapshot snap = route(userId, "dev-" + userId);
+                    snap.setGatewayNode("gw-1");
+                    snap.setConnectionId("conn-" + userId);
+                    routes.put(userId, List.of(snap));
+                } else {
+                    routes.put(userId, List.of());
+                }
+            }
+            return routes;
+        });
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            observedPushBatchSizes.add(1);
+            return CompletableFuture.completedFuture(GatewayPushResult.delivered());
+        });
+        when(directPush.pushDeliveryBatchAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            List<DispatchMessageReq> reqs = inv.getArgument(1);
+            observedPushBatchSizes.add(reqs.size());
+            return CompletableFuture.completedFuture(
+                    reqs.stream().map(ignored -> GatewayPushResult.delivered()).toList());
+        });
+
+        OnlineDeliveryDispatcher dispatcher = new OnlineDeliveryDispatcher(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                1,
+                64,
+                16);
+        try {
+            dispatcher.deliverBatchAsync(List.of(conversationMessage("conv-0", "send-0", "recv-0", 1L, false)));
+            assertTrue(firstBatchEntered.await(5, TimeUnit.SECONDS));
+
+            List<Message> burst = new ArrayList<>(20);
+            for (int i = 1; i <= 20; i++) {
+                burst.add(conversationMessage("conv-" + i, "send-" + i, "recv-" + i, 1L, false));
+            }
+            dispatcher.deliverBatchAsync(burst);
+            assertEquals(20L, dispatcher.totalQueuedMessages());
+            assertEquals(64L, dispatcher.totalQueueCapacity());
+
+            releaseFirstBatch.countDown();
+            dispatcher.shutdown();
+
+            // 1 条预热 + 16 条合批 + 4 条余量 = 仅 3 次批量查路由与 3 次直推（而非 21 次）
+            assertEquals(3, routeLookupCalls.get());
+            assertEquals(List.of(1, 16, 4), observedPushBatchSizes);
+            verify(offlineProducer, never()).publish(any(), any());
+            verify(offlineProducer, never()).publishBatch(any());
+        } finally {
+            releaseFirstBatch.countDown();
+            dispatcher.shutdown();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shardWorkerShouldPreserveStrictPerConversationFifoOrder() {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        when(routeReader.findByUsers(any())).thenAnswer(inv -> {
+            Collection<String> users = inv.getArgument(0);
+            Map<String, List<RouteSnapshot>> routes = new LinkedHashMap<>();
+            for (String userId : users) {
+                if ("recv-a".equals(userId) || "recv-b".equals(userId)) {
+                    RouteSnapshot snap = route(userId, "dev-" + userId);
+                    snap.setGatewayNode("gw-1");
+                    snap.setConnectionId("conn-" + userId);
+                    routes.put(userId, List.of(snap));
+                } else {
+                    routes.put(userId, List.of());
+                }
+            }
+            return routes;
+        });
+        List<Long> convASeqs = Collections.synchronizedList(new ArrayList<>());
+        List<Long> convBSeqs = Collections.synchronizedList(new ArrayList<>());
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            DispatchMessageReq req = inv.getArgument(1);
+            recordSeq(req, convASeqs, convBSeqs);
+            return CompletableFuture.completedFuture(GatewayPushResult.delivered());
+        });
+        when(directPush.pushDeliveryBatchAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            List<DispatchMessageReq> reqs = inv.getArgument(1);
+            for (DispatchMessageReq req : reqs) {
+                recordSeq(req, convASeqs, convBSeqs);
+            }
+            return CompletableFuture.completedFuture(
+                    reqs.stream().map(ignored -> GatewayPushResult.delivered()).toList());
+        });
+
+        OnlineDeliveryDispatcher dispatcher = new OnlineDeliveryDispatcher(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                4,
+                128,
+                8);
+        try {
+            List<Long> expected = new ArrayList<>(20);
+            for (long seq = 1; seq <= 20; seq++) {
+                expected.add(seq);
+                dispatcher.deliverBatchAsync(List.of(
+                        conversationMessage("s:send-a:recv-a", "send-a", "recv-a", seq, false),
+                        conversationMessage("s:send-b:recv-b", "send-b", "recv-b", seq, false)));
+            }
+            dispatcher.shutdown();
+            assertEquals(expected, convASeqs);
+            assertEquals(expected, convBSeqs);
+        } finally {
+            dispatcher.shutdown();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shardWorkerQueueSaturationShouldBatchOverflowOncePerBatchAndRateLimitWarn() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        Metrics.addRegistry(registry);
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        CountDownLatch bothShardsBusy = new CountDownLatch(2);
+        CountDownLatch releaseWorkers = new CountDownLatch(1);
+        when(routeReader.findByUsers(any())).thenAnswer(inv -> {
+            bothShardsBusy.countDown();
+            releaseWorkers.await(5, TimeUnit.SECONDS);
+            return Map.of();
+        });
+
+        OnlineDeliveryDispatcher dispatcher = new OnlineDeliveryDispatcher(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(null),
+                new OfflinePushEventFactory(),
+                2,
+                1,
+                4);
+        try {
+            // "conv-0" 与 "conv-1" 的 hashCode 奇偶相反，必然分别命中分片 0 与分片 1
+            dispatcher.deliverBatchAsync(List.of(
+                    conversationMessage("conv-0", "s0", "r0", 1L, false),
+                    conversationMessage("conv-1", "s1", "r1", 1L, false)));
+            assertTrue(bothShardsBusy.await(5, TimeUnit.SECONDS));
+
+            // 两个分片容量各 1，本批 6 条（每分片 3 条）将各入队 1 条、共溢出 4 条并合并为单次离线批推
+            dispatcher.deliverBatchAsync(List.of(
+                    conversationMessage("conv-0", "s0", "r-q0", 2L, true),
+                    conversationMessage("conv-1", "s1", "r-q1", 2L, true),
+                    conversationMessage("conv-0", "s0", "r-ov0", 3L, true),
+                    conversationMessage("conv-1", "s1", "r-ov1", 3L, true),
+                    conversationMessage("conv-0", "s0", "r-ov2", 4L, true),
+                    conversationMessage("conv-1", "s1", "r-ov3", 4L, true)));
+
+            // 1 秒窗口内再次连续溢出 3 批，应触发告警限频计数（不刷屏）
+            for (int round = 0; round < 3; round++) {
+                dispatcher.deliverBatchAsync(List.of(
+                        conversationMessage("conv-0", "s0", "r-sup-a-" + round, 10L + round, true),
+                        conversationMessage("conv-1", "s1", "r-sup-b-" + round, 10L + round, true)));
+            }
+
+            ArgumentCaptor<List<KeyedMessage<OfflinePushEvent>>> batchCaptor = ArgumentCaptor.forClass(List.class);
+            verify(offlineProducer, Mockito.times(4)).publishBatch(batchCaptor.capture());
+            verify(offlineProducer, never()).publish(any(), any());
+            assertEquals(4, batchCaptor.getAllValues().get(0).size());
+            for (KeyedMessage<OfflinePushEvent> item : batchCaptor.getAllValues().get(0)) {
+                assertEquals(OfflinePushTriggerReason.DELIVERY_QUEUE_SATURATED, item.payload().getTriggerReason());
+            }
+            assertEquals(3L, dispatcher.suppressedSaturatedWarnCount());
+            assertEquals(4.0, registry.get("cheeseim.delivery.retry")
+                    .tags("reason", "queue_saturated", "action", "offline_fallback")
+                    .counter().count());
+        } finally {
+            releaseWorkers.countDown();
+            dispatcher.shutdown();
+            Metrics.removeRegistry(registry);
+            registry.close();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void gracefulShutdownShouldDrainQueuedMessagesWithoutAbortingMidDrain() throws Exception {
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        AsyncGatewayPushTransport directPush = mock(AsyncGatewayPushTransport.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger routeCalls = new AtomicInteger();
+        AtomicInteger deliveredCount = new AtomicInteger();
+
+        when(routeReader.findByUsers(any())).thenAnswer(inv -> {
+            if (routeCalls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                releaseFirst.await(5, TimeUnit.SECONDS);
+            }
+            Collection<String> users = inv.getArgument(0);
+            Map<String, List<RouteSnapshot>> routes = new LinkedHashMap<>();
+            for (String userId : users) {
+                if (userId.startsWith("recv-")) {
+                    RouteSnapshot snap = route(userId, "dev-" + userId);
+                    snap.setGatewayNode("gw-1");
+                    snap.setConnectionId("conn-" + userId);
+                    routes.put(userId, List.of(snap));
+                } else {
+                    routes.put(userId, List.of());
+                }
+            }
+            return routes;
+        });
+        when(directPush.isAvailable()).thenReturn(true);
+        when(directPush.supportsBatchDelivery()).thenReturn(true);
+        when(directPush.pushDeliveryAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            deliveredCount.incrementAndGet();
+            return CompletableFuture.completedFuture(GatewayPushResult.delivered());
+        });
+        when(directPush.pushDeliveryBatchAsync(eq("gw-1"), any())).thenAnswer(inv -> {
+            List<DispatchMessageReq> reqs = inv.getArgument(1);
+            deliveredCount.addAndGet(reqs.size());
+            return CompletableFuture.completedFuture(
+                    reqs.stream().map(ignored -> GatewayPushResult.delivered()).toList());
+        });
+
+        OnlineDeliveryDispatcher dispatcher = new OnlineDeliveryDispatcher(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(directPush),
+                new OfflinePushEventFactory(),
+                1,
+                32,
+                8);
+        try {
+            dispatcher.deliverBatchAsync(List.of(conversationMessage("conv-0", "send-0", "recv-0", 1L, true)));
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+
+            List<Message> queued = new ArrayList<>(10);
+            for (int i = 1; i <= 10; i++) {
+                queued.add(conversationMessage("conv-" + i, "send-" + i, "recv-" + i, 1L, true));
+            }
+            dispatcher.deliverBatchAsync(queued);
+
+            Thread releaser = new Thread(() -> {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (dispatcher.isAccepting() && System.nanoTime() < deadline) {
+                    Thread.onSpinWait();
+                }
+                releaseFirst.countDown();
+            });
+            releaser.setDaemon(true);
+            releaser.start();
+
+            dispatcher.awaitFlush(Duration.ofSeconds(5));
+
+            assertEquals(11, deliveredCount.get());
+            assertEquals(0L, dispatcher.totalQueuedMessages());
+            verify(offlineProducer, never()).publish(any(), any());
+            verify(offlineProducer, never()).publishBatch(any());
+        } finally {
+            releaseFirst.countDown();
+            dispatcher.shutdown();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void gracefulShutdownTimeoutShouldFallbackUndrainedMessagesToOfflinePush() throws Exception {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        Metrics.addRegistry(registry);
+        OnlineRouteService routeReader = mock(OnlineRouteService.class);
+        OfflinePushEventProducer offlineProducer = mock(OfflinePushEventProducer.class);
+
+        CountDownLatch stuckStarted = new CountDownLatch(1);
+        CountDownLatch unblockStuck = new CountDownLatch(1);
+        when(routeReader.findByUsers(any())).thenAnswer(inv -> {
+            stuckStarted.countDown();
+            try {
+                unblockStuck.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return Map.of();
+        });
+
+        OnlineDeliveryDispatcher dispatcher = new OnlineDeliveryDispatcher(
+                mock(OnlineRouteQueryService.class),
+                provider(routeReader),
+                mock(OnlineDispatcher.class),
+                offlineProducer,
+                provider(null),
+                new OfflinePushEventFactory(),
+                1,
+                32,
+                4);
+        try {
+            dispatcher.deliverBatchAsync(List.of(conversationMessage("conv-0", "send-0", "recv-0", 1L, false)));
+            assertTrue(stuckStarted.await(5, TimeUnit.SECONDS));
+
+            List<Message> queued = new ArrayList<>(5);
+            for (int i = 1; i <= 5; i++) {
+                queued.add(conversationMessage("conv-" + i, "send-" + i, "recv-" + i, 1L, true));
+            }
+            dispatcher.deliverBatchAsync(queued);
+
+            dispatcher.awaitFlush(Duration.ofMillis(120));
+
+            ArgumentCaptor<List<KeyedMessage<OfflinePushEvent>>> batchCaptor = ArgumentCaptor.forClass(List.class);
+            verify(offlineProducer, Mockito.times(1)).publishBatch(batchCaptor.capture());
+            assertEquals(5, batchCaptor.getValue().size());
+            for (KeyedMessage<OfflinePushEvent> item : batchCaptor.getValue()) {
+                assertEquals(OfflinePushTriggerReason.DELIVERY_QUEUE_SATURATED, item.payload().getTriggerReason());
+            }
+            assertEquals(1.0, registry.get("cheeseim.delivery.retry")
+                    .tags("reason", "shutdown_undrained", "action", "offline_fallback")
+                    .counter().count());
+
+            // 停机后再提交的消息也不得静默丢弃，直接转离线兜底
+            dispatcher.deliverBatchAsync(List.of(conversationMessage("conv-after", "send-after", "recv-after", 1L, true)));
+            verify(offlineProducer, Mockito.times(1)).publish(eq("recv-after"), any());
+        } finally {
+            unblockStuck.countDown();
+            dispatcher.shutdown();
+            Metrics.removeRegistry(registry);
+            registry.close();
+        }
+    }
+
+    private static void recordSeq(DispatchMessageReq req, List<Long> convASeqs, List<Long> convBSeqs) {
+        if ("recv-a".equals(req.getUserId())) {
+            convASeqs.add(req.getPayload().getMsg().getSeq());
+        } else if ("recv-b".equals(req.getUserId())) {
+            convBSeqs.add(req.getPayload().getMsg().getSeq());
+        }
+    }
+
+    private static Message conversationMessage(
+            String conversationId,
+            String senderId,
+            String receiverId,
+            long seq,
+            boolean needOfflinePush) {
+        Message message = message(needOfflinePush);
+        message.setConversationId(conversationId);
+        message.setSenderId(senderId);
+        message.setReceiverId(receiverId);
+        message.setServerMsgId("srv-" + conversationId + "-" + seq);
+        message.setClientMsgId("cli-" + conversationId + "-" + seq);
+        message.setSeq(seq);
+        return message;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> ObjectProvider<T> provider(T value) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(value);
+        return provider;
     }
 
     private static Message message(boolean needOfflinePush) {

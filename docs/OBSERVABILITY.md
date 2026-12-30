@@ -15,6 +15,9 @@
 | `cheeseim_gateway_event_total` | event | 网关关键事件计数（`heartbeat_fastpath` / `auth_timeout` / `outbound_unwritable` / `business_queue_full` 等） |
 | `cheeseim_gateway_direct_push_total` / `cheeseim_gateway_direct_push_latency_seconds` | result | 网关直连推流（`:5149`）结果与延迟（`delivered` / `no_conn` / `unwritable` / `rejected` / `failed` / `fallback`） |
 | `cheeseim_postmaster_push_by_target_total` / `cheeseim_postmaster_push_by_target_latency_seconds` | target_node, result | postmaster 按目标网关统计在线直推结果与延迟 |
+| `cheeseim_postmaster_online_delivery_queue_depth` / `cheeseim_postmaster_online_delivery_queue_capacity` | — | postmaster 在线投递分片微批队列当前总积压与总容量水位 |
+| `cheeseim_postoffice_cleanup_queue_depth` / `cheeseim_postoffice_cleanup_queue_capacity` | — | postoffice 断连远端批清理分片队列当前总积压与总容量水位 |
+| `cheeseim_postoffice_cleanup_batch_total` / `cheeseim_postoffice_cleanup_items_total` / `cheeseim_postoffice_cleanup_batch_latency_seconds` | kind | postoffice 断连批清理批次数、清理条目数与单批耗时（`route` / `lease`） |
 | `cheeseim_gateway_business_executor_queue` | stat | 业务执行器分片队列积压与容量（`total` / `max_shard` / `capacity`） |
 | `cheeseim_gateway_eventloop_pending_tasks` / `cheeseim_gateway_eventloop_workers` | transport | Netty EventLoop 待处理任务数与工作线程数 |
 | `cheeseim_netty_memory_used_bytes` | type | Netty 堆内/堆外池化内存占用（`direct` / `heap`） |

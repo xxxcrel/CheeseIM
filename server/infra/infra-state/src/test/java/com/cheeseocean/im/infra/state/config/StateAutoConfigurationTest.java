@@ -1,5 +1,7 @@
 package com.cheeseocean.im.infra.state.config;
 
+import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
+import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.idempotency.IdempotencyStore;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
@@ -13,9 +15,15 @@ import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.connection.lettuce.LettucePoolingClientConfiguration;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * @author xxxcrel
@@ -53,6 +61,36 @@ class StateAutoConfigurationTest {
                             .isSameAs(context.getBean(OnlineRouteHeartbeatWriter.class));
                     assertThat(context).hasSingleBean(LoginLeaseStore.class);
                 });
+    }
+
+    @Test
+    void onlineRouteServiceShouldDefaultRouteTtlTo600Seconds() {
+        contextRunner
+                .withPropertyValues("spring.data.redis.host=localhost")
+                .run(context -> {
+                    StringRedisTemplate redisTemplate = context.getBean(StringRedisTemplate.class);
+                    OnlineRouteService routeService = context.getBean(OnlineRouteService.class);
+                    RouteSnapshot snapshot = new RouteSnapshot();
+                    snapshot.setUserId("u1");
+                    snapshot.setDeviceId("ios-1");
+                    snapshot.setConnectionId("conn-1");
+                    snapshot.setHeartbeatAt(200L);
+
+                    routeService.register(snapshot);
+
+                    verify(redisTemplate).execute(
+                            anyLongScript(),
+                            eq(List.of(RedisKeys.onlineUser("u1"))),
+                            eq("ios-1"),
+                            any(String.class),
+                            eq("200"),
+                            eq("600"),
+                            eq("conn-1"));
+                });
+    }
+
+    private static RedisScript<Long> anyLongScript() {
+        return any();
     }
 
     @Test

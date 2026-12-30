@@ -30,7 +30,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `MessageHandlerRegistry` | `handler/MessageHandlerRegistry.java` | 命令处理器注册表，启动期发现重复命令时 fail-fast 抛出异常 |
 | `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline.forGateway` 执行异步发送编排（无历史库依赖），提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备池（`postoffice-send-prepare-*`；broker ACK 回调零阻塞 I/O，直接内联完成响应构造交回 EventLoop），零数据库依赖 |
 | `AsyncMessageHandler` | `handler/AsyncMessageHandler.java` | 异步消息处理器扩展接口，由 `ChatSendMessageHandler` 实现以避免阻塞业务分片线程 |
-| `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
+| `ConnectionManager` / `LocalConnectionRegistry` / `RemoteConnectionCleanupBatcher` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java`<br>`connection/RemoteConnectionCleanupBatcher.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`RemoteConnectionCleanupBatcher` 提供 `<=4` 分片有界微批队列（总容量 120,000、单批 500、15ms 聚拢），以轻量值对象（含 `LOCK_BUSY` 延迟摘除折叠）批量注销路由与释放租约；`ConnectionManager` 编排认证提升、非阻塞跨节点驱逐（与清理线程解耦）、停机分块批清理与下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `delivery/OnlineDispatcherImpl.java` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；配合 `LocalDeliveryDedupStore` 执行进程内有界原子投递去重（零 Redis 访问） |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
@@ -60,7 +60,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
 - `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
-- 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、`cleanup-queue-capacity=50000`（cluster 默认 `120000`）
+- 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、断连批清理默认 `cleanup-threads=min(4, max(2, cores/4))`、`cleanup-queue-capacity=120000`、`cleanup-batch-size=500`、`cleanup-linger-ms=15`
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均采用 Murmur3 确定性抖动并按 500 条分片批量刷写 Redis，集群默认配置 4 线程 `spring.task.scheduling.pool.size` 避免单线程互相阻塞
 - `OnlineDispatcherImpl` 只做本地连接查找；跨节点命中由 postmaster 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 

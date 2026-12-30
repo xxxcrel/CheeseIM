@@ -140,6 +140,33 @@ class ImMetricsTest {
         assertEquals(4, registry.get("cheeseim.message.stage.latency").tag("stage", "gateway_ingress").timer().count());
     }
 
+    @Test
+    void shouldRegisterOnlineDeliveryAndCleanupQueueGaugesAndRecordCleanupBatchMetrics() {
+        ImMetrics.registerOnlineDeliveryQueueGauges(() -> 42, () -> 65_536);
+        ImMetrics.registerCleanupQueueGauges(() -> 15, () -> 120_000);
+
+        long started = ImMetrics.startTimer();
+        ImMetrics.cleanupBatch("route", 500, started);
+        ImMetrics.cleanupBatch("lease", -3, started);
+        ImMetrics.cleanupBatch("   ", 2, started);
+
+        assertEquals(42D, registry.get("cheeseim.postmaster.online.delivery.queue.depth").gauge().value());
+        assertEquals(65_536D, registry.get("cheeseim.postmaster.online.delivery.queue.capacity").gauge().value());
+        assertEquals(15D, registry.get("cheeseim.postoffice.cleanup.queue.depth").gauge().value());
+        assertEquals(120_000D, registry.get("cheeseim.postoffice.cleanup.queue.capacity").gauge().value());
+
+        assertEquals(1D, registry.get("cheeseim.postoffice.cleanup.batch").tag("kind", "route").counter().count());
+        assertEquals(500D, registry.get("cheeseim.postoffice.cleanup.items").tag("kind", "route").counter().count());
+        assertEquals(1L, registry.get("cheeseim.postoffice.cleanup.batch.latency").tag("kind", "route").timer().count());
+
+        assertEquals(1D, registry.get("cheeseim.postoffice.cleanup.batch").tag("kind", "lease").counter().count());
+        assertEquals(0D, registry.get("cheeseim.postoffice.cleanup.items").tag("kind", "lease").counter().count());
+        assertEquals(1L, registry.get("cheeseim.postoffice.cleanup.batch.latency").tag("kind", "lease").timer().count());
+
+        assertEquals(1D, registry.get("cheeseim.postoffice.cleanup.batch").tag("kind", "unknown").counter().count());
+        assertEquals(2D, registry.get("cheeseim.postoffice.cleanup.items").tag("kind", "unknown").counter().count());
+    }
+
     private static SendMessageReq request() {
         Message message = new Message();
         message.setSenderId("sender");

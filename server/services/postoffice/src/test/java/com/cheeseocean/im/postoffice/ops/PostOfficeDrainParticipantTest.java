@@ -48,8 +48,7 @@ class PostOfficeDrainParticipantTest {
         verify(connectionManager, never()).sendMessageToConnection(eq(inactiveConn), any(ServerEnvelope.class));
 
         participant.onStop();
-        verify(connectionManager).closeConnectionSilently(eq(activeConn), any());
-        verify(connectionManager).closeConnectionSilently(eq(inactiveConn), any());
+        verify(connectionManager).closeAndBatchCleanup(List.of(activeConn, inactiveConn));
 
         activeChannel.close();
     }

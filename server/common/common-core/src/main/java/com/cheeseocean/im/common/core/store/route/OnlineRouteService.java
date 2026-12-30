@@ -18,6 +18,31 @@ public interface OnlineRouteService {
 
     void unregister(String userId, String deviceId, String connectionId);
 
+    /**
+     * 按已知 {@code sessionId} 与 {@code connectionId} 围栏注销单条在线路由，允许实现跳过多余读取。
+     */
+    default void unregister(String userId, String deviceId, String sessionId, String connectionId) {
+        unregister(userId, deviceId, connectionId);
+    }
+
+    /**
+     * 批量注销在线路由，忽略空项或缺少 {@code userId}/{@code deviceId}/{@code connectionId} 的无效条目。
+     */
+    default void unregisterBatch(List<RouteUnregister> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        for (RouteUnregister item : items) {
+            if (item == null
+                    || item.userId() == null || item.userId().isBlank()
+                    || item.deviceId() == null || item.deviceId().isBlank()
+                    || item.connectionId() == null || item.connectionId().isBlank()) {
+                continue;
+            }
+            unregister(item.userId(), item.deviceId(), item.sessionId(), item.connectionId());
+        }
+    }
+
     List<RouteSnapshot> findByUser(String userId);
 
     /**

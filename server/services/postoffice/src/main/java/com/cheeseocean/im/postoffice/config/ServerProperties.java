@@ -198,10 +198,16 @@ public class ServerProperties {
                 confirmRequired = true)
         private volatile int maxConnectionsPerUser = 10;
 
-        /** 断连后远端 Redis 路由/租约清理线程数；<=0 时按 CPU 核数 * 2（至少 8）自动取值。 */
+        /** 断连后远端 Redis 路由/租约批清理分片线程数；<=0 时按 min(4, max(2, cores/4)) 自动取值，封顶连接池占用。 */
         private int cleanupThreads = 0;
-        /** 断连清理队列容量，吸收弱网重连风暴。 */
-        private int cleanupQueueCapacity = 50_000;
+        /** 断连批清理总队列容量，覆盖单节点十万级瞬断缓冲。 */
+        private int cleanupQueueCapacity = 120_000;
+        /** 断连微批清理单批上限，对齐单次 Redis 管道批刷 chunk。 */
+        @Min(1)
+        private int cleanupBatchSize = 500;
+        /** 断连微批清理聚拢等待毫秒数，用于将突发断连合并为批量注销；0 表示不额外等待。 */
+        @Min(0)
+        private long cleanupLingerMs = 15L;
 
         /** 单网关节点每秒允许进入 IM Token 验签与撤销态校验的 AUTH 令牌速率，<=0 表示不限流。 */
         @Min(0)
@@ -215,7 +221,7 @@ public class ServerProperties {
 
         public int getActualCleanupThreads() {
             return cleanupThreads <= 0
-                    ? Math.max(8, Runtime.getRuntime().availableProcessors() * 2)
+                    ? Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 4))
                     : cleanupThreads;
         }
 

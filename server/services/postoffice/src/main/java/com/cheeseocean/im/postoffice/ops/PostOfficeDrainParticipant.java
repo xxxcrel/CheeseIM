@@ -86,10 +86,6 @@ public class PostOfficeDrainParticipant implements DrainParticipant {
             return;
         }
         log.info("event=gateway_stop_closing_connections remainingConnections={}", remaining.size());
-        for (UserConnection conn : remaining) {
-            if (conn != null) {
-                connectionManager.closeConnectionSilently(conn, "网关停机关闭残余连接");
-            }
-        }
+        connectionManager.closeAndBatchCleanup(remaining);
     }
 }

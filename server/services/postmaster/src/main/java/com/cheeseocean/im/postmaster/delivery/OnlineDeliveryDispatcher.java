@@ -11,7 +11,6 @@ import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.OfflinePushTriggerReason;
 import com.cheeseocean.im.common.api.event.OfflinePushEvent;
 import com.cheeseocean.im.common.api.route.OnlineRouteQueryService;
-import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.gateway.AsyncGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.GatewayPushFailureReason;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
@@ -42,12 +41,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 
 /**
@@ -64,6 +63,8 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
 
     private static final Logger log = CommonLoggers.POSTMASTER;
     private static final int GROUP_BATCH_FLUSH_WINDOW = 1_000;
+    private static final long SATURATED_WARN_INTERVAL_MS = 1_000L;
+    private static final Message DRAIN_WAKEUP_SENTINEL = new Message();
 
     @DubboReference(check = false)
     private OnlineRouteQueryService onlineRouteQueryService;
@@ -76,6 +77,12 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
     private final GatewayPushTransport gatewayPushTransport;
     private final OfflinePushEventFactory offlinePushEventFactory;
     private final ExecutorService[] deliveryShards;
+    private final ShardWorker[] shardWorkers;
+    private final long totalQueueCapacity;
+    private final AtomicLong nextSaturatedWarnAtMs = new AtomicLong(0L);
+    private final AtomicLong suppressedSaturatedWarns = new AtomicLong(0L);
+    private final AtomicLong suppressedSaturatedMessages = new AtomicLong(0L);
+    private volatile boolean accepting = true;
 
     @Autowired
     public OnlineDeliveryDispatcher(
@@ -84,24 +91,49 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
             ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
             OfflinePushEventFactory offlinePushEventFactory,
             @Value("${cheeseim.postmaster.online-delivery.shards:16}") int shards,
-            @Value("${cheeseim.postmaster.online-delivery.queue-capacity:2048}") int queueCapacity) {
+            @Value("${cheeseim.postmaster.online-delivery.queue-capacity:4096}") int queueCapacity,
+            @Value("${cheeseim.postmaster.online-delivery.max-batch-size:256}") int maxBatchSize) {
+        this(
+                null,
+                onlineRouteServiceProvider,
+                null,
+                offlinePushProducer,
+                gatewayPushTransportProvider,
+                offlinePushEventFactory,
+                shards,
+                queueCapacity,
+                maxBatchSize);
+    }
+
+    OnlineDeliveryDispatcher(
+            OnlineRouteQueryService onlineRouteQueryService,
+            ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
+            OnlineDispatcher onlineDispatcher,
+            OfflinePushEventProducer offlinePushProducer,
+            ObjectProvider<GatewayPushTransport> gatewayPushTransportProvider,
+            OfflinePushEventFactory offlinePushEventFactory,
+            int shards,
+            int queueCapacity,
+            int maxBatchSize) {
+        this.onlineRouteQueryService = onlineRouteQueryService;
         this.onlineRouteService = onlineRouteServiceProvider == null ? null : onlineRouteServiceProvider.getIfAvailable();
+        this.onlineDispatcher = onlineDispatcher;
         this.offlinePushProducer = offlinePushProducer;
         this.gatewayPushTransport = gatewayPushTransportProvider == null ? null : gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
+        this.deliveryShards = null;
         int safeShards = Math.max(1, shards);
         int safeQueue = Math.max(1, queueCapacity);
-        this.deliveryShards = new ExecutorService[safeShards];
+        int safeMaxBatch = Math.max(1, maxBatchSize);
+        this.totalQueueCapacity = (long) safeShards * safeQueue;
+        this.shardWorkers = new ShardWorker[safeShards];
         for (int i = 0; i < safeShards; i++) {
-            this.deliveryShards[i] = new ThreadPoolExecutor(
-                    1,
-                    1,
-                    0L,
-                    TimeUnit.MILLISECONDS,
-                    new LinkedBlockingQueue<>(safeQueue),
-                    new DaemonThreadFactory("postmaster-online-delivery-shard-" + i + "-"),
-                    new ThreadPoolExecutor.AbortPolicy());
+            this.shardWorkers[i] = new ShardWorker(i, safeQueue, safeMaxBatch);
         }
+        for (ShardWorker worker : this.shardWorkers) {
+            worker.start();
+        }
+        ImMetrics.registerOnlineDeliveryQueueGauges(this::totalQueuedMessages, () -> this.totalQueueCapacity);
     }
 
     OnlineDeliveryDispatcher(
@@ -143,6 +175,31 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
         this.gatewayPushTransport = gatewayPushTransportProvider == null ? null : gatewayPushTransportProvider.getIfAvailable();
         this.offlinePushEventFactory = offlinePushEventFactory;
         this.deliveryShards = deliveryShards;
+        this.shardWorkers = null;
+        this.totalQueueCapacity = 0L;
+    }
+
+    long totalQueuedMessages() {
+        if (shardWorkers == null) {
+            return 0L;
+        }
+        long total = 0L;
+        for (ShardWorker worker : shardWorkers) {
+            total += worker.queuedCount();
+        }
+        return total;
+    }
+
+    long totalQueueCapacity() {
+        return totalQueueCapacity;
+    }
+
+    boolean isAccepting() {
+        return accepting;
+    }
+
+    long suppressedSaturatedWarnCount() {
+        return suppressedSaturatedWarns.get();
     }
 
     @Override
@@ -167,9 +224,54 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
     }
 
     private void shutdownWithTimeout(long timeoutMs) {
+        if (shardWorkers != null) {
+            shutdownShardWorkers(timeoutMs);
+            return;
+        }
         if (deliveryShards == null || deliveryShards.length == 0) {
             return;
         }
+        shutdownLegacyShards(timeoutMs);
+    }
+
+    private void shutdownShardWorkers(long timeoutMs) {
+        accepting = false;
+        for (ShardWorker worker : shardWorkers) {
+            worker.beginDrain();
+        }
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        boolean timedOut = false;
+        for (ShardWorker worker : shardWorkers) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                if (worker.isAlive()) {
+                    timedOut = true;
+                }
+                continue;
+            }
+            if (!worker.awaitTermination(remainingNanos)) {
+                timedOut = true;
+            }
+        }
+        List<Message> undrained = new ArrayList<>();
+        for (ShardWorker worker : shardWorkers) {
+            if (worker.isAlive()) {
+                worker.forceInterrupt();
+            }
+            int drainedCount = worker.drainRemaining(undrained);
+            if (drainedCount > 0) {
+                log.warn("event=delivery_shard_shutdown_undrained shard={} count={}",
+                        worker.shardIndex(), drainedCount);
+            }
+        }
+        if (!undrained.isEmpty()) {
+            handleQueueSaturated(undrained, "shutdown_undrained", null);
+        } else if (timedOut) {
+            log.warn("event=delivery_shard_shutdown_timeout_inflight timeoutMs={}", timeoutMs);
+        }
+    }
+
+    private void shutdownLegacyShards(long timeoutMs) {
         for (ExecutorService shard : deliveryShards) {
             if (shard != null) {
                 shard.shutdown();
@@ -206,22 +308,77 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
     }
 
     /**
-     * 非阻塞投递入口：按 {@code conversationId} 分片投往单线程有界队列执行器，
-     * 保证同会话连续批次严格串行保序、跨会话全并发，且绝不向 {@code INGRESS} 写库线程抛出异常。
-     * 队列满载时直接按 {@code needOfflinePush} 门控走带在线复检的离线兜底；
-     * 未装配线程池（单测模式）时同步安全执行。
+     * 非阻塞投递入口：按 {@code conversationId} 分片投往有界分片队列，由单线程微批排空 Worker
+     * 自动合批执行，保证同会话严格 FIFO 保序、跨会话全并发，且绝不向 {@code INGRESS} 写库线程抛出异常。
+     * 队列满载或停机期间将本批溢出消息汇总后统一按 {@code needOfflinePush} 门控转离线兜底；
+     * 未装配异步分片（单测模式）时同步安全执行。
      */
     public void deliverBatchAsync(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        if (shardWorkers != null) {
+            deliverToShardWorkers(messages);
             return;
         }
         if (deliveryShards == null || deliveryShards.length == 0) {
             executeAsyncSafely(new ArrayList<>(messages));
             return;
         }
+        deliverToLegacyShards(messages);
+    }
+
+    private void deliverToShardWorkers(List<Message> messages) {
+        if (!accepting) {
+            List<Message> nonNull = collectNonNull(messages);
+            if (!nonNull.isEmpty()) {
+                handleQueueSaturated(nonNull, "shutdown_undrained", null);
+            }
+            return;
+        }
+        int shardCount = shardWorkers.length;
+        List<Message> overflowed = null;
+        for (Message message : messages) {
+            if (message == null) {
+                continue;
+            }
+            int shardIndex = shardCount == 1
+                    ? 0
+                    : Math.floorMod(resolveShardKey(message).hashCode(), shardCount);
+            ShardWorker worker = shardWorkers[shardIndex];
+            if (!worker.offer(message)) {
+                if (overflowed == null) {
+                    overflowed = new ArrayList<>();
+                }
+                overflowed.add(message);
+            } else if (!accepting && worker.remove(message)) {
+                if (overflowed == null) {
+                    overflowed = new ArrayList<>();
+                }
+                overflowed.add(message);
+            }
+        }
+        if (overflowed != null && !overflowed.isEmpty()) {
+            handleQueueSaturated(overflowed, "queue_saturated", null);
+        }
+    }
+
+    private void deliverToLegacyShards(List<Message> messages) {
         if (deliveryShards.length == 1) {
-            List<Message> snapshot = new ArrayList<>(messages);
-            submitToShard(0, snapshot);
+            List<Message> snapshot = collectNonNull(messages);
+            if (snapshot.isEmpty()) {
+                return;
+            }
+            ExecutorService shard = deliveryShards[0];
+            if (shard == null) {
+                executeAsyncSafely(snapshot);
+                return;
+            }
+            try {
+                shard.execute(() -> executeAsyncSafely(snapshot));
+            } catch (RejectedExecutionException rejected) {
+                handleQueueSaturated(snapshot, "queue_saturated", rejected);
+            }
             return;
         }
         Map<String, List<Message>> byConversation = new LinkedHashMap<>();
@@ -232,23 +389,39 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
             String shardKey = resolveShardKey(message);
             byConversation.computeIfAbsent(shardKey, ignored -> new ArrayList<>()).add(message);
         }
+        List<Message> overflowed = null;
+        RejectedExecutionException firstRejected = null;
         for (Map.Entry<String, List<Message>> entry : byConversation.entrySet()) {
             int shardIndex = Math.floorMod(entry.getKey().hashCode(), deliveryShards.length);
-            submitToShard(shardIndex, entry.getValue());
+            ExecutorService shard = deliveryShards[shardIndex];
+            List<Message> convBatch = entry.getValue();
+            if (shard == null) {
+                executeAsyncSafely(convBatch);
+                continue;
+            }
+            try {
+                shard.execute(() -> executeAsyncSafely(convBatch));
+            } catch (RejectedExecutionException rejected) {
+                if (overflowed == null) {
+                    overflowed = new ArrayList<>();
+                    firstRejected = rejected;
+                }
+                overflowed.addAll(convBatch);
+            }
+        }
+        if (overflowed != null && !overflowed.isEmpty()) {
+            handleQueueSaturated(overflowed, "queue_saturated", firstRejected);
         }
     }
 
-    private void submitToShard(int shardIndex, List<Message> batch) {
-        ExecutorService shard = deliveryShards[shardIndex];
-        if (shard == null) {
-            executeAsyncSafely(batch);
-            return;
+    private static List<Message> collectNonNull(List<Message> messages) {
+        List<Message> nonNull = new ArrayList<>(messages.size());
+        for (Message message : messages) {
+            if (message != null) {
+                nonNull.add(message);
+            }
         }
-        try {
-            shard.execute(() -> executeAsyncSafely(batch));
-        } catch (RejectedExecutionException rejected) {
-            handleQueueSaturated(batch, rejected);
-        }
+        return nonNull;
     }
 
     private static String resolveShardKey(Message message) {
@@ -271,8 +444,11 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
         }
     }
 
-    private void handleQueueSaturated(List<Message> messages, RejectedExecutionException rejected) {
-        ImMetrics.deliveryRetry("queue_saturated", "offline_fallback");
+    private void handleQueueSaturated(List<Message> messages, String metricReason, Throwable cause) {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        ImMetrics.deliveryRetry(metricReason, "offline_fallback");
         List<KeyedMessage<OfflinePushEvent>> offlineEvents = new ArrayList<>();
         int droppedWithoutOfflinePush = 0;
         for (Message message : messages) {
@@ -293,18 +469,45 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
                 droppedWithoutOfflinePush++;
             }
         }
-        log.warn("event=delivery_async_queue_saturated batchSize={} offlineFallbackCount={} droppedCount={}",
-                messages.size(), offlineEvents.size(), droppedWithoutOfflinePush,
-                SafeLogSanitizer.sanitizeThrowable(rejected));
+        logQueueSaturatedSummary(metricReason, messages.size(), offlineEvents.size(), droppedWithoutOfflinePush, cause);
         if (droppedWithoutOfflinePush > 0) {
-            ImMetrics.deliveryRetry("queue_saturated", "dropped");
+            ImMetrics.deliveryRetry(metricReason, "dropped");
         }
         try {
             emitOfflineEvents(offlineEvents);
         } catch (RuntimeException exception) {
-            ImMetrics.deliveryRetry("queue_saturated_offline_failed", "dropped");
-            log.warn("event=delivery_queue_saturated_offline_fallback_failed batchSize={}",
-                    offlineEvents.size(), SafeLogSanitizer.sanitizeThrowable(exception));
+            ImMetrics.deliveryRetry(metricReason + "_offline_failed", "dropped");
+            log.warn("event=delivery_queue_saturated_offline_fallback_failed reason={} batchSize={}",
+                    metricReason, offlineEvents.size(), SafeLogSanitizer.sanitizeThrowable(exception));
+        }
+    }
+
+    private void logQueueSaturatedSummary(
+            String reason,
+            int batchSize,
+            int offlineFallbackCount,
+            int droppedWithoutOfflinePush,
+            Throwable cause) {
+        long nowMs = System.currentTimeMillis();
+        long allowedAt = nextSaturatedWarnAtMs.get();
+        if (nowMs >= allowedAt && nextSaturatedWarnAtMs.compareAndSet(allowedAt, nowMs + SATURATED_WARN_INTERVAL_MS)) {
+            long suppressedCalls = suppressedSaturatedWarns.getAndSet(0L);
+            long suppressedMsgs = suppressedSaturatedMessages.getAndSet(0L);
+            if (cause != null) {
+                log.warn(
+                        "event=delivery_async_queue_saturated reason={} batchSize={} offlineFallbackCount={} droppedCount={} suppressedCalls={} suppressedMessages={} totalQueued={}",
+                        reason, batchSize, offlineFallbackCount, droppedWithoutOfflinePush,
+                        suppressedCalls, suppressedMsgs, totalQueuedMessages(),
+                        SafeLogSanitizer.sanitizeThrowable(cause));
+            } else {
+                log.warn(
+                        "event=delivery_async_queue_saturated reason={} batchSize={} offlineFallbackCount={} droppedCount={} suppressedCalls={} suppressedMessages={} totalQueued={}",
+                        reason, batchSize, offlineFallbackCount, droppedWithoutOfflinePush,
+                        suppressedCalls, suppressedMsgs, totalQueuedMessages());
+            }
+        } else {
+            suppressedSaturatedWarns.incrementAndGet();
+            suppressedSaturatedMessages.addAndGet(batchSize);
         }
     }
 
@@ -1017,6 +1220,139 @@ public class OnlineDeliveryDispatcher implements DrainParticipant {
 
         private static NodeDispatchOutcome notDelivered() {
             return new NodeDispatchOutcome(false, false, "", GatewayPushFailureReason.NONE, null);
+        }
+    }
+
+    /**
+     * 分片微批排空 Worker：每个分片独占一条守护线程与有界 {@link ArrayBlockingQueue}，
+     * 低负载零额外 linger 立即唤醒投递，高负载按 {@code maxBatchSize} 一次排空合批投递。
+     */
+    private final class ShardWorker implements Runnable {
+
+        private final int shardIndex;
+        private final ArrayBlockingQueue<Message> queue;
+        private final int maxBatchSize;
+        private final Thread thread;
+        private volatile boolean draining;
+        private volatile boolean forceStop;
+
+        private ShardWorker(int shardIndex, int queueCapacity, int maxBatchSize) {
+            this.shardIndex = shardIndex;
+            this.queue = new ArrayBlockingQueue<>(queueCapacity);
+            this.maxBatchSize = maxBatchSize;
+            this.thread = new Thread(this, "postmaster-online-delivery-shard-" + shardIndex);
+            this.thread.setDaemon(true);
+        }
+
+        private void start() {
+            thread.start();
+        }
+
+        private boolean offer(Message message) {
+            return queue.offer(message);
+        }
+
+        private boolean remove(Message message) {
+            return queue.remove(message);
+        }
+
+        private int queuedCount() {
+            return queue.size();
+        }
+
+        private int shardIndex() {
+            return shardIndex;
+        }
+
+        private boolean isAlive() {
+            return thread.isAlive();
+        }
+
+        private void beginDrain() {
+            boolean first = !this.draining;
+            this.draining = true;
+            if (first && thread.isAlive()) {
+                queue.offer(DRAIN_WAKEUP_SENTINEL);
+            }
+        }
+
+        private void forceInterrupt() {
+            this.forceStop = true;
+            thread.interrupt();
+        }
+
+        private boolean awaitTermination(long remainingNanos) {
+            if (!thread.isAlive()) {
+                return true;
+            }
+            if (remainingNanos <= 0L) {
+                return false;
+            }
+            long millis = remainingNanos / 1_000_000L;
+            int nanos = (int) (remainingNanos % 1_000_000L);
+            try {
+                thread.join(millis, nanos);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return !thread.isAlive();
+            }
+            return !thread.isAlive();
+        }
+
+        private int drainRemaining(List<Message> target) {
+            List<Message> drained = new ArrayList<>();
+            queue.drainTo(drained);
+            int realCount = 0;
+            for (Message message : drained) {
+                if (message != null && message != DRAIN_WAKEUP_SENTINEL) {
+                    target.add(message);
+                    realCount++;
+                }
+            }
+            return realCount;
+        }
+
+        @Override
+        public void run() {
+            while (!forceStop) {
+                try {
+                    Message first;
+                    if (draining) {
+                        first = queue.poll();
+                        if (first == null) {
+                            break;
+                        }
+                    } else {
+                        first = queue.take();
+                    }
+                    if (first == DRAIN_WAKEUP_SENTINEL) {
+                        continue;
+                    }
+                    int estimatedSize = Math.min(maxBatchSize, Math.max(1, queue.size() + 1));
+                    List<Message> batch = new ArrayList<>(estimatedSize);
+                    batch.add(first);
+                    if (maxBatchSize > 1) {
+                        queue.drainTo(batch, maxBatchSize - 1);
+                    }
+                    removeWakeupSentinels(batch);
+                    if (!batch.isEmpty()) {
+                        executeAsyncSafely(batch);
+                    }
+                } catch (InterruptedException interrupted) {
+                    if (forceStop || !draining) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static void removeWakeupSentinels(List<Message> batch) {
+            for (int i = batch.size() - 1; i >= 0; i--) {
+                if (batch.get(i) == DRAIN_WAKEUP_SENTINEL) {
+                    batch.remove(i);
+                }
+            }
         }
     }
 }

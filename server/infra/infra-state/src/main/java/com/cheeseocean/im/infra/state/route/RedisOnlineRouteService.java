@@ -7,6 +7,7 @@ import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
+import com.cheeseocean.im.common.core.store.route.RouteUnregister;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -47,6 +48,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private static final Duration DEFAULT_ROUTE_TTL = Duration.ofSeconds(600);
+    private static final int UNREGISTER_BATCH_CHUNK_SIZE = 500;
     private static final String ROUTE_PREFIX = "route:";
     private static final String HEARTBEAT_PREFIX = "heartbeat:";
     private static final String CONNECTION_PREFIX = "connection:";
@@ -208,6 +210,77 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         if (Long.valueOf(1L).equals(removed)) {
             unregisterSessionIndex(snapshot, connectionId);
         }
+    }
+
+    @Override
+    public void unregister(String userId, String deviceId, String sessionId, String connectionId) {
+        if (userId == null || userId.isBlank() || deviceId == null || deviceId.isBlank()) {
+            return;
+        }
+        if (connectionId == null || connectionId.isBlank()) {
+            unregister(userId, deviceId, connectionId);
+            return;
+        }
+        Long removed = redisTemplate.execute(
+                unregisterScript,
+                Collections.singletonList(RedisKeys.onlineUser(userId)),
+                deviceId,
+                String.valueOf(routeTtl.toSeconds()),
+                connectionId);
+        if (Long.valueOf(1L).equals(removed)) {
+            unregisterSessionIndex(userId, deviceId, sessionId, connectionId);
+        }
+    }
+
+    @Override
+    public void unregisterBatch(List<RouteUnregister> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<RouteUnregister> valid = new ArrayList<>(items.size());
+        for (RouteUnregister item : items) {
+            if (item != null
+                    && item.userId() != null && !item.userId().isBlank()
+                    && item.deviceId() != null && !item.deviceId().isBlank()
+                    && item.connectionId() != null && !item.connectionId().isBlank()) {
+                valid.add(item);
+            }
+        }
+        if (valid.isEmpty()) {
+            return;
+        }
+        String ttlArg = Long.toString(routeTtl.toSeconds());
+        for (int from = 0; from < valid.size(); from += UNREGISTER_BATCH_CHUNK_SIZE) {
+            int to = Math.min(from + UNREGISTER_BATCH_CHUNK_SIZE, valid.size());
+            unregisterChunk(valid.subList(from, to), ttlArg);
+        }
+    }
+
+    private void unregisterChunk(List<RouteUnregister> chunk, String ttlArg) {
+        List<LuaInvocation> userInvocations = new ArrayList<>(chunk.size());
+        for (RouteUnregister item : chunk) {
+            userInvocations.add(new LuaInvocation(
+                    Collections.singletonList(RedisKeys.onlineUser(item.userId())),
+                    List.of(item.deviceId(), ttlArg, item.connectionId())));
+        }
+        List<Object> userResults = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, unregisterScript, ReturnType.INTEGER, userInvocations);
+        List<LuaInvocation> sessionInvocations = new ArrayList<>();
+        for (int i = 0; i < chunk.size() && i < userResults.size(); i++) {
+            Object result = userResults.get(i);
+            RouteUnregister item = chunk.get(i);
+            if (result instanceof Number number && number.longValue() == 1L
+                    && item.sessionId() != null && !item.sessionId().isBlank()) {
+                sessionInvocations.add(new LuaInvocation(
+                        Collections.singletonList(RedisKeys.onlineSession(item.sessionId())),
+                        List.of(sessionField(item.userId(), item.deviceId()), item.connectionId())));
+            }
+        }
+        if (sessionInvocations.isEmpty()) {
+            return;
+        }
+        RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, unregisterSessionScript, ReturnType.INTEGER, sessionInvocations);
     }
 
     @Override
@@ -439,11 +512,18 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     }
 
     private void unregisterSessionIndex(RouteSnapshot snapshot, String connectionId) {
-        if (snapshot == null || snapshot.getSessionId() == null || snapshot.getSessionId().isBlank()) {
+        if (snapshot == null) {
             return;
         }
-        String sessionKey = RedisKeys.onlineSession(snapshot.getSessionId());
-        String field = sessionField(snapshot.getUserId(), snapshot.getDeviceId());
+        unregisterSessionIndex(snapshot.getUserId(), snapshot.getDeviceId(), snapshot.getSessionId(), connectionId);
+    }
+
+    private void unregisterSessionIndex(String userId, String deviceId, String sessionId, String connectionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        String sessionKey = RedisKeys.onlineSession(sessionId);
+        String field = sessionField(userId, deviceId);
         redisTemplate.execute(
                 unregisterSessionScript,
                 Collections.singletonList(sessionKey),

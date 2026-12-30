@@ -283,6 +283,40 @@ public final class ImMetrics {
     }
 
     /**
+     * 绑定 postmaster 在线投递分片队列当前总深度与总容量水位。
+     */
+    public static void registerOnlineDeliveryQueueGauges(
+            Supplier<Number> depthSupplier,
+            Supplier<Number> capacitySupplier) {
+        registerSupplierGauge("postmaster:online_delivery:depth",
+                "cheeseim.postmaster.online.delivery.queue.depth", depthSupplier);
+        registerSupplierGauge("postmaster:online_delivery:capacity",
+                "cheeseim.postmaster.online.delivery.queue.capacity", capacitySupplier);
+    }
+
+    /**
+     * 绑定 postoffice 断连批清理队列当前总深度与总容量水位。
+     */
+    public static void registerCleanupQueueGauges(
+            Supplier<Number> depthSupplier,
+            Supplier<Number> capacitySupplier) {
+        registerSupplierGauge("postoffice:cleanup:depth",
+                "cheeseim.postoffice.cleanup.queue.depth", depthSupplier);
+        registerSupplierGauge("postoffice:cleanup:capacity",
+                "cheeseim.postoffice.cleanup.queue.capacity", capacitySupplier);
+    }
+
+    /**
+     * 记录 postoffice 断连批清理单批执行次数、条目数与耗时。{@code kind} 仅允许低基数枚举值（如 {@code route}/{@code lease}）。
+     */
+    public static void cleanupBatch(String kind, int size, long startedAtNanos) {
+        String safeKind = kind == null || kind.isBlank() ? "unknown" : kind;
+        count("cheeseim.postoffice.cleanup.batch", "kind", safeKind);
+        count("cheeseim.postoffice.cleanup.items", Math.max(0, size), "kind", safeKind);
+        time("cheeseim.postoffice.cleanup.batch.latency", System.nanoTime() - startedAtNanos, "kind", safeKind);
+    }
+
+    /**
      * 提交后缓存失效与补偿结果统计。region 为固定前缀，result 仅允许有限状态值。
      */
     public static void cacheInvalidation(String region, String result) {

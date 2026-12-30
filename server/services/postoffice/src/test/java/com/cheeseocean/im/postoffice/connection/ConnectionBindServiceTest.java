@@ -201,7 +201,7 @@ class ConnectionBindServiceTest {
         verify(leases, times(1)).claim(any(), any(), anyInt());
         verify(leases, times(1)).release(any());
         verify(routes, times(1)).register(any());
-        verify(routes, Mockito.atLeastOnce()).unregister("userA", "android-2", "conn-1");
+        verify(routes, Mockito.atLeastOnce()).unregister("userA", "android-2", "session-1", "conn-1");
     }
 
     @ParameterizedTest

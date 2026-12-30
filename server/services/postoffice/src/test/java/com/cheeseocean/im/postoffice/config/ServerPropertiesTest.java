@@ -26,4 +26,18 @@ class ServerPropertiesTest {
 
         assertEquals(12, config.getActualWorkerThreads());
     }
+
+    @Test
+    void connectionCleanupDefaultsShouldCapThreadsAndConfigureBatching() {
+        ServerProperties.ConnectionConfig config = new ServerProperties.ConnectionConfig();
+
+        int expectedThreads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 4));
+        assertEquals(expectedThreads, config.getActualCleanupThreads());
+        assertEquals(120_000, config.getCleanupQueueCapacity());
+        assertEquals(500, config.getCleanupBatchSize());
+        assertEquals(15L, config.getCleanupLingerMs());
+
+        config.setCleanupThreads(3);
+        assertEquals(3, config.getActualCleanupThreads());
+    }
 }

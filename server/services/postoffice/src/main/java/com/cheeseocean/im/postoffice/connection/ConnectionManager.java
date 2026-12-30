@@ -17,6 +17,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.RouteUnregister;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.delivery.DeliveryDedupStore;
@@ -30,18 +31,16 @@ import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -59,6 +58,9 @@ public class ConnectionManager {
 
     static final int USER_LOCK_SHARDS = LocalConnectionRegistry.USER_LOCK_SHARDS;
     static final int CONNECTION_LOCK_SHARDS = LocalConnectionRegistry.CONNECTION_LOCK_SHARDS;
+    private static final int SHUTDOWN_CLEANUP_CHUNK_SIZE = 500;
+    private static final long REMOTE_KICKOFF_TIMEOUT_MS = 2_000L;
+    private static final Duration CLEANUP_SHUTDOWN_TIMEOUT = Duration.ofSeconds(5);
 
     private final OnlineRouteService onlineRouteService;
 
@@ -83,8 +85,8 @@ public class ConnectionManager {
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(
             2, new DaemonThreadFactory("postoffice-connection-scheduler-"));
 
-    /** 连接关闭清理可能访问 Redis，必须与 Netty EventLoop 隔离；支持按核数扩容以承接重连风暴。 */
-    private final ThreadPoolExecutor connectionCleanupExecutor;
+    /** 连接断连后远端路由注销与登录租约释放分片微批清理器，隔离 EventLoop 并限制 Lettuce 连接池并发占用。 */
+    private final RemoteConnectionCleanupBatcher cleanupBatcher;
 
     public ConnectionManager(
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
@@ -101,22 +103,21 @@ public class ConnectionManager {
         // 启动期立即校验配置的策略名合法性，避免非法配置潜伏到首次认证才暴露。
         resolveMultiLoginStrategy(config.getMultiLoginStrategy());
         this.registry = new LocalConnectionRegistry(this::currentMaxConnections);
-        int cleanupThreads = config.getActualCleanupThreads();
-        int cleanupQueueCapacity = Math.max(1, config.getCleanupQueueCapacity());
-        this.connectionCleanupExecutor = new ThreadPoolExecutor(
-                cleanupThreads,
-                cleanupThreads,
-                0L,
-                TimeUnit.MILLISECONDS,
-                new ArrayBlockingQueue<>(cleanupQueueCapacity),
-                new DaemonThreadFactory("postoffice-connection-cleanup-"),
-                new ThreadPoolExecutor.AbortPolicy());
         this.loginLeaseEnforced = serverProperties.getLoginLease().isEnforce();
         this.loginLeaseStore = loginLeaseStoreProvider.getIfAvailable();
         this.nodeCommandPublisher = nodeCommandPublisherProvider.getIfAvailable();
         if (loginLeaseEnforced && loginLeaseStore == null) {
             throw new IllegalStateException("login lease enforce requires Redis LoginLeaseStore");
         }
+        this.cleanupBatcher = new RemoteConnectionCleanupBatcher(
+                config.getActualCleanupThreads(),
+                Math.max(1, config.getCleanupQueueCapacity()),
+                Math.max(1, config.getCleanupBatchSize()),
+                Math.max(0L, config.getCleanupLingerMs()),
+                this.onlineRouteService,
+                this.loginLeaseStore,
+                this.loginLeaseEnforced,
+                this::detachLocalForCleanup);
     }
 
     @PostConstruct
@@ -429,20 +430,58 @@ public class ConnectionManager {
         if (!loginLeaseEnforced || globallyEvicted == null || globallyEvicted.isEmpty()) {
             return;
         }
-        // Redis claimLua 已按 generation 隔离旧租约；跨节点踢线异步派发，防止死节点阻断重连用户。
-        List<LoginLease> evictedSnapshot = List.copyOf(globallyEvicted);
+        // Redis claimLua 已按 generation 隔离旧租约；本地旧连接直接踢除，跨节点踢线纯非阻塞异步派发，
+        // 不得占用断连批清理工作线程或执行阻塞 future.get()，避免慢节点拖拽断连批清理吞吐。
         String incomingDeviceId = routeDeviceId(connection);
+        String userId = connection.getUserId();
         String connectionId = connection.getConnectionId();
-        try {
-            connectionCleanupExecutor.execute(() -> {
-                if (!dispatchEvictedConnections(evictedSnapshot, incomingDeviceId)) {
-                    log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={}",
-                            connection.getUserId(), connectionId);
+        String localNodeId = nodeIdentityProvider.getNodeId();
+        for (LoginLease victim : globallyEvicted) {
+            if (victim == null) {
+                continue;
+            }
+            boolean sameDevice = incomingDeviceId != null && incomingDeviceId.equals(victim.deviceId());
+            String reason = sameDevice ? SILENT_REPLACE_REASON : "新连接取得全局登录租约";
+            if (Objects.equals(localNodeId, victim.gatewayNode())) {
+                try {
+                    kickConnectionById(victim.connectionId(), victim.generation(), reason);
+                } catch (Exception exception) {
+                    log.warn("event=local_login_victim_kick_failed userId={} connectionId={} victimConnectionId={}",
+                            userId, connectionId, victim.connectionId(),
+                            SafeLogSanitizer.sanitizeThrowable(exception));
                 }
-            });
-        } catch (RuntimeException rejected) {
-            log.warn("event=global_login_victim_enqueue_failed userId={} connectionId={}",
-                    connection.getUserId(), connectionId, SafeLogSanitizer.sanitizeThrowable(rejected));
+                continue;
+            }
+            if (nodeCommandPublisher == null) {
+                log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={} targetNode={} victimConnectionId={}",
+                        userId, connectionId, victim.gatewayNode(), victim.connectionId());
+                continue;
+            }
+            KickoffCommand command = buildKickoffCommand(victim, reason);
+            try {
+                CompletableFuture<Boolean> future = nodeCommandPublisher.publishKickoffAsync(
+                        victim.gatewayNode(), command);
+                if (future == null) {
+                    log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={} targetNode={} victimConnectionId={}",
+                            userId, connectionId, victim.gatewayNode(), victim.connectionId());
+                    continue;
+                }
+                future.orTimeout(REMOTE_KICKOFF_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .whenComplete((delivered, throwable) -> {
+                            if (throwable != null) {
+                                log.warn("event=remote_kickoff_dispatch_failed userId={} connectionId={} targetNode={} victimConnectionId={}",
+                                        userId, connectionId, victim.gatewayNode(), victim.connectionId(),
+                                        SafeLogSanitizer.sanitizeThrowable(throwable));
+                            } else if (!Boolean.TRUE.equals(delivered)) {
+                                log.warn("event=global_login_victim_dispatch_failed userId={} connectionId={} targetNode={} victimConnectionId={}",
+                                        userId, connectionId, victim.gatewayNode(), victim.connectionId());
+                            }
+                        });
+            } catch (RuntimeException exception) {
+                log.warn("event=global_login_victim_enqueue_failed userId={} connectionId={} targetNode={} victimConnectionId={}",
+                        userId, connectionId, victim.gatewayNode(), victim.connectionId(),
+                        SafeLogSanitizer.sanitizeThrowable(exception));
+            }
         }
     }
 
@@ -562,7 +601,7 @@ public class ConnectionManager {
 
     /**
      * 从 Netty 生命周期回调异步清理连接：优先在无阻塞拿到分片锁时立即摘除本地状态与容量配额，
-     * 并将 Redis 路由注销与登录租约释放提交到有界清理池；锁竞争时整段回退异步执行，绝不阻塞 EventLoop。
+     * 并将轻量远端清理载荷提交到有界分片批清理器；锁竞争时仅提交 connectionId 延迟摘除，绝不阻塞 EventLoop。
      */
     public void removeConnectionByChannelAsync(Channel channel) {
         String connectionId = registry.getConnectionIdByChannel(channel);
@@ -589,22 +628,21 @@ public class ConnectionManager {
             }
             log.debug("event=connection_removed userId={} connectionId={} platform={} totalConnections={}",
                     removed.getUserId(), connectionId, removed.getPlatformName(), registry.getTotalConnectionCount());
-            if (removed.getUserId() == null && removed.getLoginLeaseGeneration() == null) {
+            RouteUnregister route = toRouteUnregister(removed);
+            LoginLeaseRenewal lease = loginLeaseEnforced ? toRenewal(removed) : null;
+            if ((route == null || onlineRouteService == null)
+                    && (lease == null || loginLeaseStore == null)) {
                 return;
             }
-            try {
-                connectionCleanupExecutor.execute(() -> cleanupRemoteState(removed));
-            } catch (RejectedExecutionException exception) {
-                // 清理池过载时本地容量已释放，远端路由与租约由既有 TTL 收敛。
+            if (!cleanupBatcher.enqueueDetached(connectionId, route, lease)) {
+                // 批清理队列过载时本地容量已释放，远端路由与租约由既有 TTL 收敛。
                 ImMetrics.gatewayEvent("cleanup_overflow");
                 log.warn("event=connection_cleanup_queue_full connectionId={}", connectionId);
             }
             return;
         }
-        try {
-            connectionCleanupExecutor.execute(() -> removeConnection(connectionId));
-        } catch (RejectedExecutionException exception) {
-            // 锁竞争且清理池满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引与去重环。
+        if (!cleanupBatcher.enqueueDeferredDetach(connectionId)) {
+            // 锁竞争且批清理队列满时绝不在 EventLoop 阻塞等锁，仅无锁标记关闭并摘除 channel 索引与去重环。
             ImMetrics.gatewayEvent("cleanup_overflow");
             registry.removeChannelMapping(channel, connectionId);
             if (deliveryDedupStore != null) {
@@ -691,6 +729,48 @@ public class ConnectionManager {
             log.error("event=connection_silent_close_failed connectionId={}", connection.getConnectionId(),
                     SafeLogSanitizer.sanitizeThrowable(e));
         }
+    }
+
+    /**
+     * 网关排空停机阶段批量关闭残余连接：先摘除本地索引避免回调重复入队，再关闭活跃通道并按 <=500 分块
+     * 批量注销在线路由与释放登录租约，消除十万连接停机时的串行 Redis RTT 风暴。
+     */
+    public void closeAndBatchCleanup(List<UserConnection> connections) {
+        if (connections == null || connections.isEmpty()) {
+            return;
+        }
+        List<RouteUnregister> routesToUnregister = new ArrayList<>();
+        List<LoginLeaseRenewal> leasesToRelease = new ArrayList<>();
+        for (UserConnection connection : connections) {
+            if (connection == null) {
+                continue;
+            }
+            String connectionId = connection.getConnectionId();
+            UserConnection removed = connectionId == null ? null : removeConnectionLocal(connectionId);
+            try {
+                Channel channel = connection.getChannel();
+                if (channel != null && channel.isActive()) {
+                    channel.close();
+                }
+            } catch (Exception exception) {
+                log.warn("event=batch_shutdown_channel_close_failed connectionId={}",
+                        connectionId, SafeLogSanitizer.sanitizeThrowable(exception));
+            }
+            if (removed == null) {
+                continue;
+            }
+            RouteUnregister route = toRouteUnregister(removed);
+            if (route != null) {
+                routesToUnregister.add(route);
+            }
+            if (loginLeaseEnforced) {
+                LoginLeaseRenewal renewal = toRenewal(removed);
+                if (renewal != null) {
+                    leasesToRelease.add(renewal);
+                }
+            }
+        }
+        batchCleanupRemoteState(routesToUnregister, leasesToRelease);
     }
 
     public DeliveryDedupStore.Claim claimDelivery(String deliveryId, String userId, String deviceId) {
@@ -836,10 +916,11 @@ public class ConnectionManager {
                 if (channel != null && channel.isActive()) {
                     channel.close();
                 }
-                if (removed.getUserId() != null || removed.getLoginLeaseGeneration() != null) {
-                    try {
-                        connectionCleanupExecutor.execute(() -> cleanupRemoteState(removed));
-                    } catch (RejectedExecutionException exception) {
+                RouteUnregister route = toRouteUnregister(removed);
+                LoginLeaseRenewal lease = loginLeaseEnforced ? toRenewal(removed) : null;
+                if ((route != null && onlineRouteService != null)
+                        || (lease != null && loginLeaseStore != null)) {
+                    if (!cleanupBatcher.enqueueDetached(connectionId, route, lease)) {
                         ImMetrics.gatewayEvent("cleanup_overflow");
                     }
                 }
@@ -894,7 +975,8 @@ public class ConnectionManager {
         if (onlineRouteService == null || connection.getUserId() == null || deviceId == null) {
             return;
         }
-        onlineRouteService.unregister(connection.getUserId(), deviceId, connection.getConnectionId());
+        onlineRouteService.unregister(
+                connection.getUserId(), deviceId, connection.getSessionId(), connection.getConnectionId());
     }
 
     public long getOnlineUserCount() {
@@ -907,24 +989,23 @@ public class ConnectionManager {
 
     @PreDestroy
     public void destroy() {
-        if (loginLeaseEnforced && loginLeaseStore != null) {
-            List<LoginLeaseRenewal> renewals = registry.values().stream()
-                    .map(this::toRenewal)
-                    .filter(Objects::nonNull)
-                    .toList();
-            int chunkSize = 500;
-            for (int start = 0; start < renewals.size(); start += chunkSize) {
-                List<LoginLeaseRenewal> slice = renewals.subList(start, Math.min(start + chunkSize, renewals.size()));
-                try {
-                    loginLeaseStore.releaseBatch(slice);
-                } catch (RuntimeException exception) {
-                    log.warn("event=shutdown_login_lease_release_failed",
-                            SafeLogSanitizer.sanitizeThrowable(exception));
+        scheduler.shutdown();
+        cleanupBatcher.shutdown(CLEANUP_SHUTDOWN_TIMEOUT);
+        List<RouteUnregister> routesToUnregister = new ArrayList<>();
+        List<LoginLeaseRenewal> leasesToRelease = new ArrayList<>();
+        for (UserConnection connection : registry.values()) {
+            RouteUnregister route = toRouteUnregister(connection);
+            if (route != null) {
+                routesToUnregister.add(route);
+            }
+            if (loginLeaseEnforced) {
+                LoginLeaseRenewal renewal = toRenewal(connection);
+                if (renewal != null) {
+                    leasesToRelease.add(renewal);
                 }
             }
         }
-        scheduler.shutdown();
-        connectionCleanupExecutor.shutdown();
+        batchCleanupRemoteState(routesToUnregister, leasesToRelease);
         registry.clear();
         log.info("event=connection_manager_destroyed");
     }
@@ -972,48 +1053,63 @@ public class ConnectionManager {
         }
     }
 
-    private boolean dispatchEvictedConnections(List<LoginLease> evicted, String incomingDeviceId) {
-        if (evicted == null || evicted.isEmpty()) {
-            return true;
+    private RemoteConnectionCleanupBatcher.DetachedCleanupPayload detachLocalForCleanup(String connectionId) {
+        UserConnection removed = removeConnectionLocal(connectionId);
+        if (removed == null) {
+            return null;
         }
-        List<KickoffCommand> remoteCommands = new ArrayList<>();
-        List<String> remoteNodes = new ArrayList<>();
-        for (LoginLease victim : evicted) {
-            boolean sameDevice = incomingDeviceId != null && incomingDeviceId.equals(victim.deviceId());
-            String reason = sameDevice ? SILENT_REPLACE_REASON : "新连接取得全局登录租约";
-            if (nodeIdentityProvider.getNodeId().equals(victim.gatewayNode())) {
-                kickConnectionById(victim.connectionId(), victim.generation(), reason);
-            } else {
-                remoteNodes.add(victim.gatewayNode());
-                remoteCommands.add(buildKickoffCommand(victim, reason));
-            }
+        RouteUnregister route = toRouteUnregister(removed);
+        LoginLeaseRenewal lease = loginLeaseEnforced ? toRenewal(removed) : null;
+        if (route == null && lease == null) {
+            return null;
         }
-        if (remoteCommands.isEmpty()) {
-            return true;
-        }
-        if (nodeCommandPublisher == null) {
-            return false;
-        }
-        if (remoteCommands.size() == 1) {
-            return nodeCommandPublisher.publishKickoff(remoteNodes.get(0), remoteCommands.get(0));
-        }
-        List<CompletableFuture<Boolean>> futures = new ArrayList<>(remoteCommands.size());
-        for (int i = 0; i < remoteCommands.size(); i++) {
-            futures.add(nodeCommandPublisher.publishKickoffAsync(remoteNodes.get(i), remoteCommands.get(i)));
-        }
-        boolean allDelivered = true;
-        for (CompletableFuture<Boolean> future : futures) {
-            try {
-                if (!Boolean.TRUE.equals(future.get(2_000L, TimeUnit.MILLISECONDS))) {
-                    allDelivered = false;
+        return new RemoteConnectionCleanupBatcher.DetachedCleanupPayload(route, lease);
+    }
+
+    private void batchCleanupRemoteState(
+            List<RouteUnregister> routes,
+            List<LoginLeaseRenewal> leases) {
+        if (onlineRouteService != null && routes != null && !routes.isEmpty()) {
+            for (int start = 0; start < routes.size(); start += SHUTDOWN_CLEANUP_CHUNK_SIZE) {
+                int end = Math.min(start + SHUTDOWN_CLEANUP_CHUNK_SIZE, routes.size());
+                List<RouteUnregister> slice = (start == 0 && end == routes.size())
+                        ? routes
+                        : new ArrayList<>(routes.subList(start, end));
+                try {
+                    onlineRouteService.unregisterBatch(slice);
+                } catch (RuntimeException exception) {
+                    log.warn("event=shutdown_route_unregister_failed batchSize={}",
+                            slice.size(), SafeLogSanitizer.sanitizeThrowable(exception));
                 }
-            } catch (Exception exception) {
-                log.warn("event=remote_kickoff_dispatch_failed",
-                        SafeLogSanitizer.sanitizeThrowable(exception));
-                allDelivered = false;
             }
         }
-        return allDelivered;
+        if (loginLeaseEnforced && loginLeaseStore != null && leases != null && !leases.isEmpty()) {
+            for (int start = 0; start < leases.size(); start += SHUTDOWN_CLEANUP_CHUNK_SIZE) {
+                int end = Math.min(start + SHUTDOWN_CLEANUP_CHUNK_SIZE, leases.size());
+                List<LoginLeaseRenewal> slice = (start == 0 && end == leases.size())
+                        ? leases
+                        : new ArrayList<>(leases.subList(start, end));
+                try {
+                    loginLeaseStore.releaseBatch(slice);
+                } catch (RuntimeException exception) {
+                    log.warn("event=shutdown_login_lease_release_failed batchSize={}",
+                            slice.size(), SafeLogSanitizer.sanitizeThrowable(exception));
+                }
+            }
+        }
+    }
+
+    private RouteUnregister toRouteUnregister(UserConnection connection) {
+        String deviceId = routeDeviceId(connection);
+        if (connection == null || connection.getUserId() == null || deviceId == null
+                || connection.getConnectionId() == null) {
+            return null;
+        }
+        return new RouteUnregister(
+                connection.getUserId(),
+                deviceId,
+                connection.getSessionId(),
+                connection.getConnectionId());
     }
 
     private static KickoffCommand buildKickoffCommand(LoginLease victim, String reason) {

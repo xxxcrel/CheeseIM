@@ -3,18 +3,23 @@ package com.cheeseocean.im.postoffice.connection;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
+import com.cheeseocean.im.common.core.store.login.LoginLease;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.common.core.store.route.RouteUnregister;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -28,7 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -65,7 +72,7 @@ class ConnectionManagerConcurrencyTest {
             unregisterEntered.countDown();
             assertTrue(releaseUnregister.await(5, TimeUnit.SECONDS));
             return null;
-        }).when(routeService).unregister(anyString(), anyString(), anyString());
+        }).when(routeService).unregister(anyString(), anyString(), anyString(), anyString());
 
         ServerProperties properties = new ServerProperties();
         manager = new ConnectionManager(
@@ -282,6 +289,106 @@ class ConnectionManagerConcurrencyTest {
         verify(leaseStore, times(1)).releaseBatch(any());
         assertNull(manager.getConnection("conn-gen"));
         manager = null;
+    }
+
+    @Test
+    void globalEvictionRemoteKickoffMustBeNonBlockingAndNotStallCleanupBatcher() throws Exception {
+        OnlineRouteService routeService = mock(OnlineRouteService.class);
+        LoginLeaseStore leaseStore = mock(LoginLeaseStore.class);
+        NodeCommandPublisher publisher = mock(NodeCommandPublisher.class);
+        CompletableFuture<Boolean> slowRemoteKickoff = new CompletableFuture<>();
+        when(publisher.publishKickoffAsync(eq("node-remote"), any())).thenReturn(slowRemoteKickoff);
+
+        LoginLease remoteVictim = new LoginLease(
+                "default", "user-evict", "conn-old-remote", 1L,
+                "node-remote", "ios-1", 1, "MOBILE", "sess-old", 0L);
+        when(leaseStore.claim(any(), anyString(), anyInt()))
+                .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 2L, List.of(remoteVictim)))
+                .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 3L, List.of()));
+
+        CountDownLatch batchUnregistered = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            batchUnregistered.countDown();
+            return null;
+        }).when(routeService).unregisterBatch(anyList());
+
+        ServerProperties properties = new ServerProperties();
+        properties.getLoginLease().setEnforce(true);
+        properties.getConnection().setCleanupThreads(1);
+        properties.getConnection().setCleanupLingerMs(5L);
+        manager = new ConnectionManager(
+                provider(routeService),
+                provider(null),
+                new NodeIdentityProvider("node-a", "cheese-im-postoffice", "default", "dev", "unknown", "", ""),
+                properties,
+                provider(leaseStore),
+                provider(publisher));
+
+        // 即使远端踢线 future 永不完成，新连接认证必须立即返回且不阻塞唯一的断连清理线程。
+        UserConnection incoming = pendingConnection("conn-new");
+        long startedAt = System.nanoTime();
+        assertTrue(manager.addConnection(incoming, session("user-evict", "ios-1", "sess-new")));
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+        assertTrue(elapsedMs < 1_000L, "跨节点踢线不得阻塞认证返回: elapsedMs=" + elapsedMs);
+        verify(publisher, times(1)).publishKickoffAsync(eq("node-remote"), any());
+        verify(publisher, never()).publishKickoff(anyString(), any());
+
+        // 此时唯一清理分片线程必须仍可立即响应异步断连批清理。
+        UserConnection other = authenticatedConnection("conn-other", "user-other", "ios-2", "sess-other");
+        manager.removeConnectionByChannelAsync(other.getChannel());
+        assertTrue(batchUnregistered.await(2, TimeUnit.SECONDS),
+                "慢跨节点踢线不得阻塞断连批清理工作线程");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void closeAndBatchCleanupShouldDetachLocallyCloseChannelsAndChunkRemoteBatches() {
+        OnlineRouteService routeService = mock(OnlineRouteService.class);
+        LoginLeaseStore leaseStore = mock(LoginLeaseStore.class);
+        when(leaseStore.claim(any(), anyString(), anyInt()))
+                .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1L, List.of()));
+
+        ServerProperties properties = new ServerProperties();
+        properties.getLoginLease().setEnforce(true);
+        manager = new ConnectionManager(
+                provider(routeService),
+                provider(null),
+                new NodeIdentityProvider("node-a", "cheese-im-postoffice", "default", "dev", "unknown", "", ""),
+                properties,
+                provider(leaseStore),
+                provider(null));
+
+        int total = 510;
+        List<UserConnection> connections = new ArrayList<>(total);
+        for (int i = 0; i < total; i++) {
+            connections.add(authenticatedConnection("batch-conn-" + i, "u-" + i, "ios-" + i, "sess-" + i));
+        }
+        assertEquals(total, manager.getTotalConnectionCount());
+
+        manager.closeAndBatchCleanup(connections);
+
+        assertEquals(0L, manager.getTotalConnectionCount());
+        assertEquals(0L, manager.getOnlineUserCount());
+        verify(connections.get(0).getChannel(), times(1)).close();
+        verify(connections.get(total - 1).getChannel(), times(1)).close();
+
+        ArgumentCaptor<List<RouteUnregister>> routeCaptor = ArgumentCaptor.forClass(List.class);
+        verify(routeService, times(2)).unregisterBatch(routeCaptor.capture());
+        int routeTotal = 0;
+        for (List<RouteUnregister> chunk : routeCaptor.getAllValues()) {
+            assertTrue(chunk.size() <= 500);
+            routeTotal += chunk.size();
+        }
+        assertEquals(total, routeTotal);
+
+        ArgumentCaptor<List<LoginLeaseRenewal>> leaseCaptor = ArgumentCaptor.forClass(List.class);
+        verify(leaseStore, times(2)).releaseBatch(leaseCaptor.capture());
+        int leaseTotal = 0;
+        for (List<LoginLeaseRenewal> chunk : leaseCaptor.getAllValues()) {
+            assertTrue(chunk.size() <= 500);
+            leaseTotal += chunk.size();
+        }
+        assertEquals(total, leaseTotal);
     }
 
     private UserConnection authenticatedConnection(String connId, String userId, String deviceId, String sessionId) {

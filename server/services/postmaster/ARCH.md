@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `IngressEventListener` | `listener/IngressEventListener.java` | 消费 ingress topic，批处理 `batchSize=500, groupByKey=false`，协同 `IngressHotStateUpdater` 与 `IngressPostCommitFanoutCoordinator` 完成批内去重、群权限聚合、迭代式冲突恢复与事务定序落盘（`runPostCommitPipeline` 后置投递） |
 | `IngressHotStateUpdater` | `listener/IngressHotStateUpdater.java` | 收口历史提交后的会话级 `conv:pubState` 发布进度推进 |
-| `OnlineDeliveryDispatcher` | `delivery/OnlineDeliveryDispatcher.java` | `deliverBatchAsync` 按会话散列到有界单线程分片。队列饱和按 `needOfflinePush` 尝试离线分流，异步任务异常记录失败。`deliverGroupBatch` 在每个成员批次内复用路由。 |
+| `OnlineDeliveryDispatcher` | `delivery/OnlineDeliveryDispatcher.java` | `deliverBatchAsync` 按会话散列至 16 个 `ShardWorker` 有界分片队列（`ArrayBlockingQueue(4096)`），低负载零等待唤醒、高负载微批排空合并（`max-batch-size=256`）复用单次管道 `findByUsers` 与节点合帧直推并严格保同会话 FIFO；批次溢出单次聚合触发 `OFFLINE_PUSH` 与 1s 限频汇总告警，停机未排空消息兜底转 `OFFLINE_PUSH`。`deliverGroupBatch` 在每个成员批次内复用路由。 |
 | `ControlNotificationDispatcherImpl` | `delivery/ControlNotificationDispatcherImpl.java` | 尽力在线直推控制通知（`CHAT_READ` / `CHAT_DELIVERY` / `CHAT_REVOKE` / `MESSAGE_SEND_REJECTED`） |
 | `MessageHistoryQueryServiceImpl` / `MessagePreviewResolver` | `history/` | 基于同一历史读视图 `findCommittedMaxSeq` 钳制分页上界，提供历史消息查询、附件鉴权与有界 seq-range 补拉（导出 `@DubboService MessageHistoryQueryService`，与历史写同源） |
 | `MessageSenderImpl` | `service/MessageSenderImpl.java` | 基于 `MessageSendPipeline.forDurableRecovery` 导出 `@DubboService MessageSender`，承接 `postdesk` S2S 代发与 `NotificationSender` 系统通知（支持远期持久映射恢复） |
