@@ -70,7 +70,6 @@ jobs:
           :postdesk:test
           :postmaster:test
           :postman:test
-          :postbox:test
           :postdepot:test
           :bootstrap-all:compileJava
           :bootstrap-all:compileTestJava

@@ -21,12 +21,8 @@ import java.util.Map;
  * @author xxxcrel
  */
 @AutoConfiguration(afterName = {
-        "com.cheeseocean.im.storage.mongo.business.config.BusinessMongoAutoConfiguration",
-        "com.cheeseocean.im.storage.mongo.history.HistoryMongoAutoConfiguration",
         "com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration",
-        "com.cheeseocean.im.storage.postgres.HistoryPostgresAutoConfiguration",
-        "com.cheeseocean.im.storage.mysql.BusinessMysqlAutoConfiguration",
-        "com.cheeseocean.im.storage.mysql.HistoryMysqlAutoConfiguration"
+        "com.cheeseocean.im.storage.postgres.HistoryPostgresAutoConfiguration"
 })
 @ConditionalOnClass(HealthIndicator.class)
 @ConditionalOnBean(StorageHealthProbe.class)

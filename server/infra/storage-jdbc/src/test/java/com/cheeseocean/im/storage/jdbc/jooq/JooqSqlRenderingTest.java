@@ -13,7 +13,6 @@ import org.jooq.impl.DSL;
 import org.junit.jupiter.api.Test;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_SEQUENCE;
-import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_FRIENDSHIP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_GROUP_MEMBER_EPOCH;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_MESSAGE_HISTORY;
@@ -29,9 +28,8 @@ class JooqSqlRenderingTest {
     }
 
     @Test
-    void shouldRenderNativePostgresAndMysqlPrimitivesWithoutSchemaPrefixOrInsertIgnore() {
+    void shouldRenderNativePostgresAndH2PrimitivesWithoutSchemaPrefixOrInsertIgnore() {
         DSLContext pg = dsl(SQLDialect.POSTGRES);
-        DSLContext mysql = dsl(SQLDialect.MYSQL);
         DSLContext h2 = dsl(SQLDialect.H2);
 
         Query pgInsertIgnore = JooqSupport.insertIgnore(
@@ -47,20 +45,6 @@ class JooqSqlRenderingTest {
         assertThat(pg.render(pgInsertIgnore))
                 .doesNotContain("public.")
                 .containsIgnoringCase("on conflict do nothing");
-
-        Query mysqlInsertIgnore = JooqSupport.insertIgnore(
-                mysql,
-                mysql.insertInto(
-                                IM_MESSAGE_HISTORY,
-                                IM_MESSAGE_HISTORY.CONVERSATION_ID,
-                                IM_MESSAGE_HISTORY.SEQ,
-                                IM_MESSAGE_HISTORY.CLIENT_MSG_ID,
-                                IM_MESSAGE_HISTORY.SERVER_MSG_ID)
-                        .values((String) null, null, null, null),
-                IM_MESSAGE_HISTORY.CONVERSATION_ID);
-        assertThat(mysql.render(mysqlInsertIgnore))
-                .doesNotContainIgnoringCase("insert ignore")
-                .containsIgnoringCase("on duplicate key update");
 
         String pgMonotonic = pg.render(
                 pg.insertInto(
@@ -84,28 +68,6 @@ class JooqSqlRenderingTest {
                 .containsIgnoringCase("on conflict")
                 .containsIgnoringCase("greatest")
                 .containsIgnoringCase("excluded.read_seq");
-
-        String mysqlMonotonic = mysql.render(
-                mysql.insertInto(
-                                IM_USER_CONVERSATION_SYNC_POINT,
-                                IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
-                                IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
-                                IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
-                                IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
-                                IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ)
-                        .values((String) null, null, null, null, null)
-                        .onConflict(
-                                IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
-                                IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
-                        .doUpdate()
-                        .set(
-                                IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
-                                DSL.greatest(
-                                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
-                                        DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ))));
-        assertThat(mysqlMonotonic)
-                .containsIgnoringCase("on duplicate key update")
-                .containsIgnoringCase("greatest");
 
         String h2Monotonic = h2.render(
                 h2.insertInto(
@@ -173,9 +135,8 @@ class JooqSqlRenderingTest {
     }
 
     @Test
-    void crudSupportShouldDeriveCompositeKeysAndExcludeImmutableColumnsAcrossDialects() {
+    void crudSupportShouldDeriveCompositeKeysAndExcludeImmutableColumns() {
         DSLContext pg = dsl(SQLDialect.POSTGRES);
-        DSLContext mysql = dsl(SQLDialect.MYSQL);
 
         String pgGroupUpsert = pg.render(JooqCrudSupport.buildUpsertTemplate(
                 pg, IM_GROUP, IM_GROUP.CREATE_TIME, IM_GROUP.MEMBERSHIP_VERSION));
@@ -184,13 +145,6 @@ class JooqSqlRenderingTest {
                 .containsIgnoringCase("group_name = excluded.group_name")
                 .doesNotContainIgnoringCase("create_time = excluded.create_time")
                 .doesNotContainIgnoringCase("membership_version = excluded.membership_version");
-
-        String mysqlFriendUpsert = mysql.render(JooqCrudSupport.buildUpsertTemplate(
-                mysql, IM_FRIENDSHIP, IM_FRIENDSHIP.CREATED_AT));
-        assertThat(mysqlFriendUpsert)
-                .containsIgnoringCase("on duplicate key update")
-                .containsIgnoringCase("im_friendship.remark = excluded.remark")
-                .doesNotContainIgnoringCase("created_at = excluded.created_at");
 
         String pgReturningInsert = pg.render(
                 pg.insertInto(

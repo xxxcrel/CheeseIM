@@ -23,15 +23,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
-import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_USER_CONVERSATION_SYNC_POINT;
 
 /**
  * {@link UserConversationSyncPointRepository} 的 jOOQ 关系型共享实现。
  *
- * <p>{@code maxSeq}/{@code readSeq}/{@code deletedSeq} 均采用单语句 {@code GREATEST} 单调 upsert，
- * 互不覆盖其余水位字段；{@link #lockByKeys} 按 {@code (user_id, conversation_id)} 升序占位并
- * {@code FOR UPDATE} 当前读，将并发建会话与删除会话串行化。</p>
+ * <p>{@code maxSeq}/{@code readSeq}/{@code deletedSeq}/{@code deliveredSeq} 均采用单语句 {@code GREATEST} 单调 upsert，
+ * 互不覆盖其余水位字段。</p>
  *
  * @author xxxcrel
  */
@@ -42,7 +40,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
     private final Query upsertReadSeqTemplate;
     private final Query upsertMaxSeqTemplate;
     private final Query upsertDeletedSeqTemplate;
-    private final Query ensureRowTemplate;
+    private final Query upsertDeliveredSeqTemplate;
 
     public JdbcUserConversationSyncPointRepository(DSLContext dsl, TransactionTemplate transactionTemplate) {
         this.dsl = Objects.requireNonNull(dsl, "dsl");
@@ -54,8 +52,9 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
-                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)
-                .values((String) null, null, null, null, null, null)
+                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                .values((String) null, null, null, null, null, null, null)
                 .onConflict(
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
@@ -76,8 +75,9 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
-                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)
-                .values((String) null, null, null, null, null, null)
+                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                .values((String) null, null, null, null, null, null, null)
                 .onConflict(
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
@@ -91,7 +91,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                 ? maxConflict.where(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ.lt(
                         DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ)))
                 : maxConflict;
-        // deleted_seq 不加 WHERE 过滤，保证 PostgreSQL/MySQL 在重复或零水位删除时同样获取行排他锁，与 lockByKeys 严格串行。
+        // deleted_seq 不加 WHERE 过滤，保证 PostgreSQL/MySQL 在重复或零水位删除时同样获取行排他锁。
         this.upsertDeletedSeqTemplate = dsl.insertInto(
                         IM_USER_CONVERSATION_SYNC_POINT,
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
@@ -99,8 +99,9 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
-                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)
-                .values((String) null, null, null, null, null, null)
+                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                .values((String) null, null, null, null, null, null, null)
                 .onConflict(
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
@@ -110,18 +111,29 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         DSL.greatest(
                                 IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
                                 DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)));
-        this.ensureRowTemplate = JooqSupport.insertIgnore(
-                dsl,
-                dsl.insertInto(
-                                IM_USER_CONVERSATION_SYNC_POINT,
-                                IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
-                                IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
-                                IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
-                                IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
-                                IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
-                                IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)
-                        .values((String) null, null, null, null, null, null),
-                IM_USER_CONVERSATION_SYNC_POINT.USER_ID);
+        var deliveredConflict = dsl.insertInto(
+                        IM_USER_CONVERSATION_SYNC_POINT,
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                .values((String) null, null, null, null, null, null, null)
+                .onConflict(
+                        IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                        IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
+                .doUpdate()
+                .set(
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ,
+                        DSL.greatest(
+                                IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ,
+                                DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)));
+        this.upsertDeliveredSeqTemplate = dsl.family() == SQLDialect.POSTGRES
+                ? deliveredConflict.where(IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ.lt(
+                        DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)))
+                : deliveredConflict;
     }
 
     @Override
@@ -148,7 +160,77 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (compacted.isEmpty()) {
             return;
         }
-        executeChunkedMonotonicUpsert(upsertReadSeqTemplate, sortedEntries(compacted), true);
+        executeChunkedMonotonicUpsert(upsertReadSeqTemplate, sortedEntries(compacted), SeqColumn.READ);
+    }
+
+    @Override
+    public long getDeliveredSeq(String userId, String conversationId) {
+        return find(userId, conversationId).map(UserConversationSyncPoint::getDeliveredSeq).orElse(0L);
+    }
+
+    @Override
+    public void updateDeliveredSeqBatch(List<DeliveredSeqUpdate> updates) {
+        if (updates == null || updates.isEmpty()) {
+            return;
+        }
+        Map<SyncKey, Long> compacted = new LinkedHashMap<>();
+        for (DeliveredSeqUpdate update : updates) {
+            if (update == null || JdbcSqlSupport.isBlank(update.userId())
+                    || JdbcSqlSupport.isBlank(update.conversationId())) {
+                continue;
+            }
+            if (update.deliveredSeq() < 0L) {
+                throw new IllegalArgumentException("deliveredSeq must not be negative: " + update.deliveredSeq());
+            }
+            compacted.merge(new SyncKey(update.userId(), update.conversationId()), update.deliveredSeq(), Math::max);
+        }
+        if (compacted.isEmpty()) {
+            return;
+        }
+        executeChunkedMonotonicUpsert(upsertDeliveredSeqTemplate, sortedEntries(compacted), SeqColumn.DELIVERED);
+    }
+
+    @Override
+    public Map<String, Long> getDeliveredSeqMap(Collection<UserConversationRepository.ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        Set<UserConversationRepository.ConversationKey> unique = new LinkedHashSet<>(keys.size());
+        for (UserConversationRepository.ConversationKey key : keys) {
+            if (key != null
+                    && !JdbcSqlSupport.isBlank(key.ownerUserId())
+                    && !JdbcSqlSupport.isBlank(key.conversationId())) {
+                unique.add(key);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> result = new LinkedHashMap<>(unique.size());
+        for (List<UserConversationRepository.ConversationKey> chunk :
+                JdbcSqlSupport.chunked(unique, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<Row2<String, String>> tuples = new ArrayList<>(chunk.size());
+            for (UserConversationRepository.ConversationKey key : chunk) {
+                tuples.add(DSL.row(key.ownerUserId(), key.conversationId()));
+            }
+            dsl.select(
+                            IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID,
+                            IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                    .from(IM_USER_CONVERSATION_SYNC_POINT)
+                    .where(DSL.row(
+                                    IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
+                                    IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
+                            .in(tuples))
+                    .fetch()
+                    .forEach(record -> {
+                        String conversationId = record.get(IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID);
+                        long seq = JooqSupport.longOrZero(record.get(IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ));
+                        if (conversationId != null && seq > 0L) {
+                            result.merge(conversationId, seq, Math::max);
+                        }
+                    });
+        }
+        return result;
     }
 
     @Override
@@ -180,10 +262,10 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         if (compacted.isEmpty()) {
             return;
         }
-        executeChunkedMonotonicUpsert(upsertMaxSeqTemplate, sortedEntries(compacted), false);
+        executeChunkedMonotonicUpsert(upsertMaxSeqTemplate, sortedEntries(compacted), SeqColumn.MAX);
     }
 
-    private void executeChunkedMonotonicUpsert(Query template, List<SeqEntry> sorted, boolean isReadSeq) {
+    private void executeChunkedMonotonicUpsert(Query template, List<SeqEntry> sorted, SeqColumn column) {
         for (List<SeqEntry> chunk : JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
             JdbcSqlSupport.executeWithUpsertRetry(() ->
                     transactionTemplate.executeWithoutResult(status -> {
@@ -192,10 +274,11 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                             batch.bind(
                                     entry.userId(),
                                     entry.conversationId(),
-                                    isReadSeq ? entry.seq() : 0L,
-                                    isReadSeq ? 0L : entry.seq(),
+                                    column == SeqColumn.READ ? entry.seq() : 0L,
+                                    column == SeqColumn.MAX ? entry.seq() : 0L,
                                     0L,
-                                    0L);
+                                    -1L,
+                                    column == SeqColumn.DELIVERED ? entry.seq() : 0L);
                         }
                         batch.execute();
                     }));
@@ -222,8 +305,9 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                         IM_USER_CONVERSATION_SYNC_POINT.READ_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ,
                         IM_USER_CONVERSATION_SYNC_POINT.MIN_SEQ,
-                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ)
-                .values(userId, conversationId, 0L, 0L, minSeq, 0L)
+                        IM_USER_CONVERSATION_SYNC_POINT.DELETED_SEQ,
+                        IM_USER_CONVERSATION_SYNC_POINT.DELIVERED_SEQ)
+                .values(userId, conversationId, 0L, 0L, minSeq, -1L, 0L)
                 .onConflict(
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
                         IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
@@ -236,7 +320,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
 
     @Override
     public long getDeletedSeq(String userId, String conversationId) {
-        return find(userId, conversationId).map(UserConversationSyncPoint::getDeletedSeq).orElse(0L);
+        return find(userId, conversationId).map(UserConversationSyncPoint::getDeletedSeq).orElse(-1L);
     }
 
     @Override
@@ -250,7 +334,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         JdbcSqlSupport.executeWithUpsertRetry(() ->
                 transactionTemplate.executeWithoutResult(status -> {
                     BatchBindStep batch = dsl.batch(upsertDeletedSeqTemplate);
-                    batch.bind(userId, conversationId, 0L, 0L, 0L, deletedSeq);
+                    batch.bind(userId, conversationId, 0L, 0L, 0L, deletedSeq, 0L);
                     batch.execute();
                 }));
     }
@@ -356,99 +440,6 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
     }
 
     @Override
-    public List<UserConversationSyncPoint> lockByKeys(Collection<UserConversationRepository.ConversationKey> keys) {
-        if (keys == null || keys.isEmpty()) {
-            return new ArrayList<>();
-        }
-        Set<UserConversationRepository.ConversationKey> unique = new LinkedHashSet<>(keys.size());
-        for (UserConversationRepository.ConversationKey key : keys) {
-            if (key != null
-                    && !JdbcSqlSupport.isBlank(key.ownerUserId())
-                    && !JdbcSqlSupport.isBlank(key.conversationId())) {
-                unique.add(key);
-            }
-        }
-        if (unique.isEmpty()) {
-            return new ArrayList<>();
-        }
-        List<UserConversationRepository.ConversationKey> sorted = new ArrayList<>(unique);
-        sorted.sort(Comparator.comparing(UserConversationRepository.ConversationKey::ownerUserId)
-                .thenComparing(UserConversationRepository.ConversationKey::conversationId));
-        List<UserConversationSyncPoint> result = new ArrayList<>(sorted.size());
-        for (List<UserConversationRepository.ConversationKey> chunk :
-                JdbcSqlSupport.chunked(sorted, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
-            BatchBindStep ensureBatch = dsl.batch(ensureRowTemplate);
-            List<Row2<String, String>> tuples = new ArrayList<>(chunk.size());
-            for (UserConversationRepository.ConversationKey key : chunk) {
-                ensureBatch.bind(key.ownerUserId(), key.conversationId(), 0L, 0L, 0L, 0L);
-                tuples.add(DSL.row(key.ownerUserId(), key.conversationId()));
-            }
-            ensureBatch.execute();
-            result.addAll(dsl.selectFrom(IM_USER_CONVERSATION_SYNC_POINT)
-                    .where(DSL.row(
-                                    IM_USER_CONVERSATION_SYNC_POINT.USER_ID,
-                                    IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID)
-                            .in(tuples))
-                    .orderBy(
-                            IM_USER_CONVERSATION_SYNC_POINT.USER_ID.asc(),
-                            IM_USER_CONVERSATION_SYNC_POINT.CONVERSATION_ID.asc())
-                    .forUpdate()
-                    .fetch(JdbcUserConversationSyncPointRepository::toDomain));
-        }
-        return result;
-    }
-
-    @Override
-    public ViewRepairCheckpoint findViewRepairCheckpoint(String userId) {
-        var checkpoint = IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
-        return dsl.selectFrom(checkpoint).where(checkpoint.USER_ID.eq(userId))
-                .fetchOptional(r -> new ViewRepairCheckpoint(
-                        r.getGeneration(), r.getAfterConversationId(), r.getRevision()))
-                .orElse(new ViewRepairCheckpoint(0L, null, 0L));
-    }
-
-    @Override
-    public List<UserConversationSyncPoint> findViewRepairPage(
-            String userId, String afterConversationId, int limit) {
-        if (JdbcSqlSupport.isBlank(userId) || limit <= 0) {
-            return List.of();
-        }
-        var sp = IM_USER_CONVERSATION_SYNC_POINT;
-        // 先按主键截原始页；视图存在性、业务水位和权限只在有界页内判断。
-        return dsl.selectFrom(sp).where(sp.USER_ID.eq(userId))
-                .and(afterConversationId == null ? DSL.noCondition() : sp.CONVERSATION_ID.gt(afterConversationId))
-                .orderBy(sp.CONVERSATION_ID.asc())
-                .limit(Math.min(limit, 1_000))
-                .fetch(JdbcUserConversationSyncPointRepository::toDomain);
-    }
-
-    @Override
-    public boolean compareAndSetViewRepairCheckpoint(
-            String userId, ViewRepairCheckpoint expected, String afterConversationId, boolean wrapped) {
-        Objects.requireNonNull(expected, "expected");
-        var checkpoint = IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
-        return JdbcSqlSupport.executeWithUpsertRetry(() -> Boolean.TRUE.equals(transactionTemplate.execute(status -> {
-            if (expected.equals(new ViewRepairCheckpoint(0L, null, 0L))) {
-                // 唯一占位与 CAS 同事务；不依赖 MySQL 冲突插入的 affectedRows 语义。
-                JooqSupport.insertIgnore(dsl, dsl.insertInto(checkpoint)
-                        .set(checkpoint.USER_ID, userId)
-                        .set(checkpoint.GENERATION, 0L)
-                        .set(checkpoint.REVISION, 0L), checkpoint.USER_ID).execute();
-            }
-            return dsl.update(checkpoint)
-                    .set(checkpoint.GENERATION, wrapped ? Math.addExact(expected.generation(), 1L) : expected.generation())
-                    .set(checkpoint.AFTER_CONVERSATION_ID, wrapped ? null : afterConversationId)
-                    .set(checkpoint.REVISION, Math.addExact(expected.revision(), 1L))
-                    .where(checkpoint.USER_ID.eq(userId))
-                    .and(checkpoint.REVISION.eq(expected.revision()))
-                    .and(checkpoint.GENERATION.eq(expected.generation()))
-                    .and(expected.afterConversationId() == null ? checkpoint.AFTER_CONVERSATION_ID.isNull()
-                            : checkpoint.AFTER_CONVERSATION_ID.eq(expected.afterConversationId()))
-                    .execute() == 1;
-        })));
-    }
-
-    @Override
     public List<UserConversationSyncPoint> findByUserId(String userId) {
         if (JdbcSqlSupport.isBlank(userId)) {
             return new ArrayList<>();
@@ -466,8 +457,15 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
         point.setReadSeq(JooqSupport.longOrZero(rec.getReadSeq()));
         point.setMaxSeq(JooqSupport.longOrZero(rec.getMaxSeq()));
         point.setMinSeq(JooqSupport.longOrZero(rec.getMinSeq()));
-        point.setDeletedSeq(JooqSupport.longOrZero(rec.getDeletedSeq()));
+        point.setDeletedSeq(rec.getDeletedSeq() == null ? -1L : rec.getDeletedSeq());
+        point.setDeliveredSeq(JooqSupport.longOrZero(rec.getDeliveredSeq()));
         return point;
+    }
+
+    private enum SeqColumn {
+        READ,
+        MAX,
+        DELIVERED
     }
 
     private static List<SeqEntry> sortedEntries(Map<SyncKey, Long> compacted) {

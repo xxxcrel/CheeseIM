@@ -1,17 +1,18 @@
 package com.cheeseocean.im.postmaster.mutation;
 
+import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
@@ -22,12 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -41,11 +41,10 @@ class MessageMutationServiceImplTest {
     void revokeShouldReturnDistinctNumericErrorCodesAcrossFailureModes() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        ConversationControlEventRepository outbox = mock(ConversationControlEventRepository.class);
         ConversationPermissionService permissionService = mock(ConversationPermissionService.class);
 
         MessageMutationServiceImpl service = new MessageMutationServiceImpl(
-                historyRepo, 120L, membership, outbox, new ObjectMapper(), null);
+                historyRepo, 120L, membership);
 
         // 1. 参数缺失 -> 1001
         MessageMutationResult invalid = service.revoke(" ", "s:u1:u2", "srv-1", null);
@@ -93,19 +92,16 @@ class MessageMutationServiceImplTest {
         when(historyRepo.upsertMutation(any())).thenReturn(null);
         MessageMutationResult conflict = service.revoke("u1", "s:u1:u2", "srv-4", null);
         assertEquals(ErrorCode.MESSAGE_MUTATION_CONFLICT.getCode(), conflict.getErrorCode());
-
-        verify(outbox, never()).appendPartitioned(any());
     }
 
     @Test
     void syncShouldValidatePermissionAndReturnTypedSuccessOrRejection() {
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        ConversationControlEventRepository outbox = mock(ConversationControlEventRepository.class);
         ConversationPermissionService permissionService = mock(ConversationPermissionService.class);
 
         MessageMutationServiceImpl service = new MessageMutationServiceImpl(
-                historyRepo, 120L, membership, outbox, new ObjectMapper(), null);
+                historyRepo, 120L, membership);
         ReflectionTestUtils.setField(service, "conversationPermissionService", permissionService);
 
         MessageMutationSyncResult invalid = service.sync("", "s:u1:u2", 0L, null, 20);
@@ -126,8 +122,9 @@ class MessageMutationServiceImplTest {
         doc.setTargetSenderId("u1");
         doc.setMutationVersion(100L);
         doc.setCreatedAt(Instant.ofEpochMilli(500L));
-        when(historyRepo.findMutationsAfter(eq("s:u1:u2"), any(), any(), anyInt()))
-                .thenReturn(List.of(doc));
+        when(historyRepo.findMutationsAfterAuthorized(eq("s:u1:u2"), any(), any(), anyInt(), eq(0L), eq(null)))
+                .thenReturn(new MessageHistoryRepository.MutationScanSlice(
+                        List.of(doc), Instant.ofEpochMilli(500L), "srv-1:REVOKED", false));
 
         MessageMutationSyncResult ok = service.sync("u1", "s:u1:u2", 0L, null, 20);
         assertTrue(ok.isSuccess());
@@ -135,6 +132,47 @@ class MessageMutationServiceImplTest {
         assertEquals(1, ok.getMutations().size());
         assertEquals(500L, ok.getNextCreatedAt());
         assertEquals("srv-1:REVOKED", ok.getNextMutationId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void syncShouldPassMinSeqAndCappedVisibleVersionRangesAndAdvanceCursorOverFilteredRows() {
+        MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
+        GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
+        ConversationPermissionService permissionService = mock(ConversationPermissionService.class);
+
+        MessageMutationServiceImpl service = new MessageMutationServiceImpl(
+                historyRepo, 120L, membership);
+        ReflectionTestUtils.setField(service, "conversationPermissionService", permissionService);
+
+        Group group = new Group();
+        group.setGroupId("crew");
+        group.setMembershipVersion(12L);
+        when(membership.loadGroup("crew")).thenReturn(group);
+
+        // 成员在 V10 入群，拥有 minSeq=50 与开放区间 [10, MAX)，应封顶为 [10, 13)。
+        PermissionCheckResult perm = PermissionCheckResult.allow(
+                50L, List.of(new MemberVersionRange(10L, Long.MAX_VALUE)));
+        when(permissionService.check(any())).thenReturn(perm);
+
+        when(historyRepo.findMutationsAfterAuthorized(
+                eq("g:crew"), any(), any(), anyInt(), anyLong(), any()))
+                .thenReturn(new MessageHistoryRepository.MutationScanSlice(
+                        List.of(), Instant.ofEpochMilli(999L), "srv-v5:REVOKED", true));
+
+        MessageMutationSyncResult res = service.sync("u-new", "g:crew", 0L, "", 20);
+        assertTrue(res.isSuccess());
+        assertTrue(res.getMutations().isEmpty());
+        assertEquals(999L, res.getNextCreatedAt());
+        assertEquals("srv-v5:REVOKED", res.getNextMutationId());
+        assertTrue(res.isHasMore());
+
+        ArgumentCaptor<List<MemberVersionRange>> rangesCaptor = ArgumentCaptor.forClass(List.class);
+        org.mockito.Mockito.verify(historyRepo).findMutationsAfterAuthorized(
+                eq("g:crew"), eq(Instant.EPOCH), eq(""), eq(20), eq(50L), rangesCaptor.capture());
+        assertEquals(1, rangesCaptor.getValue().size());
+        assertEquals(10L, rangesCaptor.getValue().get(0).getJoinedVersion());
+        assertEquals(13L, rangesCaptor.getValue().get(0).getLeftVersionExclusive());
     }
 
     private static MessageIdMapping mapping(String serverMsgId, String conversationId, String senderId, long sendTime) {

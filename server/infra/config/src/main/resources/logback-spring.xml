@@ -12,9 +12,8 @@
       postbook.log        名录账簿（用户、好友、群、会话与权限）
       postdepot.log       包裹仓（媒体对象存储与异步加工）
       postoffice.log      WebSocket/TCP 长连接网关
-      postmaster.log      消息路由 + seq 分配 + 历史落库
-      postman.log         纯内网在线直推投递
-      postbox.log         独立离线信箱推送
+      postmaster.log      消息路由 + seq 分配 + 历史落库 + 在线直推
+      postman.log         独立离线推送
       common.log          公共框架（common-core 基础设施）
 
   滚动策略：按日期 + 单文件最大 128 MB，保留最近 30 天，单模块总上限 2 GB。
@@ -149,20 +148,6 @@
             </encoder>
         </appender>
 
-        <appender name="POSTBOX_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-            <file>${LOG_HOME}/postbox.log</file>
-            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-                <fileNamePattern>${LOG_HOME}/archive/postbox.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-                <maxFileSize>${MAX_SIZE}</maxFileSize>
-                <maxHistory>${MAX_HISTORY}</maxHistory>
-                <totalSizeCap>${TOTAL_SIZE_CAP}</totalSizeCap>
-            </rollingPolicy>
-            <encoder>
-                <pattern>${FILE_PATTERN}</pattern>
-                <charset>UTF-8</charset>
-            </encoder>
-        </appender>
-
         <appender name="OPS_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
             <file>${LOG_HOME}/ops.log</file>
             <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
@@ -213,10 +198,6 @@
 
         <logger name="postman" level="INFO" additivity="true">
             <appender-ref ref="POSTMAN_FILE"/>
-        </logger>
-
-        <logger name="postbox" level="INFO" additivity="true">
-            <appender-ref ref="POSTBOX_FILE"/>
         </logger>
 
         <logger name="ops" level="INFO" additivity="true">

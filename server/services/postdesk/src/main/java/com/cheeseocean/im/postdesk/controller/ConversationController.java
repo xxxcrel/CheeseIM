@@ -6,6 +6,7 @@ import com.cheeseocean.im.postdesk.model.request.AckReadSeqRequest;
 import com.cheeseocean.im.postdesk.model.request.GetConversationRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
+import com.cheeseocean.im.postdesk.model.request.PendingSendStatusRequest;
 import com.cheeseocean.im.postdesk.model.request.PullMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.RevokeMessageRequest;
 import com.cheeseocean.im.postdesk.model.request.SetConversationsRequest;
@@ -21,6 +22,7 @@ import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
 import com.cheeseocean.im.postdesk.model.response.MessageMutationSyncResponse;
 import com.cheeseocean.im.postdesk.model.response.MessageMutationResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusResponse;
 import jakarta.validation.Valid;
 import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
@@ -184,6 +186,14 @@ public class ConversationController {
             @PathVariable String conversationId,
             @Valid @RequestBody RevokeMessageRequest request) {
         return conversationFacade.revokeMessage(session, conversationId, request);
+    }
+
+    @PostMapping("/{conversationId}/send-status")
+    public PendingSendStatusResponse checkPendingSendStatus(
+            SessionPrincipal session,
+            @PathVariable String conversationId,
+            @Valid @RequestBody PendingSendStatusRequest request) {
+        return conversationFacade.checkPendingSendStatus(session, conversationId, request);
     }
 
     @GetMapping("/{conversationId}/messages")

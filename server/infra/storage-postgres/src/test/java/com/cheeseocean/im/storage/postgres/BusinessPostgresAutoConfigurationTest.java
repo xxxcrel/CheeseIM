@@ -7,11 +7,9 @@ import com.cheeseocean.im.common.api.enums.MessageSource;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
 import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationSequenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
@@ -29,7 +27,6 @@ import com.cheeseocean.im.common.core.history.HistoryCommitStatus;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.sequence.conversation.ConversationSeqAllocator;
 import com.cheeseocean.im.storage.jdbc.business.JdbcStorageRetentionCleaner;
 import com.cheeseocean.im.storage.jdbc.config.BusinessJdbcContext;
@@ -60,16 +57,14 @@ class BusinessPostgresAutoConfigurationTest {
             .withBean(ObjectMapper.class, ObjectMapper::new);
 
     @Test
-    void shouldNotActivateForDefaultMongoOrMysql() {
-        contextRunner.run(context -> {
-            assertThat(context).doesNotHaveBean(UserRepository.class);
-            assertThat(context).doesNotHaveBean(PersistenceTransactionExecutor.class);
-            assertThat(context).doesNotHaveBean(BusinessPostgresAutoConfiguration.DATA_SOURCE_BEAN);
-        });
-
+    void shouldNotActivateWhenBusinessDomainDisabled() {
         contextRunner
-                .withPropertyValues("cheeseim.storage.type=mysql")
-                .run(context -> assertThat(context).doesNotHaveBean(UserRepository.class));
+                .withPropertyValues("cheeseim.storage.enabled-domains=none")
+                .run(context -> {
+                    assertThat(context).doesNotHaveBean(UserRepository.class);
+                    assertThat(context).doesNotHaveBean(PersistenceTransactionExecutor.class);
+                    assertThat(context).doesNotHaveBean(BusinessPostgresAutoConfiguration.DATA_SOURCE_BEAN);
+                });
     }
 
     @Test
@@ -101,10 +96,7 @@ class BusinessPostgresAutoConfigurationTest {
                     assertThat(context).hasSingleBean(UserConversationRepository.class);
                     assertThat(context).hasSingleBean(ConversationDeliveryPreferenceRepository.class);
                     assertThat(context).hasSingleBean(UserConversationSyncPointRepository.class);
-                    assertThat(context).hasSingleBean(DeviceConversationDeliveryRepository.class);
-                    assertThat(context).hasSingleBean(GroupFanoutJobStore.class);
                     assertThat(context).hasSingleBean(ConversationVersionLogRepository.class);
-                    assertThat(context).hasSingleBean(ConversationControlEventRepository.class);
                     assertThat(context).hasSingleBean(JdbcStorageRetentionCleaner.class);
                     assertThat(context.getBean(JdbcStorageRetentionCleaner.class).hasHistoryRepository()).isTrue();
                     assertThat(context).hasSingleBean(MessageHistoryRepository.class);

@@ -14,21 +14,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class StorageEngineTypeTest {
 
     @Test
-    void resolveShouldUseGlobalStorageTypeAndDefaultToMongo() {
+    void resolveShouldUseGlobalStorageTypeAndDefaultToPostgres() {
         MockEnvironment empty = new MockEnvironment();
-        assertThat(StorageEngineType.resolve(empty)).isEqualTo(StorageEngineType.MONGO);
-        assertThat(StorageEngineType.resolve(empty, StorageDomain.HISTORY)).isEqualTo(StorageEngineType.MONGO);
-        assertThat(StorageEngineType.resolve(empty, StorageDomain.BUSINESS)).isEqualTo(StorageEngineType.MONGO);
+        assertThat(StorageEngineType.resolve(empty)).isEqualTo(StorageEngineType.POSTGRES);
+        assertThat(StorageEngineType.resolve(empty, StorageDomain.HISTORY)).isEqualTo(StorageEngineType.POSTGRES);
+        assertThat(StorageEngineType.resolve(empty, StorageDomain.BUSINESS)).isEqualTo(StorageEngineType.POSTGRES);
 
         MockEnvironment globalPg = new MockEnvironment()
                 .withProperty("cheeseim.storage.type", "postgres");
         assertThat(StorageEngineType.resolve(globalPg)).isEqualTo(StorageEngineType.POSTGRES);
         assertThat(StorageEngineType.resolve(globalPg, StorageDomain.HISTORY)).isEqualTo(StorageEngineType.POSTGRES);
         assertThat(StorageEngineType.resolve(globalPg, StorageDomain.BUSINESS)).isEqualTo(StorageEngineType.POSTGRES);
-
-        MockEnvironment globalMysql = new MockEnvironment()
-                .withProperty("cheeseim.storage.type", "mysql");
-        assertThat(StorageEngineType.resolve(globalMysql)).isEqualTo(StorageEngineType.MYSQL);
     }
 
     @Test

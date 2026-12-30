@@ -23,13 +23,12 @@ import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.util.ConversationIdUtil;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,9 +91,7 @@ class IngressCanonicalBatchTest {
         expectedEnsure.setConversationType(ChatType.PRIVATE.getCode());
         expectedEnsure.setTriggerSeq(1L);
         verify(f.conversations).ensureSingleChatConversations(List.of(expectedEnsure));
-        verify(f.state).advanceUserMaxSeq("A", "s:A:B", 1L, 1L, List.of());
-        verify(f.state).advanceUserMaxSeq("B", "s:A:B", 1L, 1L, List.of(1L));
-        verify(f.state, never()).advanceUserMaxSeq(anyString(), eq("n:B"), anyLong(), anyLong(), anyList());
+        verify(f.state).setConversationMaxSeq("s:A:B", 1L);
 
         f.listener.onMessage(ordered(!reverse,
                 message("chat", ChatType.PRIVATE, "A", "B", false),
@@ -118,7 +115,7 @@ class IngressCanonicalBatchTest {
         assertEquals(f.historyOwners(), f.deliveryOwners());
         assertEquals(1L, toA.getSeq());
         assertEquals(1L, toB.getSeq());
-        verifyNoInteractions(f.conversations, f.state, f.writer);
+        verifyNoInteractions(f.conversations, f.state);
     }
 
     @ParameterizedTest
@@ -135,7 +132,6 @@ class IngressCanonicalBatchTest {
         assertEquals(expected, f.historyOwners());
         assertEquals(expected, f.fanoutOwners());
         assertEquals(2, f.fanouts.size());
-        assertTrue(f.fanouts.stream().allMatch(GroupFanoutEvent::isCreateConversation));
         assertTrue(f.fanouts.stream().allMatch(event -> event.getMembershipVersion() == 7L));
         verify(f.membership).checkSendPermissions("crew", List.of("A"));
         verify(f.membership, never()).loadGroupMembers(anyString());
@@ -145,24 +141,15 @@ class IngressCanonicalBatchTest {
         page.setUserIds(List.of("A", "B"));
         when(f.membership.loadGroupMembersPage(eq("crew"), eq(7L), anyLong(), anyString(), anyString(), anyInt()))
                 .thenReturn(page);
-        MessageProducer spyProducer = org.mockito.Mockito.spy(new MessageProducer(f.queue, f.mapper, 786432));
+        MessageProducer spyProducer = org.mockito.Mockito.spy(new MessageProducer(f.queue, f.mapper, f.deliveryDispatcher, 786432));
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
-                f.mapper, f.membership, f.planner, spyProducer, f.state, f.writer,
-                mock(GroupFanoutJobStore.class), 200, 60);
-        ReflectionTestUtils.setField(worker, "conversationService", f.conversations);
+                f.mapper, f.membership, f.planner, spyProducer, f.state, 200);
         f.fanouts.forEach(worker::handle);
-        org.mockito.InOrder fanoutOrder = org.mockito.Mockito.inOrder(f.state, spyProducer);
-        List<String> expectedConvOrder = reverse ? List.of("ng:crew", "g:crew") : List.of("g:crew", "ng:crew");
-        for (String convId : expectedConvOrder) {
-            verify(f.conversations).ensureGroupChatConversations("crew", convId, List.of("A", "B"), 1L);
-            fanoutOrder.verify(f.state).advanceUserMaxSeqBatch(List.of(
-                    new ConversationStateStore.UserMaxSeqAdvance("A", convId, 1L, 1L, List.of()),
-                    new ConversationStateStore.UserMaxSeqAdvance("B", convId, 1L, 1L, List.of(1L))));
-            fanoutOrder.verify(spyProducer).publishForTargets(anyList(), anyList());
-            verify(f.writer).enqueue("B", convId, 1L);
-        }
+        verify(spyProducer, times(2)).publishForTargets(anyList(), anyList());
         assertEquals(4, f.deliveries.size());
-        assertTrue(f.deliveries.stream().allMatch(delivery -> delivery.key().equals("g:crew:" + delivery.payload().getReceiverId())));
+        assertTrue(f.deliveries.stream().allMatch(delivery ->
+                "crew".equals(delivery.payload().getGroupId())
+                        && ("A".equals(delivery.payload().getReceiverId()) || "B".equals(delivery.payload().getReceiverId()))));
         assertEquals(List.of(1L, 1L, 1L, 1L), f.deliveries.stream().map(delivery -> delivery.payload().getSeq()).toList());
     }
 
@@ -179,8 +166,6 @@ class IngressCanonicalBatchTest {
         assertEquals(Map.of("flagged-private", "n:B", "pure-notification", "n:B", "later-private", "n:B"), f.historyOwners());
         assertEquals(List.of(1L, 2L, 3L), f.deliveries.stream().map(delivery -> delivery.payload().getSeq()).toList());
         // 保留已有 options.notification 对状态更新的分流，不由首条 PRIVATE 决定纯 NOTIFICATION 的语义。
-        verify(f.state).advanceUserMaxSeq("A", "n:B", 2L, 2L, List.of());
-        verify(f.state).advanceUserMaxSeq("B", "n:B", 2L, 2L, List.of(2L));
         verify(f.state, times(1)).setConversationMaxSeq(eq("n:B"), anyLong());
         verifyNoInteractions(f.conversations);
     }
@@ -190,7 +175,7 @@ class IngressCanonicalBatchTest {
         Fixture f = new Fixture();
         Message first = message("first", ChatType.PRIVATE, "A", "B", false);
         Message second = message("second", ChatType.PRIVATE, "A", "B", false);
-        f.failTopic = TopicNames.DELIVERY;
+        f.failTopic = "delivery";
         f.failKey = "s:A:B";
         f.failAfterMatching = 1;
 
@@ -206,8 +191,7 @@ class IngressCanonicalBatchTest {
 
         assertEquals(List.of(1L, 1L, 2L), f.deliveries.stream().map(delivery -> delivery.payload().getSeq()).toList());
         assertEquals(2L, f.historyRepo.committedMaxSeq("s:A:B"));
-        verify(f.state, times(2)).advanceUserMaxSeq("A", "s:A:B", 2L, 1L, List.of());
-        verify(f.state, times(2)).advanceUserMaxSeq("B", "s:A:B", 2L, 1L, List.of(1L, 2L));
+        verify(f.state, times(2)).setConversationMaxSeq("s:A:B", 2L);
     }
 
     @Test
@@ -238,7 +222,7 @@ class IngressCanonicalBatchTest {
         Message chat = message("chat", ChatType.PRIVATE, "A", "B", false);
         Message notification = message("notification", ChatType.NOTIFICATION, "A", "B", true);
         Message unvisited = message("unvisited", ChatType.NOTIFICATION, "B", "A", true);
-        f.failTopic = failure.equals("history") ? "history-commit" : TopicNames.DELIVERY;
+        f.failTopic = failure.equals("history") ? "history-commit" : "delivery";
         f.failKey = "n:B";
 
         assertThrows(IllegalStateException.class, () -> f.listener.onMessage(List.of(chat, notification, unvisited)));
@@ -293,8 +277,6 @@ class IngressCanonicalBatchTest {
         assertEquals(2L, f.historyRepo.committedMaxSeq("ng:crew"));
         assertEquals(1L, f.historyRepo.committedMaxSeq("g:crew"));
         assertEquals(2, f.fanouts.stream().filter(event -> event.getJobId().equals(acknowledged.getJobId())).count());
-        assertTrue(f.fanouts.stream().filter(event -> event.getConversationId().equals("ng:crew"))
-                .allMatch(GroupFanoutEvent::isCreateConversation));
         assertEquals(Map.of("group-chat", "g:crew", "notice-1", "ng:crew", "notice-2", "ng:crew"), f.fanoutOwners());
     }
 
@@ -535,7 +517,7 @@ class IngressCanonicalBatchTest {
         conflictingB.setContent("changed-b".getBytes());
         Message msgC = message("msg-c", ChatType.PRIVATE, "C", "D", false);
 
-        f.failTopic = failureStage.equals("history") ? "history-commit" : TopicNames.DELIVERY;
+        f.failTopic = failureStage.equals("history") ? "history-commit" : "delivery";
         f.failKey = "s:A:B";
 
         RuntimeException systemFailure = assertThrows(
@@ -650,10 +632,10 @@ class IngressCanonicalBatchTest {
     private static class Fixture {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
+        final OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         final ConversationService conversations = mock(ConversationService.class);
         final ConversationStateStore state = mock(ConversationStateStore.class);
-        final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final InMemoryHistoryRepo historyRepo = spy(new InMemoryHistoryRepo(this));
         final GroupFanoutPlanner planner = new GroupFanoutPlanner(200, 1, 524288);
         final List<HistoryCommitResult> histories = new ArrayList<>();
@@ -695,14 +677,67 @@ class IngressCanonicalBatchTest {
                 return null;
             }).when(queue).send(anyString(), anyString(), any(byte[].class));
             doAnswer(call -> {
-                List<KeyedMessage<byte[]>> batch = call.getArgument(1);
-                for (KeyedMessage<byte[]> entry : batch) {
-                    failIfRequested(TopicNames.DELIVERY, entry.key());
-                    deliveries.add(new KeyedMessage<>(entry.key(), QueueMessageMapper.parse(entry.payload())));
+                List<Message> batch = call.getArgument(0);
+                for (Message msg : batch) {
+                    String key = msg.getConversationId();
+                    if (key == null || key.isBlank()) {
+                        key = msg.getChatType() == ChatType.NOTIFICATION
+                                ? (msg.getGroupId() != null && !msg.getGroupId().isBlank()
+                                        ? "ng:" + msg.getGroupId()
+                                        : "n:" + msg.getReceiverId())
+                                : (msg.getGroupId() != null && !msg.getGroupId().isBlank()
+                                        ? "g:" + msg.getGroupId()
+                                        : null);
+                    }
+                    if (msg.getChatType() == ChatType.GROUP) {
+                        key = key + ":" + msg.getReceiverId();
+                    }
+                    failIfRequested("delivery", key);
+                    deliveries.add(new KeyedMessage<>(key, msg));
                 }
                 publications++;
                 return null;
-            }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+            }).when(deliveryDispatcher).deliverBatchAsync(anyList());
+            doAnswer(call -> {
+                List<Message> templates = call.getArgument(0);
+                List<String> memberIds = call.getArgument(1);
+                for (Message template : templates) {
+                    for (String memberId : memberIds) {
+                        Message msg = new Message();
+                        msg.setServerMsgId(template.getServerMsgId());
+                        msg.setClientMsgId(template.getClientMsgId());
+                        msg.setSenderId(template.getSenderId());
+                        msg.setGroupId(template.getGroupId());
+                        msg.setConversationId(template.getConversationId());
+                        msg.setChatType(template.getChatType());
+                        msg.setContentType(template.getContentType());
+                        msg.setContent(template.getContent());
+                        msg.setSeq(template.getSeq());
+                        msg.setSendTime(template.getSendTime());
+                        msg.setMembershipVersion(template.getMembershipVersion());
+                        msg.setGatewayRecvAtMs(template.getGatewayRecvAtMs());
+                        msg.setOptions(template.getOptions());
+                        msg.setReceiverId(memberId);
+                        String key = msg.getConversationId();
+                        if (key == null || key.isBlank()) {
+                            key = msg.getChatType() == ChatType.NOTIFICATION
+                                    ? (msg.getGroupId() != null && !msg.getGroupId().isBlank()
+                                            ? "ng:" + msg.getGroupId()
+                                            : "n:" + msg.getReceiverId())
+                                    : (msg.getGroupId() != null && !msg.getGroupId().isBlank()
+                                            ? "g:" + msg.getGroupId()
+                                            : null);
+                        }
+                        if (msg.getChatType() == ChatType.GROUP) {
+                            key = key + ":" + msg.getReceiverId();
+                        }
+                        failIfRequested("delivery", key);
+                        deliveries.add(new KeyedMessage<>(key, msg));
+                    }
+                }
+                publications++;
+                return null;
+            }).when(deliveryDispatcher).deliverGroupBatch(anyList(), anyList());
             doAnswer(call -> {
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
                 for (KeyedMessage<byte[]> entry : batch) {
@@ -715,8 +750,8 @@ class IngressCanonicalBatchTest {
                 return null;
             }).when(queue).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
             listener = new IngressEventListener(
-                    new IngressPostCommitFanoutCoordinator(new MessageProducer(queue, mapper, 786432), planner),
-                    membership, new DefaultMessagePolicyEngine(), state, writer, historyRepo, false);
+                    new IngressPostCommitFanoutCoordinator(new MessageProducer(queue, mapper, deliveryDispatcher, 786432), planner),
+                    membership, new DefaultMessagePolicyEngine(), state, historyRepo, false);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);
         }
 

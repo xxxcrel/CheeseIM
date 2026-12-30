@@ -18,8 +18,13 @@ import {
   type MediaTypeName,
   type MediaUploadInput,
   type MediaVariantName,
+  type MessageMutationRecord,
+  type MessageMutationSyncCursor,
+  type MessageMutationSyncResult,
   type MessageRecord,
   type OnlineDeviceRecord,
+  type PendingSendStatusItem,
+  type PendingSendStatusResult,
   PlatformType,
   type ReadSnapshot,
   type ReadSnapshotPageResult,
@@ -521,6 +526,75 @@ export class CheeseHttpClient {
       token,
       { serverMsgId, reason },
     );
+  }
+
+  async syncConversationMutations(
+    token: string,
+    conversationId: string,
+    cursor: MessageMutationSyncCursor = { afterCreatedAt: 0, afterMutationId: "" },
+    limit = 100,
+  ): Promise<MessageMutationSyncResult> {
+    const params = new URLSearchParams({
+      afterCreatedAt: String(cursor.afterCreatedAt || 0),
+      limit: String(limit > 0 ? limit : 100),
+    });
+    if (cursor.afterMutationId) {
+      params.set("afterMutationId", cursor.afterMutationId);
+    }
+    const raw = await this.requestJson<{
+      mutations?: MessageMutationRecord[];
+      nextCreatedAt?: number;
+      nextMutationId?: string;
+      hasMore?: boolean;
+    }>(
+      "GET",
+      `/api/im/conversations/${encodeURIComponent(conversationId)}/mutations?${params.toString()}`,
+      token,
+    );
+    return {
+      mutations: (raw?.mutations ?? []).map((item) => ({
+        mutationId: item.mutationId ?? "",
+        conversationId: item.conversationId ?? conversationId,
+        serverMsgId: item.serverMsgId ?? "",
+        operatorUserId: item.operatorUserId ?? "",
+        operatorName: item.operatorName ?? "",
+        targetSenderId: item.targetSenderId ?? "",
+        targetSenderName: item.targetSenderName ?? "",
+        revokedAt: Number(item.revokedAt ?? 0),
+        mutationVersion: Number(item.mutationVersion ?? 0),
+        reason: item.reason,
+      })),
+      nextCreatedAt: Number(raw?.nextCreatedAt ?? cursor.afterCreatedAt ?? 0),
+      nextMutationId: raw?.nextMutationId ?? cursor.afterMutationId ?? "",
+      hasMore: Boolean(raw?.hasMore),
+    };
+  }
+
+  async checkPendingSendStatus(
+    token: string,
+    conversationId: string,
+    clientMsgIds: string[],
+  ): Promise<PendingSendStatusResult> {
+    const raw = await this.requestJson<{
+      conversationId?: string;
+      items?: PendingSendStatusItem[];
+    }>(
+      "POST",
+      `/api/im/conversations/${encodeURIComponent(conversationId)}/send-status`,
+      token,
+      { clientMsgIds },
+    );
+    return {
+      conversationId: raw?.conversationId ?? conversationId,
+      items: (raw?.items ?? []).map((item) => ({
+        clientMsgId: item.clientMsgId ?? "",
+        status: item.status,
+        serverMsgId: item.serverMsgId ?? "",
+        seq: Number(item.seq ?? 0),
+        errorCode: Number(item.errorCode ?? 0),
+        rejectedAt: Number(item.rejectedAt ?? 0),
+      })),
+    };
   }
 
   async syncControlEvents(
@@ -1307,6 +1381,7 @@ interface RawReadSnapshot {
   maxSeq?: number;
   unreadCount?: number;
   peerDeliveredSeq?: number;
+  peerReadSeq?: number;
 }
 
 function buildConversationIdsQuery(conversationIds?: string[]): string {
@@ -1327,6 +1402,7 @@ function mapReadSnapshot(raw: RawReadSnapshot): ReadSnapshot {
     maxSeq: raw.maxSeq ?? 0,
     unreadCount: raw.unreadCount ?? 0,
     peerDeliveredSeq: raw.peerDeliveredSeq ?? 0,
+    peerReadSeq: raw.peerReadSeq ?? 0,
   };
 }
 

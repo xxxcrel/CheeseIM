@@ -21,6 +21,12 @@ spring:
     redis:
       # Redis Cluster 不支持 SELECT，全仓固定使用 database 0，命名空间隔离依赖 key 前缀与 ACL。
       database: 0
+      lettuce:
+        pool:
+          enabled: ${REDIS_LETTUCE_POOL_ENABLED:true}
+          max-active: ${REDIS_LETTUCE_POOL_MAX_ACTIVE:32}
+          max-idle: ${REDIS_LETTUCE_POOL_MAX_IDLE:32}
+          min-idle: ${REDIS_LETTUCE_POOL_MIN_IDLE:8}
 
 management:
   endpoints:

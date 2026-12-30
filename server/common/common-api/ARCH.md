@@ -11,14 +11,14 @@
 
 | 包 | 内容 | 是否可变 |
 | --- | --- | --- |
-| `business/domain/` | 领域 POJO：User/Friendship/FriendRequest/Blacklist/Group/GroupMember/GroupRequest/Conversation 系列，以及 `ConversationControlEvent` | 频繁 |
+| `business/domain/` | 领域 POJO：User/Friendship/FriendRequest/Blacklist/Group/GroupMember/GroupRequest/Conversation 系列 | 频繁 |
 | `dto/message/` | `Message` + `MessageOptions` + `OfflinePushInfo`（1:1 映射 `ProtoMessage`）；`SendMessageResp` 含稳定错误码 | 与 proto 同步 |
 | `permission/` | 单聊与群发送权限聚合契约；群权限支持同群多 sender 批查 | 稳定 |
 | `message/` | `MessageSender`（发送受理）、`MessageHistoryQueryService`、`MessageMutationService` 等消息域契约 | 稳定 |
 | `dispatch/` | `OnlineDispatcher`（直推不可用时降级通道）与 `ControlNotificationDispatcher`（跨节点在线控制通知） | 稳定 |
 | `route/` | `OnlineRouteQueryService`（用户在线路由查询契约） | 稳定 |
 | `dto/dispatch/` | `DispatchPayload`（聊天消息或 typed `ServerEnvelope` 控制通知，含统一 deliveryId） | 稳定 |
-| `event/` | 活跃事件含 `OfflinePushEvent` / `GroupFanoutEvent` / `FriendRelationEvent`；`DeliveryEvent` / `ConversationSettingsEvent` / `UserSettingsEvent` 为无仓库内生产引用的兼容保留模型 | 删除公共模型前评估外部消费者 |
+| `event/` | `OfflinePushEvent`、`GroupFanoutEvent`、`FriendRelationEvent` 等 | 修改前核对生产者与消费者 |
 | `enums/` | `CommandType` `ChatType` `ContentType` `MessageStatus` `MessageSource` `PlatformType` `ConversationKind` `ConversationAction` `ConversationVersionOperation` `ReceiveOption` `DeliveryState` `SessionStatus` `ConnectionState` `DispatchResultCode` 等 | 稳定但会扩 |
 | `protocol/proto/` | `protoc` 生成的 Java 代码，**不要手改** | 不可手改 |
 | `proto/` | `message_protocol.proto` 源文件 | 改需评估 + 重生成 |
@@ -28,7 +28,7 @@
 - 客户端协议：`src/main/proto/message_protocol.proto`；内部队列协议：`src/main/proto/queue.proto`（含 `ProtoQueueMessage`），包 `cheeseim.protocol`。
 - 两个顶层 envelope：`ProtoClientEnvelope`（C→S）、`ProtoServerEnvelope`（S→C），均用 `oneof payload`。
 - Java `ServerEnvelope.of` 是控制通知进入 Dubbo 的统一边界，会把 `Map.of/List.of` 递归归一化为稳定集合实现；禁止绕过该入口把 JDK 内部 `CollSer` 带入严格序列化链路。
-- `CHAT_READ(33)` / `CHAT_REVOKE(34)` / `FORCE_LOGOUT(35)` / `CHAT_TYPING(36)` / `CHAT_DELIVERY(37)` 已有类型化 payload。`CHAT_DELIVERY` 仅适用于规范单聊（`s:<min>:<max>`），使用 `(userId, deviceId, conversationId) -> deliveredSeq` 高水位批量确认，网关 channel write 不代表客户端送达；群聊与通知不上报设备送达。
+- `CHAT_READ(33)` / `CHAT_REVOKE(34)` / `FORCE_LOGOUT(35)` / `CHAT_TYPING(36)` / `CHAT_DELIVERY(37)` 已有类型化 payload。`CHAT_DELIVERY` 仅适用于规范单聊（`s:<min>:<max>`），按连接校验设备身份，按 `(userId, conversationId)` 合并最高 `deliveredSeq`，网关 channel write 不代表客户端送达；群聊与通知不上报设备送达。
 - 控制面对外使用 HTTP JSON，内部使用 Dubbo POJO；同一 proto 中的 `ProtoConversation*`、
   `ProtoFriend*`、`ProtoGroupSummary` 定义跨语言字段语义，详见 `docs/PROTOCOL.md`。
 
@@ -50,7 +50,7 @@
 - 领域类全部 `Serializable` + Lombok `@Data`，**禁止 import `org.springframework.data.*`**（根 AGENTS 第 3 条）。
 - `Message.seq` 是 server-filled，客户端发送时留空。
 - `MessageOptions` 五位 `Boolean` 与 `ProtoMessageOptions` 1:1（`message_protocol.proto` 中原 tag 2/6/8 已 `reserved`）。
-- `needHistory/needOnlinePush/notification` 由 ingress 消费，`needUnreadCount` 由 `postmaster` 热未读与历史存储适配器（`storage-mongo` / `storage-jdbc`）冷重算执行，`needOfflinePush` 由发送管线覆写、`postman` 门控并由 `postbox` 执行离线推送。
+- `needHistory`、`needOnlinePush` 与 `notification` 影响入站处理。`postmaster` 根据 `needOfflinePush` 筛选离线推送事件，由 `postman` 消费。未读按会话可见水位差计算。
 - 枚举新值一律加在末尾，受 Protobuf 兼容性约束。
 - `KickoffCommand.connectionId` 存在时必须精确踢指定连接，消费方不得在目标缺失时降级扩大到 device/session/user。
 - `RouteSnapshot.platformId` 使用 `PlatformType.code`，用于跨节点 admission；禁止用展示名作为稳定策略字段。
@@ -60,11 +60,10 @@
 ## 5. 事件载荷不变量
 
 - `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage`、`gatewayRecvAtMs`、`membershipVersion` 与 `payloadFingerprint`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
-- 生产 delivery 队列携带 `ProtoQueueMessage`；普通群 fanout 已按成员重写 receiverId。
-  `DeliveryEvent` 旧 POJO 不代表当前队列载荷，空 targetUserIds 不构成运行时读扩散信号。
+- `TopicNames` 声明 `ingress`、`group-fanout`、`offlinepush`。在线投递由 `postmaster` 在历史提交后调用网关，普通群按成员页复用路由。
 - `OfflinePushEvent.sessionType` / `contentType` 暂用 `Integer`，是历史遗留，新增请保持一致。
 - `ReadStateService` 是所有已读入口的唯一共享契约；`ConversationSyncService.ackReadSeq` 暂保留兼容，新增入口禁止绕过前者复制推进逻辑。
-- `DeliveryStateService` 是设备送达 ACK 唯一共享契约；Redis Lua 单调推进热水位，Mongo write-behind 只保存聚合后的设备会话高水位。
+- `DeliveryStateService` 校验单聊送达 ACK，Redis Lua 推进 `d`，写后缓冲将合并水位写入 PostgreSQL 同步点的 `delivered_seq`。
 - `DispatchResultCode` 是 postoffice 与直连投递调用方共享的稳定分类；`SOCKET_WRITTEN` 只表示 ChannelFuture 成功，不能替代客户端 `CHAT_DELIVERY` ACK。
 - `GroupFanoutEvent` 是 postmaster ingress 到独立群扩散 worker 的内部队列契约，不属于客户端协议。
 - `GroupMembershipCommandService` 是成员关系唯一写契约；批变更返回单调 `membershipVersion`。
@@ -74,11 +73,11 @@
   `SetConversationRequest` 只更新已有授权视图；`CONVERSATION_ACCESS_DENIED(1201)` 由 HTTP 映射 403，不改 proto 字段。
 - `GroupMessageSendPermissionService` 是群发送权限唯一共享契约；`GroupSendPermissionCode` 使用稳定 code，禁止退化为字符串原因或 ordinal。
 - `MessageMutationService` 是撤回入口唯一共享契约；撤回不改写 `message_block`，历史读取必须 merge `message_mutation`。
-- `ConversationControlEvent` 是已读、撤回的可靠控制事件载荷；业务侧只 append，`common-core` 负责 Mongo outbox 的 cursor、claim 与交付状态，客户端可按 cursor 补齐。输入中不属于可靠事件，只使用 Redis 短 TTL 状态和在线尽力通知。
+- 控制通知尽力在线直推。已读与单聊送达从快照恢复，撤回按会话拉取变更，待确认发送通过 `send-status` 核对。输入中状态按短 TTL 过期。
 
 ## 6. 改动评估 checklist
 
 - [ ] 改 proto 后 `./gradlew :common-api:generateProto`？
 - [ ] 改领域对象字段名后所有 `Converter` / Mapper 同步？
 - [ ] 持久化/wire 枚举新增值后 `fromCode` 分支覆盖 + protos int32 兼容？纯展示/本地枚举是否仍未被误用为 code？
-- [ ] 改事件结构后 `postoffice` / `postmaster` / `postman` / `postbox` 生产与消费方对齐？
+- [ ] 改事件结构后 `postoffice` / `postmaster` / `postman` 生产与消费方对齐？

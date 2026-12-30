@@ -131,9 +131,6 @@ default_partitions_for_topic() {
     ingress|group-fanout|offlinepush)
       echo "64"
       ;;
-    delivery)
-      echo "128"
-      ;;
     *)
       echo "12"
       ;;

@@ -45,10 +45,10 @@ CheeseIM 的 TCP 与 WebSocket 长连接协议统一使用 Protobuf envelope。�
 | `chat_send_ack` | broker 已可靠接收消息的 ACK；`accepted_state=CHAT_SEND_BROKER_ACCEPTED`，不代表历史已持久化或接收设备已送达。 |
 | `chat_message` | 服务端投递给客户端的消息。 |
 | `error` | 协议或业务错误。 |
-| `chat_read_notify` | 已读高水位变更通知。通过 control-event outbox 可靠补偿，客户端可按 cursor 补齐。 |
-| `chat_revoke_notify` | 撤回 mutation 通知。通过 control-event outbox 可靠补偿，历史查询仍以 mutation overlay 为准。 |
+| `chat_read_notify` | 尽力通知已读进度，离线端查询 `read-snapshots`。 |
+| `chat_revoke_notify` | 尽力通知撤回，离线端按会话拉取 `mutations`。 |
 | `chat_typing_notify` | 输入中通知。短 TTL 瞬时状态，不触发离线推送；到期即失效。 |
-| `chat_delivery_notify` | 接收设备送达高水位变化；单聊发送方可据此派生 `seq <= delivered_seq` 已送达。 |
+| `chat_delivery_notify` | 接收账号的单聊送达高水位变化；单聊发送方可据此派生 `seq <= delivered_seq` 已送达。 |
 | `force_logout` | 强制下线通知，含 reason/session/device/occurred_at。 |
 | `server_goaway` | 网关节点优雅排空通知（`CommandType.SERVER_GOAWAY(38)`），含 reason 与建议重连抖动区间；客户端收到后应主动切换并重连其他健康网关节点。 |
 
@@ -121,11 +121,11 @@ TCP 与 WebSocket 网关统一通过 `GatewayErrorMapper` 输出公共业务数�
 
 - 客户端不能自增或信任本地 seq，最终 seq 由 `postmaster` 分配。
 - 客户端发送消息后应以 `chat_send_ack.accepted_state` 判断 broker 接入结果；该 ACK 不能冒充设备送达。
-- 客户端成功解析并写入本地单聊消息（规范 `s:<min>:<max>`）后，按 `(userId, deviceId, conversationId)` 合并最大 seq，再发送 `chat_delivery_ack`；服务端在单槽 `uc:s`（字段 `d:<deviceId>`）经 Redis Lua 单调推进并批量异步持久化。群聊（`g:`）与通知（`n:`/`ng:`）不上报 `chat_delivery_ack`，网关收到非单聊送达请求时直接返回 `INVALID_PARAM`。
+- 客户端成功解析并写入本地单聊消息（规范 `s:<min>:<max>`）后，按 `(userId, deviceId, conversationId)` 合并最大 seq，再发送 `chat_delivery_ack`；服务端按用户与会话合并最大值，经 Redis Lua 推进 `uc:s` 的 `d` 字段，异步写入 `im_user_conversation_sync_point.delivered_seq`。群聊（`g:`）与通知（`n:`/`ng:`）不上报 `chat_delivery_ack`，网关收到非单聊送达请求时直接返回 `INVALID_PARAM`。
 - 历史补拉的回执范围由 SDK 决定。Go 打开会话读取历史不会补发设备送达。TS 的 `pullSeqRange` 仅在原登录会话仍有效时合并消息并对单聊收到的对端消息推进送达。
 - 网关 `Channel.write` 成功仅表示传输层接受写请求，不更新 deliveredSeq；只有客户端显式 `chat_delivery_ack` 才能推进单聊设备送达状态。
 - 历史同步通过 HTTP 会话同步接口按 seq range 拉取，不通过长连接补偿全部历史。
 - `chat_read` / `chat_revoke` / `chat_typing` 均为已上线的类型化控制命令；客户端必须使用对应 oneof，不得伪装成 `chat_message` 或 JSON 命令体；`chat_read` 是唯一已读入口。
-- 已读、撤回与 ACK 后群发送拒绝（`ControlEventType = 7` / 在线 `CHAT_RECV content_type = 7004`）均追加 `conversation_control_event`，离线端可经 HTTP control-events cursor 补齐；单聊送达（`chat_delivery_notify`）不写入 `conversation_control_event` outbox，改为 50ms 微批尽力在线直推，离线发件人通过 `/read-snapshots` 聚合返回的 `peerDeliveredSeq` 收敛最新水位；输入中仅使用 Redis 短 TTL 状态并尽力通知在线端，不进入可靠补偿。
+- 单聊送达按连接校验 `device_id`，服务端将多端确认合并为用户会话水位。离线端通过 `read-snapshots` 获取 `readSeq`、`peerReadSeq` 和 `peerDeliveredSeq`。撤回通过 `GET /api/im/conversations/{conversationId}/mutations` 增量获取。ACK 后群发送拒绝可在线收到 `CHAT_RECV content_type=7004`，发送方通过 `POST /api/im/conversations/{conversationId}/send-status` 核对结果。`control-events` 返回兼容空页。输入中只通知在线端。
 - TCP 与 WebSocket frame 默认最大 64 KiB；`CHAT_SEND` envelope body 同样默认 64 KiB。文本默认最大 16 KiB，自定义内容 64 KiB，富媒体 metadata 与其他内容 32 KiB，均可通过 `CHEESEIM_POSTOFFICE_*_MAX_FRAME_LENGTH` 和 `CHEESEIM_MESSAGE_MAX_*` 环境变量调整。
 - 已废弃 JSON 命令体和旧回执枚举等历史协议概念。

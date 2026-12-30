@@ -24,20 +24,16 @@ bash server/perf/tcp-1w/01-wsl-tune.sh
 
 ### 2.2 启动中间件
 
-- **两种模式共用（MongoDB `:27017` 或 PostgreSQL `:5432` + Redis `:6379`）**：
+- 两种模式均需 PostgreSQL（`:5432`）和 Redis（`:6379`）。
   ```bash
-  # MongoDB（默认）
-  docker compose -f distro/docker/docker-compose.e2e.yml up -d
-  mongosh mongodb://127.0.0.1:27017/cheese_im distro/mongo/ensure-im-indexes.js
-
-  # PostgreSQL 17（零 MongoDB 模式）
+  # PostgreSQL 17
   psql "$POSTGRES_URI" -f distro/postgres/schema-business.sql -f distro/postgres/schema-history.sql
   psql "$POSTGRES_URI" -c "ANALYZE;"
   # 启动与压测时传 CHEESEIM_STORAGE_TYPE=postgres CHEESEIM_POSTGRES_URL=jdbc:postgresql://127.0.0.1:5432/cheese_im
   ```
 - **仅微服务模式额外需要（Consul `:8500` + Kafka `:9092`）**：
   - Consul 单机多服务需设置 `limits.http_max_conns_per_client = 4000`。
-  - Kafka 预建 8 个主题（4 主主题 + 4 DLT，12 分区、单机 RF=1）：
+  - Kafka 预建 6 个主题（3 主主题 + 3 DLT，12 分区、单机 RF=1）：
     ```bash
     ./distro/create-im-topics.sh \
       --bootstrap-server 127.0.0.1:9092 \
@@ -95,6 +91,6 @@ bash server/perf/tcp-1w/03-start-microservices.sh stop
 - `deliveryAckPending` 记录断开连接后仍未收到终态响应的请求数。拒绝和未决均不能计为成功，总错误数仍包含所有服务错误。
 - `prom-before-*.txt` / `prom-after-*.txt` — 各模块 Prometheus 快照。
 - `sys-sample.log` — 每 5s 的 `ss -s`、内存与进程 CPU/RSS 曲线。
-- `storage-conservation.txt` — 消息用例的存储核账，纯心跳除外。PostgreSQL 依赖 `psql` 与 `jq`，除 `im_message_history` / `im_message_id_mapping` 外，群批次额外核对 `im_device_conversation_delivery` 零行约束及 `im_user_conversation_sync_point` / `im_group_member` 已读与成员授权一致性，单聊保留 `im_device_conversation_delivery` 校验。缺依赖、查询失败、历史与映射或状态核对不符均返回非零。独立复查执行 `bash server/perf/tcp-1w/verify-postgres.sh <summary.json>`，按相同环境变量指定库。
+- `storage-conservation.txt` 记录持久消息核账。`verify-postgres.sh` 用 `psql` 与 `jq` 对照历史、消息映射及用户会话同步点。单聊核对 `delivered_seq` 聚合进度，群聊核对正送达水位行数为零及已读边界。逐设备实收需对照压测器收件记录。
 
 扩展至 5w / 10w 时，通过 `--local-ips`（或 `LOCAL_IPS="127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5"`）启用多源 IP 绑定；20w / 30w / 50w 集群阶梯需采用多压测机分布式拉起并按 [CAPACITY_PLAN.md](../CAPACITY_PLAN.md) 合并稳态核账，禁止在 `bootstrap-all` 或 `standalone` 形态强压超过 10w 单网关上限。

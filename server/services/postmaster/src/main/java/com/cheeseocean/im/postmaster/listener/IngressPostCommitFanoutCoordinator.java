@@ -83,8 +83,7 @@ public class IngressPostCommitFanoutCoordinator {
             String conversationId,
             List<Message> groupMessages,
             GroupTypeEnum groupType,
-            long membershipVersion,
-            boolean createConversation) {
+            long membershipVersion) {
         Message sample = groupMessages == null || groupMessages.isEmpty() ? null : groupMessages.get(0);
         if (groupId == null || groupId.isBlank()) {
             log.warn("event=group_delivery_skipped_missing_group_id serverMsgId={}",
@@ -104,7 +103,7 @@ public class IngressPostCommitFanoutCoordinator {
         String fanoutKey = groupFanoutPlanner.fanoutKey(groupId);
         for (List<Message> jobMessages : groupFanoutPlanner.partitionMessages(groupMessages)) {
             target.add(new KeyedMessage<>(fanoutKey, buildGroupFanoutEvent(
-                    groupId, conversationId, jobMessages, membershipVersion, createConversation)));
+                    groupId, conversationId, jobMessages, membershipVersion)));
         }
     }
 
@@ -152,14 +151,11 @@ public class IngressPostCommitFanoutCoordinator {
             String groupId,
             String conversationId,
             List<Message> groupMessages,
-            long membershipVersion,
-            boolean createConversation) {
+            long membershipVersion) {
         GroupFanoutEvent event = new GroupFanoutEvent();
         event.setJobId(groupFanoutJobId(groupId, conversationId, membershipVersion, groupMessages));
         event.setGroupId(groupId);
         event.setConversationId(conversationId);
-        // 群视图创建责任与 seq=1 解耦，由会话视图就绪态决定并在 fanout worker 全部成员页完成后收敛。
-        event.setCreateConversation(createConversation);
         event.setMembershipVersion(membershipVersion);
         event.setMessages(groupMessages);
         return event;

@@ -1,7 +1,6 @@
 package com.cheeseocean.im.infra.state.route;
 
 import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
-import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
@@ -48,8 +47,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private static final Logger logger = CommonLoggers.POSTOFFICE;
 
     private static final Duration DEFAULT_ROUTE_TTL = Duration.ofSeconds(600);
-    private static final long DEFAULT_LOCAL_CACHE_TTL_MS = 2_000L;
-    private static final int DEFAULT_LOCAL_CACHE_MAX_ENTRIES = 200_000;
     private static final String ROUTE_PREFIX = "route:";
     private static final String HEARTBEAT_PREFIX = "heartbeat:";
     private static final String CONNECTION_PREFIX = "connection:";
@@ -58,8 +55,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
     private final ObjectMapper objectMapper;
     private final Duration routeTtl;
     private final LongSupplier currentTimeMillis;
-    private final long localCacheTtlMs;
-    private final BoundedLocalCache<String, List<RouteSnapshot>> localRouteCache;
 
     private final DefaultRedisScript<Long> registerScript;
     private final DefaultRedisScript<Long> registerSessionScript;
@@ -85,27 +80,10 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
             ObjectMapper objectMapper,
             Duration routeTtl,
             LongSupplier currentTimeMillis) {
-        this(redisTemplate, objectMapper, routeTtl, currentTimeMillis,
-                DEFAULT_LOCAL_CACHE_TTL_MS, DEFAULT_LOCAL_CACHE_MAX_ENTRIES);
-    }
-
-    /**
-     * 创建带进程内短 TTL 正向路由缓存的 Redis 在线路由服务。
-     * {@code localCacheTtlMs <= 0} 时禁用本地缓存。
-     */
-    public RedisOnlineRouteService(
-            StringRedisTemplate redisTemplate,
-            ObjectMapper objectMapper,
-            Duration routeTtl,
-            LongSupplier currentTimeMillis,
-            long localCacheTtlMs,
-            int localCacheMaxEntries) {
         this.redisTemplate = Objects.requireNonNull(redisTemplate, "redisTemplate");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper");
         this.routeTtl = Objects.requireNonNull(routeTtl, "routeTtl");
         this.currentTimeMillis = Objects.requireNonNull(currentTimeMillis, "currentTimeMillis");
-        this.localCacheTtlMs = Math.max(0L, localCacheTtlMs);
-        this.localRouteCache = new BoundedLocalCache<>(Math.max(1, localCacheMaxEntries));
         this.registerScript = new DefaultRedisScript<>(registerLua(), Long.class);
         this.registerSessionScript = new DefaultRedisScript<>(registerSessionLua(), Long.class);
         this.refreshGuardedScript = new DefaultRedisScript<>(refreshGuardedLua(), Long.class);
@@ -156,7 +134,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 String.valueOf(routeTtl.toSeconds()),
                 Objects.toString(snapshot.getConnectionId(), ""));
         registerSessionIndex(snapshot, routeJson);
-        localRouteCache.invalidate(userId);
     }
 
     @Override
@@ -230,7 +207,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
                 Objects.toString(connectionId, ""));
         if (Long.valueOf(1L).equals(removed)) {
             unregisterSessionIndex(snapshot, connectionId);
-            localRouteCache.invalidate(userId);
         }
     }
 
@@ -248,60 +224,6 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         if (userIds == null || userIds.isEmpty()) {
             return Map.of();
         }
-        long now = currentTimeMillis.getAsLong();
-        boolean cacheEnabled = localCacheTtlMs > 0L;
-        List<String> missedUserIds = new ArrayList<>(userIds.size());
-        List<String> missedKeys = new ArrayList<>(userIds.size());
-        Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();
-        for (String userId : userIds) {
-            if (userId == null || userId.isBlank() || result.containsKey(userId)) {
-                continue;
-            }
-            if (cacheEnabled) {
-                List<RouteSnapshot> cached = localRouteCache.getIfPresent(userId, now);
-                if (cached != null && !cached.isEmpty()) {
-                    result.put(userId, cached);
-                    continue;
-                }
-            }
-            result.put(userId, List.of());
-            missedUserIds.add(userId);
-            missedKeys.add(RedisKeys.onlineUser(userId));
-        }
-        if (missedKeys.isEmpty()) {
-            return result;
-        }
-        if (missedKeys.size() == 1) {
-            String userId = missedUserIds.get(0);
-            List<RouteSnapshot> routes = findByUser(userId);
-            List<RouteSnapshot> immutable = routes.isEmpty() ? List.of() : List.copyOf(routes);
-            if (cacheEnabled && !immutable.isEmpty()) {
-                localRouteCache.put(userId, immutable, localCacheTtlMs, now);
-            }
-            result.put(userId, immutable);
-            return result;
-        }
-        List<Map<String, String>> rawHashes = RedisClusterSafeBatchExecutor.executeHashGetAlls(redisTemplate, missedKeys);
-        for (int i = 0; i < missedUserIds.size(); i++) {
-            String userId = missedUserIds.get(i);
-            Map<String, String> entries = i < rawHashes.size() ? rawHashes.get(i) : Map.of();
-            List<RouteSnapshot> parsed = parseUserRoutes(userId, entries, true);
-            List<RouteSnapshot> immutable = parsed.isEmpty() ? List.of() : List.copyOf(parsed);
-            if (cacheEnabled && !immutable.isEmpty()) {
-                localRouteCache.put(userId, immutable, localCacheTtlMs, now);
-            }
-            result.put(userId, immutable);
-        }
-        return result;
-    }
-
-    @Override
-    public Map<String, List<RouteSnapshot>> findByUsersFresh(Collection<String> userIds) {
-        if (userIds == null || userIds.isEmpty()) {
-            return Map.of();
-        }
-        long now = currentTimeMillis.getAsLong();
-        boolean cacheEnabled = localCacheTtlMs > 0L;
         List<String> uniqueUserIds = new ArrayList<>(userIds.size());
         List<String> keys = new ArrayList<>(userIds.size());
         Map<String, List<RouteSnapshot>> result = new LinkedHashMap<>();
@@ -319,13 +241,7 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
         if (keys.size() == 1) {
             String userId = uniqueUserIds.get(0);
             List<RouteSnapshot> routes = findByUser(userId);
-            List<RouteSnapshot> immutable = routes.isEmpty() ? List.of() : List.copyOf(routes);
-            if (cacheEnabled && !immutable.isEmpty()) {
-                localRouteCache.put(userId, immutable, localCacheTtlMs, now);
-            } else {
-                localRouteCache.invalidate(userId);
-            }
-            result.put(userId, immutable);
+            result.put(userId, routes.isEmpty() ? List.of() : List.copyOf(routes));
             return result;
         }
         List<Map<String, String>> rawHashes = RedisClusterSafeBatchExecutor.executeHashGetAlls(redisTemplate, keys);
@@ -333,27 +249,9 @@ public class RedisOnlineRouteService implements OnlineRouteService, OnlineRouteH
             String userId = uniqueUserIds.get(i);
             Map<String, String> entries = i < rawHashes.size() ? rawHashes.get(i) : Map.of();
             List<RouteSnapshot> parsed = parseUserRoutes(userId, entries, true);
-            List<RouteSnapshot> immutable = parsed.isEmpty() ? List.of() : List.copyOf(parsed);
-            if (cacheEnabled && !immutable.isEmpty()) {
-                localRouteCache.put(userId, immutable, localCacheTtlMs, now);
-            } else {
-                localRouteCache.invalidate(userId);
-            }
-            result.put(userId, immutable);
+            result.put(userId, parsed.isEmpty() ? List.of() : List.copyOf(parsed));
         }
         return result;
-    }
-
-    @Override
-    public void invalidateLocalRoutes(Collection<String> userIds) {
-        if (userIds == null || userIds.isEmpty()) {
-            return;
-        }
-        for (String userId : userIds) {
-            if (userId != null && !userId.isBlank()) {
-                localRouteCache.invalidate(userId);
-            }
-        }
     }
 
     private List<RouteSnapshot> parseUserRoutes(String userId, Map<?, ?> entries, boolean asyncCleanupStale) {

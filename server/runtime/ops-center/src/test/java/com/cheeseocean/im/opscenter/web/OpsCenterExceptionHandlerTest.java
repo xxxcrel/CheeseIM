@@ -174,7 +174,7 @@ class OpsCenterExceptionHandlerTest {
         Map<String, Object> lag = lagService.snapshotLag();
         assertEquals(true, lag.get("kafkaAvailable"));
         List<Map<String, Object>> groups = (List<Map<String, Object>>) lag.get("groups");
-        assertEquals(4, groups.size());
+        assertEquals(3, groups.size());
         for (Map<String, Object> group : groups) {
             assertEquals(ErrorCode.SERVICE_UNAVAILABLE.getCode(), group.get("errorCode"));
             assertFalse(String.valueOf(group.get("error")).contains("secret-credential"));

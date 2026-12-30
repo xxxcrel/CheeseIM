@@ -19,7 +19,7 @@ APPS = ROOT / "apps"
 LOGS = ROOT / "logs/launcher"
 MODES = ("all-in-one", "standard", "cluster")
 SERVICES = {"postbook": 19085, "postdepot": 19086, "postmaster": 19081,
-            "postbox": 19082, "postman": 19083, "postoffice": 19080, "postdesk": 19079}
+            "postman": 19082, "postoffice": 19080, "postdesk": 19079}
 CLIENTS = {"web": "CheeseWeb", "box": "CheeseBox", "desk": "CheeseDesk"}
 HTTP = build_opener(ProxyHandler({}))
 

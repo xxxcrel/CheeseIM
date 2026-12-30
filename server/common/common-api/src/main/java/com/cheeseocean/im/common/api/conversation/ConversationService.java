@@ -84,20 +84,6 @@ public interface ConversationService {
     Set<String> ensureSingleChatConversations(List<EnsureSingleConversationRequest> requests);
 
     /**
-     * 按触发消息序号为普通群成员页幂等补建群会话视图（旧消息重放不复活已删除会话）。
-     *
-     * <p>{@code triggerSeq} 必须严格大于 0；显式建群与新增成员的初始视图维护收口在
-     * {@code postbook} 群成员领域事务内，不经本消息驱动契约绕过。</p>
-     *
-     * @return 本页全部成员均确认拥有会话视图时返回 {@code true}
-     */
-    boolean ensureGroupChatConversations(
-            String groupId,
-            String conversationId,
-            List<String> userIds,
-            long triggerSeq);
-
-    /**
      * 批量设置会话配置。
      */
     void setConversations(List<String> userIds, SetConversationRequest request);

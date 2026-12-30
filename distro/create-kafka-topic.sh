@@ -76,7 +76,7 @@ Environment overrides:
 
 Examples:
   ./distro/create-kafka-topic.sh im.ingress
-  ./distro/create-kafka-topic.sh im.delivery --partitions 6 --bootstrap-server localhost:29092
+  ./distro/create-kafka-topic.sh ingress --partitions 6 --bootstrap-server localhost:29092
 EOF
 }
 

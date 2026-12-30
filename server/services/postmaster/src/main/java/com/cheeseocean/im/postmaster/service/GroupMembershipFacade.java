@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postmaster.service;
 
+import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
 import com.cheeseocean.im.common.api.group.GroupMemberPage;
@@ -54,6 +55,11 @@ public class GroupMembershipFacade {
     /** 查询群成员 userId 列表，供群扩散或成员校验按 groupId 读取。 */
     public List<String> loadGroupMembers(String groupId) {
         return requireQueryService().queryGroupMembers(groupId);
+    }
+
+    /** 查询群资料（含当前成员关系版本）。 */
+    public Group loadGroup(String groupId) {
+        return requireQueryService().queryGroup(groupId);
     }
 
     /** 供 fanout worker 使用的稳定 keyset 分页入口。 */

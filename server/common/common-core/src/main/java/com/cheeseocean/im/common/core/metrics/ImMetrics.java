@@ -370,12 +370,12 @@ public final class ImMetrics {
     }
 
     /**
-     * 记录 postman 按目标网关节点维度的直推结果与耗时，用于快速定位劣化网关节点。
+     * 记录 postmaster 按目标网关节点维度的直推结果与耗时，用于快速定位劣化网关节点。
      */
-    public static void postmanPushByTarget(String targetNode, String result, long startedAtNanos) {
+    public static void postmasterPushByTarget(String targetNode, String result, long startedAtNanos) {
         String safeNode = targetNode == null || targetNode.isBlank() ? "unknown" : targetNode;
-        count("cheeseim.postman.push.by_target", "target_node", safeNode, "result", result);
-        Timer.builder("cheeseim.postman.push.by_target.latency")
+        count("cheeseim.postmaster.push.by_target", "target_node", safeNode, "result", result);
+        Timer.builder("cheeseim.postmaster.push.by_target.latency")
                 .tags("target_node", safeNode, "result", result)
                 .serviceLevelObjectives(STAGE_SLO_BUCKETS)
                 .register(Metrics.globalRegistry)

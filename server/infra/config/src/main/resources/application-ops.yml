@@ -34,6 +34,3 @@ cheeseim:
         max-query-records: ${CHEESEIM_DLT_MAX_QUERY_RECORDS:100}
         poll-timeout-millis: ${CHEESEIM_DLT_POLL_TIMEOUT_MILLIS:3000}
         lease-millis: ${CHEESEIM_DLT_OPERATION_LEASE_MILLIS:60000}
-  delivery:
-    group-fanout:
-      completed-retention-seconds: ${CHEESEIM_DELIVERY_GROUP_FANOUT_COMPLETED_RETENTION_SECONDS:691200}

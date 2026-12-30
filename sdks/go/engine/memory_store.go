@@ -23,6 +23,7 @@ type MemoryStore struct {
 	controlWatermarks   map[string]controlWatermark
 	pendingDeliveryAcks map[string]PendingDeliveryAck
 	tombstones          map[string]RevokeTombstone
+	mutationCursors     map[string]sdktypes.MessageMutationSyncCursor
 	conversationCursor  sdktypes.ConversationSyncCursor
 	controlCursor       int64
 }
@@ -36,6 +37,7 @@ func NewMemoryStore() *MemoryStore {
 		controlWatermarks:   make(map[string]controlWatermark),
 		pendingDeliveryAcks: make(map[string]PendingDeliveryAck),
 		tombstones:          make(map[string]RevokeTombstone),
+		mutationCursors:     make(map[string]sdktypes.MessageMutationSyncCursor),
 	}
 }
 
@@ -386,6 +388,22 @@ func (s *MemoryStore) GetControlEventCursor() (int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.controlCursor, nil
+}
+
+func (s *MemoryStore) GetMutationCursor(conversationID string) (sdktypes.MessageMutationSyncCursor, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mutationCursors[conversationID], nil
+}
+
+func (s *MemoryStore) SetMutationCursor(conversationID string, cursor sdktypes.MessageMutationSyncCursor) error {
+	if conversationID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mutationCursors[conversationID] = cursor
+	return nil
 }
 
 func (s *MemoryStore) ApplyControlEventPage(

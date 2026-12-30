@@ -4,9 +4,12 @@ import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.PendingSendStatusItem;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.MessagePreviewType;
 import com.cheeseocean.im.common.api.enums.MessageStatus;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.message.AttachmentAccessInfo;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.permission.ConversationPermissionRequest;
@@ -17,11 +20,14 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.MessagePullBudget;
 import com.cheeseocean.im.common.core.history.MessageSlotSnapshotSupport;
 import com.cheeseocean.im.common.core.history.model.AttachmentMetadata;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
-import lombok.RequiredArgsConstructor;
+import com.cheeseocean.im.common.core.store.rejection.SendRejectionStore;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -30,6 +36,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -42,7 +49,6 @@ import java.util.Set;
  */
 @Service
 @DubboService
-@RequiredArgsConstructor
 public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryService {
 
     private static final int DEFAULT_HISTORY_LIMIT = 50;
@@ -50,13 +56,42 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
     static final int DEFAULT_PULL_LIMIT = 100;
     static final int MAX_PULL_LIMIT = 200;
     private static final int MAX_BATCH_UNREAD_RANGES = 50;
+    static final int MAX_TOTAL_BATCH_UNREAD_RANGES = 500;
     private static final int MAX_BATCH_ATTACHMENTS = 50;
+    private static final int MAX_PENDING_SEND_STATUS_IDS = 500;
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final MessagePreviewResolver messagePreviewResolver;
+    private final SendRejectionStore sendRejectionStore;
 
     @DubboReference(check = false)
     private ConversationPermissionService conversationPermissionService;
+
+    @Autowired
+    public MessageHistoryQueryServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            MessagePreviewResolver messagePreviewResolver,
+            ObjectProvider<SendRejectionStore> sendRejectionStoreProvider) {
+        this(
+                messageHistoryRepository,
+                messagePreviewResolver,
+                sendRejectionStoreProvider == null ? null : sendRejectionStoreProvider.getIfAvailable());
+    }
+
+    public MessageHistoryQueryServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            MessagePreviewResolver messagePreviewResolver) {
+        this(messageHistoryRepository, messagePreviewResolver, (SendRejectionStore) null);
+    }
+
+    public MessageHistoryQueryServiceImpl(
+            MessageHistoryRepository messageHistoryRepository,
+            MessagePreviewResolver messagePreviewResolver,
+            SendRejectionStore sendRejectionStore) {
+        this.messageHistoryRepository = messageHistoryRepository;
+        this.messagePreviewResolver = messagePreviewResolver;
+        this.sendRejectionStore = sendRejectionStore;
+    }
 
     /**
      * 读取最近一页历史消息。
@@ -238,80 +273,6 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
     }
 
     @Override
-    public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
-    }
-
-    @Override
-    public long countUnreadMessages(
-            String conversationId,
-            String readerUserId,
-            long afterSeq,
-            long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (conversationId == null || conversationId.isBlank()
-                || readerUserId == null || readerUserId.isBlank()
-                || upToSeq <= afterSeq) {
-            return 0L;
-        }
-        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
-            return 0L;
-        }
-        long count = visibleVersionRanges == null
-                ? messageHistoryRepository.countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq)
-                : messageHistoryRepository.countUnreadMessages(
-                        conversationId, readerUserId, afterSeq, upToSeq, visibleVersionRanges);
-        return Math.max(0L, count);
-    }
-
-    @Override
-    public Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
-        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
-            return Map.of();
-        }
-        int limit = Math.min(ranges.size(), MAX_BATCH_UNREAD_RANGES);
-        List<SeqRangeRequest> bounded = ranges.size() > limit ? ranges.subList(0, limit) : ranges;
-        Map<String, Long> results = new LinkedHashMap<>(bounded.size());
-        List<SeqRangeRequest> validRanges = new ArrayList<>(bounded.size());
-        for (SeqRangeRequest range : bounded) {
-            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
-                continue;
-            }
-            results.putIfAbsent(range.getConversationId(), 0L);
-            if (range.getEndSeq() <= range.getBeginSeq()) {
-                continue;
-            }
-            if (range.getVisibleVersionRanges() != null && range.getVisibleVersionRanges().isEmpty()) {
-                continue;
-            }
-            validRanges.add(range);
-        }
-        if (validRanges.isEmpty()) {
-            return results;
-        }
-        if (validRanges.size() == 1) {
-            SeqRangeRequest single = validRanges.get(0);
-            results.put(
-                    single.getConversationId(),
-                    countUnreadMessages(
-                            single.getConversationId(),
-                            readerUserId,
-                            single.getBeginSeq(),
-                            single.getEndSeq(),
-                            single.getVisibleVersionRanges()));
-            return results;
-        }
-        Map<String, Long> repoBatch = messageHistoryRepository.countUnreadMessagesBatch(readerUserId, validRanges);
-        if (repoBatch != null) {
-            for (SeqRangeRequest range : validRanges) {
-                Long count = repoBatch.get(range.getConversationId());
-                results.put(range.getConversationId(), count == null ? 0L : Math.max(0L, count));
-            }
-        }
-        return results;
-    }
-
-    @Override
     public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
         if (conversationId == null || conversationId.isBlank()) {
             return 0L;
@@ -327,9 +288,96 @@ public class MessageHistoryQueryServiceImpl implements MessageHistoryQueryServic
         if (requests == null || requests.isEmpty()) {
             return Map.of();
         }
-        int limit = Math.min(requests.size(), MAX_BATCH_UNREAD_RANGES);
-        List<SeqRangeRequest> bounded = requests.size() > limit ? requests.subList(0, limit) : requests;
-        return messageHistoryRepository.findMaxPersistedSeqBatch(bounded);
+        if (requests.size() > MAX_TOTAL_BATCH_UNREAD_RANGES) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_PARAM,
+                    "Batch max persisted seq query exceeds maximum size: " + MAX_TOTAL_BATCH_UNREAD_RANGES);
+        }
+        if (requests.size() <= MAX_BATCH_UNREAD_RANGES) {
+            Map<String, Long> single = messageHistoryRepository.findMaxPersistedSeqBatch(requests);
+            return single == null ? Map.of() : single;
+        }
+        Map<String, Long> merged = new LinkedHashMap<>(requests.size());
+        for (int start = 0; start < requests.size(); start += MAX_BATCH_UNREAD_RANGES) {
+            int end = Math.min(start + MAX_BATCH_UNREAD_RANGES, requests.size());
+            Map<String, Long> chunkResult = messageHistoryRepository.findMaxPersistedSeqBatch(requests.subList(start, end));
+            if (chunkResult != null && !chunkResult.isEmpty()) {
+                merged.putAll(chunkResult);
+            }
+        }
+        return merged;
+    }
+
+    @Override
+    public List<PendingSendStatusItem> checkPendingSendStatus(
+            String senderId,
+            String conversationId,
+            List<String> clientMsgIds) {
+        if (senderId == null || senderId.isBlank()
+                || conversationId == null || conversationId.isBlank()
+                || clientMsgIds == null || clientMsgIds.isEmpty()) {
+            return List.of();
+        }
+        Set<String> uniqueIds = new LinkedHashSet<>(clientMsgIds.size());
+        for (String clientMsgId : clientMsgIds) {
+            if (clientMsgId != null && !clientMsgId.isBlank()) {
+                uniqueIds.add(clientMsgId);
+            }
+        }
+        if (uniqueIds.isEmpty()) {
+            return List.of();
+        }
+        if (uniqueIds.size() > MAX_PENDING_SEND_STATUS_IDS) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_PARAM,
+                    "Pending send status query exceeds maximum size: " + MAX_PENDING_SEND_STATUS_IDS);
+        }
+        List<MessageHistoryRepository.ClientMessageIdentity> identities = new ArrayList<>(uniqueIds.size());
+        for (String clientMsgId : uniqueIds) {
+            identities.add(new MessageHistoryRepository.ClientMessageIdentity(conversationId, senderId, clientMsgId));
+        }
+        Map<MessageHistoryRepository.ClientMessageIdentity, MessageIdMapping> mappings =
+                messageHistoryRepository.findMappingsByClientIdentities(identities);
+        List<String> unresolvedIds = new ArrayList<>();
+        for (String clientMsgId : uniqueIds) {
+            MessageHistoryRepository.ClientMessageIdentity identity =
+                    new MessageHistoryRepository.ClientMessageIdentity(conversationId, senderId, clientMsgId);
+            if (mappings == null || !mappings.containsKey(identity)) {
+                unresolvedIds.add(clientMsgId);
+            }
+        }
+        Map<String, SendRejectionStore.RejectionRecord> rejections = Map.of();
+        if (!unresolvedIds.isEmpty() && sendRejectionStore != null) {
+            Map<String, SendRejectionStore.RejectionRecord> loaded =
+                    sendRejectionStore.findRejections(senderId, conversationId, unresolvedIds);
+            if (loaded != null) {
+                rejections = loaded;
+            }
+        }
+        List<PendingSendStatusItem> results = new ArrayList<>(uniqueIds.size());
+        for (String clientMsgId : uniqueIds) {
+            MessageHistoryRepository.ClientMessageIdentity identity =
+                    new MessageHistoryRepository.ClientMessageIdentity(conversationId, senderId, clientMsgId);
+            MessageIdMapping mapping = mappings == null ? null : mappings.get(identity);
+            if (mapping != null) {
+                results.add(PendingSendStatusItem.committed(
+                        clientMsgId,
+                        mapping.getServerMsgId(),
+                        mapping.getSeq() == null ? 0L : mapping.getSeq()));
+                continue;
+            }
+            SendRejectionStore.RejectionRecord rejection = rejections.get(clientMsgId);
+            if (rejection != null) {
+                results.add(PendingSendStatusItem.rejected(
+                        clientMsgId,
+                        rejection.serverMsgId(),
+                        rejection.errorCode(),
+                        rejection.rejectedAt()));
+                continue;
+            }
+            results.add(PendingSendStatusItem.pending(clientMsgId));
+        }
+        return results;
     }
 
     private int effectiveHistoryLimit(int limit) {

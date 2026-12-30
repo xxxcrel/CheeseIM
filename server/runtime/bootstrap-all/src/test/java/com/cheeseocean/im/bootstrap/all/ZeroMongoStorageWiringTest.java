@@ -1,6 +1,5 @@
 package com.cheeseocean.im.bootstrap.all;
 
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
@@ -8,7 +7,6 @@ import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactio
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.common.core.storage.StorageHealthAutoConfiguration;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -24,8 +22,8 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 在包含 PostgreSQL runtimeOnly 适配器的真实类路径上，
- * 验证PostgreSQL 单存储模式能够零 MongoDB 启动并通过统一 {@code storage} 就绪探针。
+ * 在包含 {@code storage-postgres} 适配器的真实类路径上，
+ * 验证 PostgreSQL 单存储模式能够正常启动并通过统一 {@code storage} 就绪探针。
  *
  * @author xxxcrel
  */
@@ -137,8 +135,6 @@ class ZeroMongoStorageWiringTest {
         assertThat(context).hasSingleBean(UserRepository.class);
         assertThat(context).hasSingleBean(GroupMemberEpochRepository.class);
         assertThat(context).hasSingleBean(UserConversationSyncPointRepository.class);
-        assertThat(context).hasSingleBean(GroupFanoutJobStore.class);
-        assertThat(context).hasSingleBean(ConversationControlEventRepository.class);
         assertThat(context).hasSingleBean(DltRedriveAuditStore.class);
         assertThat(context).hasSingleBean(MessageHistoryRepository.class);
 

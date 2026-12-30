@@ -22,11 +22,11 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -89,7 +89,7 @@ class IngressP001AcceptanceTest {
         Fixture f = new Fixture(true);
         Message message = privateMsg("A", "u1", "u2");
         message.setGatewayRecvAtMs(1000L);
-        new MessageProducer(f.queue, new ObjectMapper(), 786432).publish("s:u1:u2", message);
+        new MessageProducer(f.queue, new ObjectMapper(), f.deliveryDispatcher, 786432).publish("s:u1:u2", message);
 
         assertEquals(1000L, f.deliveries.getFirst().payload().getGatewayRecvAtMs());
     }
@@ -103,7 +103,7 @@ class IngressP001AcceptanceTest {
 
         GroupFanoutEvent fanout = f.fanouts.getFirst();
         assertEquals(1000L, fanout.getMessages().getFirst().getGatewayRecvAtMs());
-        new MessageProducer(f.queue, new ObjectMapper(), 786432).publishForTargets(fanout.getMessages(), List.of(
+        new MessageProducer(f.queue, new ObjectMapper(), f.deliveryDispatcher, 786432).publishForTargets(fanout.getMessages(), List.of(
                 new KeyedMessage<>("g:group-1:u2", "u2"),
                 new KeyedMessage<>("g:group-1:u3", "u3")));
 
@@ -133,14 +133,12 @@ class IngressP001AcceptanceTest {
         assertEquals(2L, a.getSeq());
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
-        assertEquals(List.of(1L, 2L), f.unreadSeqsFor("u2", "s:u1:u2"));
         assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         assertEquals(3L, c.getSeq());
         assertEquals(List.of("B", "A", "C"), f.historyMsgIds());
         assertEquals(List.of("B", "A", "C"), f.deliveryMsgIds());
-        assertEquals(List.of(1L, 2L, 3L), f.unreadSeqsFor("u2", "s:u1:u2"));
     }
 
     @ParameterizedTest
@@ -164,7 +162,6 @@ class IngressP001AcceptanceTest {
         assertEquals(2L, a1.getSeq());
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
-        assertEquals(List.of(1L, 2L), f.unreadSeqsFor("u2", "s:u1:u2"));
     }
 
     @Test
@@ -187,12 +184,10 @@ class IngressP001AcceptanceTest {
         assertTrue(ex.isNonRetryable());
         assertEquals(List.of("B", "A"), f.historyMsgIds());
         assertEquals(List.of("B", "A"), f.deliveryMsgIds());
-        assertEquals(List.of(1L), f.unreadSeqsFor("u2", "s:u1:u2"));
         assertEquals(0L, f.historyRepo.committedSeq(c));
 
         f.listener.onMessage(List.of(c));
         assertEquals(List.of("B", "A", "C"), f.deliveryMsgIds());
-        assertEquals(List.of(1L), f.unreadSeqsFor("u6", "s:u5:u6"));
     }
 
     @Test
@@ -231,7 +226,7 @@ class IngressP001AcceptanceTest {
         Message conflictB = privateMsg("B", "u3", "u4", "tampered");
         Message c = privateMsg("C", "u5", "u6");
 
-        f.failTopic = stage.equals("history") ? "history-commit" : TopicNames.DELIVERY;
+        f.failTopic = stage.equals("history") ? "history-commit" : "delivery";
         f.failKey = "s:u1:u2";
 
         RuntimeException sysEx = assertThrows(
@@ -447,10 +442,10 @@ class IngressP001AcceptanceTest {
     private static final class Fixture {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
+        final OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         final ConversationService conversations = mock(ConversationService.class);
         final ConversationStateStore state = mock(ConversationStateStore.class);
-        final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final InMemoryHistoryRepo historyRepo = new InMemoryHistoryRepo(this);
         final GroupFanoutPlanner planner = new GroupFanoutPlanner(200, 50, 524288);
         final List<CommittedRecord> histories = new CopyOnWriteArrayList<>();
@@ -482,30 +477,9 @@ class IngressP001AcceptanceTest {
                 return res;
             });
             doAnswer(call -> {
-                String userId = call.getArgument(0);
-                String convId = call.getArgument(1);
-                @SuppressWarnings("unchecked")
-                List<Long> unread = call.getArgument(4);
-                recordUnread(userId, convId, unread);
-                return null;
-            }).when(state).advanceUserMaxSeq(anyString(), anyString(), anyLong(), anyLong(), anyList());
-            doAnswer(call -> {
-                @SuppressWarnings("unchecked")
-                List<ConversationStateStore.UserMaxSeqAdvance> advances = call.getArgument(0);
-                for (ConversationStateStore.UserMaxSeqAdvance adv : advances) {
-                    recordUnread(adv.userId(), adv.conversationId(), adv.unreadSeqs());
-                }
-                return null;
-            }).when(state).advanceUserMaxSeqBatch(anyList());
-            doAnswer(call -> {
                 String topic = call.getArgument(0);
                 byte[] payload = call.getArgument(2);
-                if (TopicNames.DELIVERY.equals(topic)) {
-                    String key = call.getArgument(1);
-                    failIfRequested(topic, key);
-                    deliveries.add(new KeyedMessage<>(key,
-                            QueueMessageMapper.parse(payload)));
-                } else if (TopicNames.GROUP_FANOUT.equals(topic)) {
+                if (TopicNames.GROUP_FANOUT.equals(topic)) {
                     GroupFanoutEvent event = mapper.readValue(payload, GroupFanoutEvent.class);
                     failIfRequested(topic, event.getConversationId());
                     fanouts.add(event);
@@ -514,14 +488,49 @@ class IngressP001AcceptanceTest {
             }).when(queue).send(anyString(), anyString(), any(byte[].class));
             doAnswer(call -> {
                 deliveryPublishCalls++;
-                List<KeyedMessage<byte[]>> batch = call.getArgument(1);
-                for (KeyedMessage<byte[]> entry : batch) {
-                    failIfRequested(TopicNames.DELIVERY, entry.key());
-                    deliveries.add(new KeyedMessage<>(entry.key(),
-                            QueueMessageMapper.parse(entry.payload())));
+                List<Message> batch = call.getArgument(0);
+                for (Message msg : batch) {
+                    failIfRequested("delivery", msg.getConversationId());
+                    deliveries.add(new KeyedMessage<>(msg.getConversationId(), msg));
                 }
                 return null;
-            }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+            }).when(deliveryDispatcher).deliverBatch(anyList());
+            doAnswer(call -> {
+                deliveryPublishCalls++;
+                List<Message> batch = call.getArgument(0);
+                for (Message msg : batch) {
+                    failIfRequested("delivery", msg.getConversationId());
+                    deliveries.add(new KeyedMessage<>(msg.getConversationId(), msg));
+                }
+                return null;
+            }).when(deliveryDispatcher).deliverBatchAsync(anyList());
+            doAnswer(call -> {
+                deliveryPublishCalls++;
+                List<Message> templates = call.getArgument(0);
+                List<String> memberIds = call.getArgument(1);
+                for (Message template : templates) {
+                    for (String memberId : memberIds) {
+                        Message copy = new Message();
+                        copy.setServerMsgId(template.getServerMsgId());
+                        copy.setClientMsgId(template.getClientMsgId());
+                        copy.setSenderId(template.getSenderId());
+                        copy.setGroupId(template.getGroupId());
+                        copy.setConversationId(template.getConversationId());
+                        copy.setChatType(template.getChatType());
+                        copy.setContentType(template.getContentType());
+                        copy.setContent(template.getContent());
+                        copy.setSeq(template.getSeq());
+                        copy.setSendTime(template.getSendTime());
+                        copy.setMembershipVersion(template.getMembershipVersion());
+                        copy.setGatewayRecvAtMs(template.getGatewayRecvAtMs());
+                        copy.setOptions(template.getOptions());
+                        copy.setReceiverId(memberId);
+                        failIfRequested("delivery", copy.getConversationId());
+                        deliveries.add(new KeyedMessage<>(copy.getConversationId(), copy));
+                    }
+                }
+                return null;
+            }).when(deliveryDispatcher).deliverGroupBatch(anyList(), anyList());
             doAnswer(call -> {
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
                 for (KeyedMessage<byte[]> entry : batch) {
@@ -534,11 +543,10 @@ class IngressP001AcceptanceTest {
 
             listener = new IngressEventListener(
                     new IngressPostCommitFanoutCoordinator(
-                            new MessageProducer(queue, new ObjectMapper(), 786432), planner),
+                            new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432), planner),
                     membership,
                     new DefaultMessagePolicyEngine(),
                     state,
-                    writer,
                     historyRepo,
                     crossConversationBatchEnabled);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);

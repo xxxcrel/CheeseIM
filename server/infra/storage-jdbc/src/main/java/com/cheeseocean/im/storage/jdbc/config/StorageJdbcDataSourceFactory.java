@@ -113,12 +113,10 @@ public final class StorageJdbcDataSourceFactory {
 
     private static final Pattern PG_STORAGE_PARAM_ALTER = Pattern.compile(
             "(?is)ALTER\\s+TABLE\\s+[\\w.]+\\s+SET\\s*\\([^;]+\\)\\s*;");
-    private static final Pattern MYSQL_TABLE_ENGINE_CLAUSE = Pattern.compile(
-            "(?i)\\)\\s*ENGINE\\s*=\\s*InnoDB[^;]*;");
 
     /**
-     * 在给定数据源上执行幂等建表脚本；真实 PostgreSQL/MySQL 原样执行权威 {@code distro/} DDL，
-     * 仅 H2 内存单测场景剥离 H2 不支持的引擎/HOT 存储参数子句。
+     * 在给定数据源上执行幂等建表脚本；真实 PostgreSQL 原样执行权威 {@code distro/} DDL，
+     * 仅 H2 内存单测场景剥离 H2 不支持的 HOT 存储参数子句。
      */
     public static void initializeSchema(DataSource dataSource, String schemaLocation) {
         ClassPathResource source = new ClassPathResource(schemaLocation);
@@ -129,7 +127,6 @@ public final class StorageJdbcDataSourceFactory {
         try {
             String rawSql = new String(source.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             String adapted = PG_STORAGE_PARAM_ALTER.matcher(rawSql).replaceAll("");
-            adapted = MYSQL_TABLE_ENGINE_CLAUSE.matcher(adapted).replaceAll(");");
             new ResourceDatabasePopulator(new ByteArrayResource(adapted.getBytes(StandardCharsets.UTF_8)))
                     .execute(dataSource);
         } catch (IOException ex) {
@@ -163,7 +160,7 @@ public final class StorageJdbcDataSourceFactory {
     /**
      * 构造绑定 Spring 事务上下文与异常翻译器的 jOOQ {@link DSLContext}。
      *
-     * <p>真实 PostgreSQL/MySQL 使用对应原生方言；H2 内存单测自动切换为 {@link SQLDialect#H2}
+     * <p>真实 PostgreSQL 使用原生方言；H2 内存单测自动切换为 {@link SQLDialect#H2}
      * 以支持标准 {@code MERGE INTO} 原子 upsert，不污染生产 SQL 渲染。</p>
      */
     public static DSLContext createDslContext(

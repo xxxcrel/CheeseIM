@@ -56,7 +56,7 @@ Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `che
 ## 4. 不变量
 
 - **HTTP Request/Response 只在本模块**，下层 Service 返回领域对象或基础结果（根 AGENTS 第 5 条）
-- Controller 不调 Mongo Repository（违反分层）
+- Controller 不直接调用存储 Repository（违反分层）
 - Controller 不做业务逻辑，业务逻辑在 Facade → Dubbo Service
 - `/api/**` 采用默认拒绝；禁止以“Controller 恰好声明了 `SessionPrincipal`”作为接口是否鉴权的开关
 - 应用限流是边缘防护后的第二道保护；不能替代 LB/Ingress 的连接、带宽、body 大小和 DDoS 限制

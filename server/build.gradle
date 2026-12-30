@@ -38,9 +38,8 @@ def historyBoundarySources = files(
         fileTree('services/postdesk/src/main/java') { include '**/*.java' },
         fileTree('services/postbook/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
-        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postdepot/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
@@ -65,16 +64,15 @@ tasks.register('verifyHistoryArchitectureBoundary') {
             if ((path.contains('/postdesk/src/main/java/')
                     || path.contains('/postbook/src/main/java/')
                     || path.contains('/postoffice/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
-                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
+                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postdepot/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
-                    && (text =~ /(?m)^\s*import\s+.*(storage\.mongo\.history\.document|storage\.(mongo|jdbc|postgres|mysql)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.|org\.jooq\.)/)) {
+                    && (text =~ /(?m)^\s*import\s+.*(storage\.(jdbc|postgres)\.|common\.core\.history\.document|org\.bson\.|org\.springframework\.jdbc\.|org\.jooq\.)/)) {
                 violations << "feature leaks history persistence type: ${source}"
             }
             if (path.contains('/common-core/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.storage\.(mongo|jdbc|postgres|mysql)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.storage\.(jdbc|postgres)\./) {
                 violations << "common-core depends back on storage adapter: ${source}"
             }
         }
@@ -92,9 +90,8 @@ def queueBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
         fileTree('infra/infra-queue/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
-        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postbook/src/main/java') { include '**/*.java' }
 )
 
@@ -112,15 +109,14 @@ tasks.register('verifyQueueArchitectureBoundary') {
                 violations << "common-core depends on queue implementation: ${source}"
             }
             if ((path.contains('/postoffice/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
-                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
+                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postbook/src/main/java/'))
                     && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.infra\.queue\./) {
                 violations << "feature imports queue implementation: ${source}"
             }
             if (path.contains('/infra-queue/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postoffice|postbox|postmaster|postman|postbook|postdesk|postdepot)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postoffice|postman|postmaster|postbook|postdesk|postdepot)\./) {
                 violations << "infra-queue depends back on feature: ${source}"
             }
         }
@@ -143,14 +139,13 @@ def businessStorageBoundarySources = files(
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
         fileTree('services/postdepot/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
 
 tasks.register('verifyBusinessStorageArchitectureBoundary') {
     group = 'verification'
-    description = '拒绝 common-core/feature 泄漏 business 存储适配器（Mongo/JDBC/PG/MySQL）或原生驱动，防止反向依赖。'
+    description = '拒绝 common-core/feature 泄漏 business 存储适配器（JDBC/PG）或原生驱动，防止反向依赖。'
     inputs.files(businessStorageBoundarySources)
     doLast { task ->
         def violations = []
@@ -166,10 +161,9 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/postoffice/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
                     || path.contains('/postdepot/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(mongo|jdbc|postgres|mysql)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc|org\.jooq|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
+                    && text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.storage\.(jdbc|postgres)|com\.cheeseocean\.im\.common\.core\.business\.mongo\.(document|impl)|org\.springframework\.jdbc|org\.jooq|com\.zaxxer\.hikari|org\.postgresql|com\.mysql)\./) {
                 violations << "feature imports business persistence type: ${source}"
             }
             if ((path.contains('/postdesk/src/main/java/')
@@ -177,18 +171,15 @@ tasks.register('verifyBusinessStorageArchitectureBoundary') {
                     || path.contains('/postoffice/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
                     || path.contains('/postdepot/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/'))
                     && (text =~ /(?m)^\s*import\s+org\.springframework\.transaction\./
                     || text =~ /(?m)^\s*@Transactional\b/)) {
                 violations << "feature bypasses PersistenceTransactionExecutor with Spring transaction API: ${source}"
             }
-            if ((path.contains('/storage-mongo/src/main/java/')
-                    || path.contains('/storage-jdbc/src/main/java/')
-                    || path.contains('/storage-postgres/src/main/java/')
-                    || path.contains('/storage-mysql/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postoffice|postmaster|postman|postbox|ops)\./) {
+            if ((path.contains('/storage-jdbc/src/main/java/')
+                    || path.contains('/storage-postgres/src/main/java/'))
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postoffice|postmaster|postman|ops)\./) {
                 violations << "storage adapter depends back on feature: ${source}"
             }
         }
@@ -212,7 +203,6 @@ def objectStorageBoundarySources = files(
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
         fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
         fileTree('services/postdepot/src/main/java') { include '**/*.java' },
         fileTree('runtime/ops-cli/src/main/java') { include '**/*.java' }
 )
@@ -236,7 +226,6 @@ tasks.register('verifyObjectStorageArchitectureBoundary') {
                     || path.contains('/postoffice/src/main/java/')
                     || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
                     || path.contains('/postdepot/src/main/java/')
                     || path.contains('/ops-cli/src/main/java/')
             if (featureSource
@@ -245,7 +234,7 @@ tasks.register('verifyObjectStorageArchitectureBoundary') {
             }
             if ((path.contains('/object-storage-local/src/main/java/')
                     || path.contains('/object-storage-s3/src/main/java/'))
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postoffice|postmaster|postman|postbox|ops)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postoffice|postmaster|postman|ops)\./) {
                 violations << "object-storage adapter depends back on feature: ${source}"
             }
         }
@@ -265,9 +254,8 @@ def stateBoundarySources = files(
         fileTree('services/postdesk/src/main/java') { include '**/*.java' },
         fileTree('services/postbook/src/main/java') { include '**/*.java' },
         fileTree('services/postdepot/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
-        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' }
 )
 
@@ -288,16 +276,15 @@ tasks.register('verifyStateArchitectureBoundary') {
             def featureSource = path.contains('/postdesk/src/main/java/')
                     || path.contains('/postbook/src/main/java/')
                     || path.contains('/postdepot/src/main/java/')
-                    || path.contains('/postbox/src/main/java/')
-                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postman/src/main/java/')
+                    || path.contains('/postmaster/src/main/java/')
                     || path.contains('/postoffice/src/main/java/')
             def importsStateAdapter = text =~ /(?m)^\s*import\s+(com\.cheeseocean\.im\.common\.core\.store\..*\.redis|com\.cheeseocean\.im\.infra\.state)\./
             if (featureSource && importsStateAdapter) {
                 violations << "feature imports state adapter: ${source}"
             }
             if (path.contains('/infra-state/src/main/java/')
-                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postbox|postmaster|postman|postoffice)\./) {
+                    && text =~ /(?m)^\s*import\s+com\.cheeseocean\.im\.(postdesk|postbook|postdepot|postman|postmaster|postoffice)\./) {
                 violations << "infra-state depends back on feature: ${source}"
             }
         }
@@ -360,7 +347,7 @@ tasks.register('verifyCodeConventions') {
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
     def adapterProjects = ['infra-queue', 'infra-state', 'storage-jdbc', 'storage-postgres', 'object-storage-local', 'object-storage-s3', 'ops-agent'] as Set
-    def serviceProjects = ['postdesk', 'postbook', 'postdepot', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
+    def serviceProjects = ['postdesk', 'postbook', 'postdepot', 'postoffice', 'postman', 'postmaster'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli', 'ops-center'] as Set
 
     def collectProjectDeps = { Project p, String configName ->
@@ -391,21 +378,9 @@ gradle.projectsEvaluated {
                 moduleDependencyGraphViolations << "adapter ${name} must not depend on service/runtime modules: ${forbidden}"
             }
             if (name == 'storage-jdbc') {
-                def bad = allDeps.findAll { it in ['storage-postgres', 'storage-mysql', 'storage-mongo'] }
+                def bad = allDeps.findAll { it == 'storage-postgres' }
                 if (!bad.isEmpty()) {
-                    moduleDependencyGraphViolations << "storage-jdbc must remain dialect/mongo agnostic: ${bad}"
-                }
-            }
-            if (name == 'storage-mongo') {
-                def bad = allDeps.findAll { it in ['storage-jdbc', 'storage-postgres', 'storage-mysql'] }
-                if (!bad.isEmpty()) {
-                    moduleDependencyGraphViolations << "mongo adapter ${name} must not depend on jdbc adapters: ${bad}"
-                }
-            }
-            if (name in ['storage-postgres', 'storage-mysql']) {
-                def bad = allDeps.findAll { it in ['storage-mongo', (name == 'storage-postgres' ? 'storage-mysql' : 'storage-postgres')] }
-                if (!bad.isEmpty()) {
-                    moduleDependencyGraphViolations << "dialect adapter ${name} must not depend on other storage adapters: ${bad}"
+                    moduleDependencyGraphViolations << "storage-jdbc must remain dialect agnostic: ${bad}"
                 }
             }
         }
@@ -451,10 +426,8 @@ tasks.register('verifyPackageOwnershipBoundary') {
                 'infra/config'              : 'com.cheeseocean.im.config',
                 'infra/infra-queue'         : 'com.cheeseocean.im.infra.queue',
                 'infra/infra-state'     : 'com.cheeseocean.im.infra.state',
-                'infra/storage-mongo'   : 'com.cheeseocean.im.storage.mongo',
                 'infra/storage-jdbc'    : 'com.cheeseocean.im.storage.jdbc',
                 'infra/storage-postgres': 'com.cheeseocean.im.storage.postgres',
-                'infra/storage-mysql'   : 'com.cheeseocean.im.storage.mysql',
                 'infra/object-storage-local': 'com.cheeseocean.im.objectstorage.local',
                 'infra/object-storage-s3'   : 'com.cheeseocean.im.objectstorage.s3',
                 'infra/ops-agent'           : 'com.cheeseocean.im.infra.ops',
@@ -464,7 +437,6 @@ tasks.register('verifyPackageOwnershipBoundary') {
                 'services/postdesk'         : 'com.cheeseocean.im.postdesk',
                 'services/postbook'         : 'com.cheeseocean.im.postbook',
                 'services/postdepot'        : 'com.cheeseocean.im.postdepot',
-                'services/postbox'          : 'com.cheeseocean.im.postbox',
                 'services/postman'          : 'com.cheeseocean.im.postman',
                 'services/postmaster'       : 'com.cheeseocean.im.postmaster',
                 'services/postoffice'       : 'com.cheeseocean.im.postoffice'
@@ -508,9 +480,8 @@ def errorHandlingGateSources = files(
         fileTree('services/postdesk/src/main/java') { include '**/*.java' },
         fileTree('services/postbook/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
-        fileTree('services/postbox/src/main/java') { include '**/*.java' },
-        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postman/src/main/java') { include '**/*.java' },
+        fileTree('services/postmaster/src/main/java') { include '**/*.java' },
         fileTree('services/postdepot/src/main/java') { include '**/*.java' },
         fileTree('infra/infra-queue/src/main/java') { include '**/*.java' },
         fileTree('infra/infra-state/src/main/java') { include '**/*.java' },

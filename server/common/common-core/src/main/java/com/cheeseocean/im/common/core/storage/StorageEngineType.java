@@ -5,15 +5,13 @@ import org.springframework.core.env.Environment;
 /**
  * 支持的在线持久化存储引擎枚举。
  *
- * <p>在线存储遵循整站同构原则，统一由 {@code cheeseim.storage.type} 决定（默认 {@code mongo}）。</p>
+ * <p>在线存储遵循整站同构原则，统一由 {@code cheeseim.storage.type} 决定（默认 {@code postgres}）。</p>
  *
  * @author xxxcrel
  */
 public enum StorageEngineType {
 
-    MONGO("mongo", "MongoDB"),
-    POSTGRES("postgres", "PostgreSQL"),
-    MYSQL("mysql", "MySQL");
+    POSTGRES("postgres", "PostgreSQL");
 
     public static final String GLOBAL_TYPE_PROPERTY = "cheeseim.storage.type";
 
@@ -35,7 +33,7 @@ public enum StorageEngineType {
 
     public static StorageEngineType fromCode(String code) {
         if (code == null || code.isBlank()) {
-            return MONGO;
+            return POSTGRES;
         }
         String normalized = code.trim().toLowerCase();
         for (StorageEngineType type : values()) {
@@ -51,13 +49,13 @@ public enum StorageEngineType {
      */
     public static StorageEngineType resolve(Environment environment) {
         if (environment == null) {
-            return MONGO;
+            return POSTGRES;
         }
         String globalRaw = environment.getProperty(GLOBAL_TYPE_PROPERTY);
         if (globalRaw != null && !globalRaw.isBlank()) {
             return fromCode(globalRaw);
         }
-        return MONGO;
+        return POSTGRES;
     }
 
     /**

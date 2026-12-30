@@ -31,8 +31,10 @@ import {
   type MediaTypeName,
   type MediaUploadInput,
   type MediaVariantName,
+  type MessageMutationSyncCursor,
   type MessageRecord,
   type MessageSendRejectedPayload,
+  type RevokeTombstone,
   type RosterSnapshot,
   type SessionState,
   type TypingState,
@@ -313,6 +315,8 @@ export class CheeseSyncEngine {
   private messagesByConv = new Map<string, MessageRecord[]>();
   private conversationCursor: ConversationSyncCursor = { versionId: "", version: 0, idHash: 0 };
   private controlEventCursor = 0;
+  private mutationCursors = new Map<string, MessageMutationSyncCursor>();
+  private revokeTombstones = new Map<string, RevokeTombstone>();
   private roster: RosterSnapshot = {
     friends: [],
     incomingRequests: [],
@@ -455,6 +459,8 @@ export class CheeseSyncEngine {
     }
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
+    this.mutationCursors.clear();
+    this.revokeTombstones.clear();
 
     // 1. 优先从本地缓存恢复，并清洗历史缓存中可能残留的通知会话/通知 JSON 脏消息
     const cached = await this.cache.load(session.userId);
@@ -462,6 +468,16 @@ export class CheeseSyncEngine {
       return;
     }
     if (cached) {
+      if (cached.mutationCursors) {
+        for (const [convId, cursor] of Object.entries(cached.mutationCursors)) {
+          this.mutationCursors.set(convId, cursor);
+        }
+      }
+      if (cached.revokeTombstones) {
+        for (const [serverMsgId, tb] of Object.entries(cached.revokeTombstones)) {
+          this.revokeTombstones.set(serverMsgId, tb);
+        }
+      }
       for (const conv of cached.conversations) {
         if (isNotificationConversation(conv)) continue;
         const cleanConv = isRawNotificationJson(conv.lastMessagePreview || "")
@@ -523,6 +539,8 @@ export class CheeseSyncEngine {
     this.pendingProfileIds.clear();
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
     this.controlEventCursor = 0;
+    this.mutationCursors.clear();
+    this.revokeTombstones.clear();
     this.latencyMs = null;
     if (clearUserCache && prevUserId) {
       await this.cache.clear(prevUserId);
@@ -591,10 +609,12 @@ export class CheeseSyncEngine {
       }
     }
 
-    // 读取已读快照、控制事件、好友/群列表与用户资料
+    // 读取已读快照、控制事件、会话撤回增量、pending 发送状态核对、好友/群列表与用户资料
     await Promise.allSettled([
       this.syncReadSnapshotsAndMaxSeqs(),
       this.catchUpControlEvents(),
+      this.syncAllConversationMutations(),
+      this.reconcilePendingSendStatus(),
       this.refreshRoster(),
       this.refreshBlacklist(),
       this.refreshUserSettings(),
@@ -655,7 +675,7 @@ export class CheeseSyncEngine {
     ]);
 
     let changed = false;
-    const deliveredAdvancedConvIds = new Set<string>();
+    const outgoingStateConvIds = new Set<string>();
     if (snapshotsRes.status === "fulfilled") {
       for (const snap of snapshotsRes.value) {
         if (!snap.conversationId) continue;
@@ -672,14 +692,21 @@ export class CheeseSyncEngine {
         const nextPeerDeliveredSeq = Math.max(conv.peerDeliveredSeq, snap.peerDeliveredSeq ?? 0);
         if (nextPeerDeliveredSeq > conv.peerDeliveredSeq) {
           conv.peerDeliveredSeq = nextPeerDeliveredSeq;
-          deliveredAdvancedConvIds.add(snap.conversationId);
+          outgoingStateConvIds.add(snap.conversationId);
         } else if ((snap.peerDeliveredSeq ?? 0) > 0 && this.messagesByConv.has(snap.conversationId)) {
-          deliveredAdvancedConvIds.add(snap.conversationId);
+          outgoingStateConvIds.add(snap.conversationId);
+        }
+        const nextPeerReadSeq = Math.max(conv.peerReadSeq, snap.peerReadSeq ?? 0);
+        if (nextPeerReadSeq > conv.peerReadSeq) {
+          conv.peerReadSeq = nextPeerReadSeq;
+          outgoingStateConvIds.add(snap.conversationId);
+        } else if ((snap.peerReadSeq ?? 0) > 0 && this.messagesByConv.has(snap.conversationId)) {
+          outgoingStateConvIds.add(snap.conversationId);
         }
         changed = true;
       }
     }
-    for (const convId of deliveredAdvancedConvIds) {
+    for (const convId of outgoingStateConvIds) {
       this.recomputeOutgoingStates(convId);
     }
     if (maxSeqsRes.status === "fulfilled") {
@@ -754,6 +781,135 @@ export class CheeseSyncEngine {
     }
   }
 
+  async syncAllConversationMutations(): Promise<void> {
+    if (!this.session) return;
+    const convIds = Array.from(this.conversations.keys());
+    await Promise.allSettled(convIds.map((convId) => this.syncConversationMutations(convId)));
+  }
+
+  async syncConversationMutations(conversationId: string): Promise<void> {
+    if (!this.session || !conversationId) return;
+    if (typeof this.http.syncConversationMutations !== "function") return;
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const token = this.session.token;
+    let cursor: MessageMutationSyncCursor = this.mutationCursors.get(conversationId) ?? {
+      afterCreatedAt: 0,
+      afterMutationId: "",
+    };
+    let guard = 0;
+    while (guard < 20) {
+      guard += 1;
+      const res = await this.http.syncConversationMutations(token, conversationId, cursor, 100);
+      if (!this.isSameLoginSession(originEpoch, originUserId)) return;
+      for (const m of res.mutations) {
+        if (!m.serverMsgId) continue;
+        this.handleRevokeNotify({
+          conversationId: m.conversationId || conversationId,
+          serverMsgId: m.serverMsgId,
+          operatorUserId: m.operatorUserId,
+          operatorName: m.operatorName,
+          targetSenderId: m.targetSenderId,
+          targetSenderName: m.targetSenderName,
+          revokedAt: m.revokedAt,
+          mutationVersion: m.mutationVersion,
+        });
+      }
+      const nextCursor: MessageMutationSyncCursor = {
+        afterCreatedAt: res.nextCreatedAt,
+        afterMutationId: res.nextMutationId,
+      };
+      const advanced =
+        nextCursor.afterCreatedAt > cursor.afterCreatedAt ||
+        (nextCursor.afterCreatedAt === cursor.afterCreatedAt &&
+          Boolean(nextCursor.afterMutationId) &&
+          nextCursor.afterMutationId !== cursor.afterMutationId);
+      if (advanced) {
+        cursor = nextCursor;
+        this.mutationCursors.set(conversationId, cursor);
+        this.schedulePersist();
+      }
+      if (!res.hasMore || !advanced) {
+        break;
+      }
+    }
+  }
+
+  async reconcilePendingSendStatus(): Promise<void> {
+    if (!this.session) return;
+    if (typeof this.http.checkPendingSendStatus !== "function") return;
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const token = this.session.token;
+    const tasks: Array<{ conversationId: string; clientMsgIds: string[] }> = [];
+    for (const [convId, list] of this.messagesByConv.entries()) {
+      const pendingIds: string[] = [];
+      for (const m of list) {
+        if (m.senderId === originUserId && m.deliveryState === "broker_accepted" && m.clientMsgId) {
+          if (!pendingIds.includes(m.clientMsgId)) {
+            pendingIds.push(m.clientMsgId);
+          }
+        }
+      }
+      if (pendingIds.length > 0) {
+        tasks.push({ conversationId: convId, clientMsgIds: pendingIds });
+      }
+    }
+    if (tasks.length === 0) return;
+
+    await Promise.allSettled(
+      tasks.map(async ({ conversationId, clientMsgIds }) => {
+        const res = await this.http.checkPendingSendStatus(token, conversationId, clientMsgIds);
+        if (!this.isSameLoginSession(originEpoch, originUserId)) return;
+        let committedAny = false;
+        for (const item of res.items) {
+          if (item.status === "COMMITTED") {
+            const list = this.messagesByConv.get(conversationId);
+            if (!list) continue;
+            const idx = list.findIndex(
+              (m) => m.senderId === originUserId && m.clientMsgId === item.clientMsgId,
+            );
+            if (idx < 0) continue;
+            const prev = list[idx];
+            const nextSeq = Math.max(prev.seq, item.seq ?? 0);
+            const nextMsg: MessageRecord = {
+              ...prev,
+              serverMsgId: item.serverMsgId || prev.serverMsgId,
+              seq: nextSeq,
+              status: MessageStatus.DELIVERED,
+              deliveryState:
+                deliveryStateRank(prev.deliveryState) >= deliveryStateRank("committed")
+                  ? prev.deliveryState
+                  : "committed",
+            };
+            const conv = this.conversations.get(conversationId);
+            if (conv && nextSeq > conv.maxSeq) {
+              conv.maxSeq = nextSeq;
+            }
+            const nextList = [...list];
+            nextList[idx] = nextMsg;
+            this.messagesByConv.set(conversationId, nextList);
+            committedAny = true;
+          } else if (item.status === "REJECTED") {
+            this.handleMessageSendRejected({
+              conversationId,
+              serverMsgId: item.serverMsgId ?? "",
+              clientMsgId: item.clientMsgId,
+              senderId: originUserId,
+              code: item.errorCode ?? 0,
+              rejectedAt: item.rejectedAt ?? 0,
+            });
+          }
+          // PENDING 状态保持不变，等待后续核对或推送收敛。
+        }
+        if (committedAny) {
+          this.recomputeOutgoingStates(conversationId);
+          this.schedulePersist();
+        }
+      }),
+    );
+  }
+
   async pullLatestMessages(conversationId: string): Promise<MessageRecord[]> {
     if (!this.session) return [];
     const conv = this.conversations.get(conversationId);
@@ -762,17 +918,23 @@ export class CheeseSyncEngine {
     const targetMaxSeq = Math.max(conv?.maxSeq ?? 0, localMaxSeq);
 
     if (targetMaxSeq <= 0 && existing.length === 0) {
-      // 尝试拉取 1..50 以应对尚未拿到 maxSeq 的新会话
-      return this.pullSeqRange(conversationId, 1, PAGE_SIZE);
-    }
-    if (localMaxSeq > 0 && targetMaxSeq > localMaxSeq) {
-      return this.pullSeqRange(conversationId, localMaxSeq + 1, targetMaxSeq);
-    }
-    if (existing.length === 0 && targetMaxSeq > 0) {
+      // 尝试拉取 1..PAGE_SIZE 以应对尚未拿到 maxSeq 的新会话
+      await this.pullSeqRange(conversationId, 1, PAGE_SIZE);
+    } else if (existing.length === 0 && targetMaxSeq > 0) {
       const begin = Math.max(1, targetMaxSeq - PAGE_SIZE + 1);
-      return this.pullSeqRange(conversationId, begin, targetMaxSeq);
+      await this.pullSeqRange(conversationId, begin, targetMaxSeq);
+    } else {
+      const gaps = findInternalSeqGaps(existing);
+      for (const gap of gaps) {
+        await this.pullSeqRange(conversationId, gap.beginSeq, gap.endSeq);
+      }
+      if (localMaxSeq > 0 && targetMaxSeq > localMaxSeq) {
+        await this.pullSeqRange(conversationId, localMaxSeq + 1, targetMaxSeq);
+      }
     }
-    return existing;
+    // 即使会话 maxSeq 未变化，打开/同步会话时也主动拉取增量 mutations 收敛离线撤回。
+    await this.syncConversationMutations(conversationId).catch(() => {});
+    return this.messagesByConv.get(conversationId) ?? [];
   }
 
   async loadOlderMessages(conversationId: string): Promise<{ added: number; hasMore: boolean }> {
@@ -1766,13 +1928,27 @@ export class CheeseSyncEngine {
       void this.fetchUserNicknames([senderId]);
     }
 
+    const existingBefore = this.messagesByConv.get(convId) ?? [];
+    const currentLastSeq = existingBefore.reduce(
+      (max, m) => (m.seq > max ? m.seq : max),
+      conv.maxSeq || 0,
+    );
+
     this.appendMessages(convId, [record]);
 
-    conv.lastMessagePreview = revoked
-      ? "撤回了一条消息"
-      : formatMediaPreview(record.contentType, text) || "[消息]";
-    conv.lastMessageTime = record.sendTime;
-    conv.updatedAt = record.sendTime;
+    // 仅当新消息 seq 不小于当前已知最后消息 seq 时才更新会话预览与时间，避免迟到旧消息回退预览。
+    const persisted =
+      record.serverMsgId
+        ? this.messagesByConv.get(convId)?.find((m) => m.serverMsgId === record.serverMsgId)
+        : undefined;
+    const effectiveRevoked = Boolean(persisted?.revoked || record.revoked);
+    if (record.seq >= currentLastSeq) {
+      conv.lastMessagePreview = effectiveRevoked
+        ? "撤回了一条消息"
+        : formatMediaPreview(record.contentType, text) || "[消息]";
+      conv.lastMessageTime = record.sendTime;
+      conv.updatedAt = record.sendTime;
+    }
     if (record.seq > conv.maxSeq) {
       conv.maxSeq = record.seq;
     }
@@ -1937,6 +2113,21 @@ export class CheeseSyncEngine {
   }
 
   handleRevokeNotify(notify: ProtoChatRevokeNotifyPayload): void {
+    if (notify.serverMsgId) {
+      const prevTb = this.revokeTombstones.get(notify.serverMsgId);
+      if (!prevTb || (notify.mutationVersion ?? 0) >= prevTb.mutationVersion) {
+        this.revokeTombstones.set(notify.serverMsgId, {
+          conversationId: notify.conversationId,
+          serverMsgId: notify.serverMsgId,
+          operatorUserId: notify.operatorUserId,
+          operatorName: notify.operatorName,
+          targetSenderId: notify.targetSenderId,
+          targetSenderName: notify.targetSenderName,
+          revokedAt: notify.revokedAt,
+          mutationVersion: notify.mutationVersion ?? 0,
+        });
+      }
+    }
     const list = this.messagesByConv.get(notify.conversationId);
     if (list) {
       let matched = false;
@@ -2069,6 +2260,8 @@ export class CheeseSyncEngine {
     this.reauthPromise = null;
     this.reauthAttemptedWithoutSuccess = false;
     this.httpReauthBlockedForToken = null;
+    this.mutationCursors.clear();
+    this.revokeTombstones.clear();
     this.session = null;
     if (typeof this.ws.getState === "function" && this.ws.getState() !== "disconnected") {
       this.ws.disconnect();
@@ -2202,16 +2395,33 @@ export class CheeseSyncEngine {
     }
   }
 
+  private applyRevokeTombstone(msg: MessageRecord): MessageRecord {
+    if (!msg.serverMsgId) return msg;
+    const tb = this.revokeTombstones.get(msg.serverMsgId);
+    if (!tb) return msg;
+    if (msg.revoked && !msg.text) return msg;
+    return {
+      ...msg,
+      revoked: true,
+      status: MessageStatus.REVOKED,
+      text: "",
+      revokeOperatorUserId: tb.operatorUserId || msg.revokeOperatorUserId,
+      revokeOperatorName: tb.operatorName || msg.revokeOperatorName,
+      revokedAt: tb.revokedAt || msg.revokedAt,
+    };
+  }
+
   private appendMessages(conversationId: string, incoming: MessageRecord[]): void {
     const conv = this.conversations.get(conversationId);
     const prev = this.messagesByConv.get(conversationId) ?? [];
+    const tombstonedIncoming = incoming.map((m) => this.applyRevokeTombstone(m));
     const merged = mergeConversationMessages(
       prev,
-      incoming,
+      tombstonedIncoming,
       this.session?.userId ?? "",
       conv?.peerDeliveredSeq ?? 0,
       conv?.peerReadSeq ?? 0,
-    );
+    ).map((m) => this.applyRevokeTombstone(m));
     this.messagesByConv.set(conversationId, merged);
     this.listener.onMessagesChanged?.(conversationId, merged);
   }
@@ -2297,12 +2507,22 @@ export class CheeseSyncEngine {
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
       if (!this.session) return;
+      const mutationCursors: Record<string, MessageMutationSyncCursor> = {};
+      for (const [k, v] of this.mutationCursors.entries()) {
+        mutationCursors[k] = v;
+      }
+      const revokeTombstones: Record<string, RevokeTombstone> = {};
+      for (const [k, v] of this.revokeTombstones.entries()) {
+        revokeTombstones[k] = v;
+      }
       void this.cache.save({
         userId: this.session.userId,
         conversations: this.getConversations(),
         messagesByConv: this.getPersistableMessages(),
         conversationCursor: this.conversationCursor,
         controlEventCursor: this.controlEventCursor,
+        mutationCursors,
+        revokeTombstones,
         updatedAt: Date.now(),
       });
     }, 400);
@@ -2442,4 +2662,29 @@ function isGroupUnavailableCode(err: unknown): boolean {
     code === ErrorCode.GROUP_UNAVAILABLE ||
     code === ErrorCode.GROUP_NOT_MEMBER
   );
+}
+
+/** 检测本地消息列表中已定序 seq 的内部空洞区间（例如 [1, 100, 102] -> [{2,99}, {101,101}]）。 */
+export function findInternalSeqGaps(
+  messages: MessageRecord[],
+): Array<{ beginSeq: number; endSeq: number }> {
+  const seqSet = new Set<number>();
+  for (const m of messages) {
+    if (m.seq > 0) {
+      seqSet.add(m.seq);
+    }
+  }
+  if (seqSet.size < 2) {
+    return [];
+  }
+  const sorted = Array.from(seqSet).sort((a, b) => a - b);
+  const gaps: Array<{ beginSeq: number; endSeq: number }> = [];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (curr > prev + 1) {
+      gaps.push({ beginSeq: prev + 1, endSeq: curr - 1 });
+    }
+  }
+  return gaps;
 }

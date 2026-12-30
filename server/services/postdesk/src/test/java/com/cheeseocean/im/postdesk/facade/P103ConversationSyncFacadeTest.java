@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postdesk.facade;
 
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
@@ -145,7 +144,6 @@ class P103ConversationSyncFacadeTest {
                 syncService,
                 mock(ReadStateService.class),
                 mock(MessageHistoryQueryService.class),
-                mock(ConversationControlEventQueryService.class),
                 mock(UserInfoService.class),
                 mock(GroupMembershipQueryService.class),
                 mock(MessageMutationService.class));

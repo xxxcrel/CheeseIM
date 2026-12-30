@@ -55,5 +55,11 @@ type SendRejectionStore interface {
 	ApplySendRejected(update sdktypes.MessageSendRejectedUpdate, currentUserID string) (MessageRecord, bool, error)
 }
 
+// MutationCursorStore 是 Store 的可选扩展，用于按会话持久化离线撤回 mutation 增量游标。
+type MutationCursorStore interface {
+	GetMutationCursor(conversationID string) (sdktypes.MessageMutationSyncCursor, error)
+	SetMutationCursor(conversationID string, cursor sdktypes.MessageMutationSyncCursor) error
+}
+
 // StoreFactory 按 userID 打开独立的本地持久化命名空间。
 type StoreFactory func(userID string) (Store, error)

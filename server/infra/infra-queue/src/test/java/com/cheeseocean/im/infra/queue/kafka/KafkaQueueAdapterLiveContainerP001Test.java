@@ -325,12 +325,12 @@ class KafkaQueueAdapterLiveContainerP001Test {
 
     @Test
     void liveContainerShouldBlockNativeBatchListenerFailedExceptionOnUnrelatedDeliveryTopic() throws Exception {
-        TopicPartition p1 = new TopicPartition(TopicNames.DELIVERY, 1);
+        TopicPartition p1 = new TopicPartition(TopicNames.OFFLINE_PUSH, 1);
         LogBackedMockConsumer consumer = new LogBackedMockConsumer(Map.of(
                 p1, List.of(
-                        protoRecord(TopicNames.DELIVERY, 1, 10L, "k-a", "d-a"),
-                        protoRecord(TopicNames.DELIVERY, 1, 11L, "k-b", "d-b"),
-                        protoRecord(TopicNames.DELIVERY, 1, 12L, "k-c", "d-c"))));
+                        protoRecord(TopicNames.OFFLINE_PUSH, 1, 10L, "k-a", "d-a"),
+                        protoRecord(TopicNames.OFFLINE_PUSH, 1, 11L, "k-b", "d-b"),
+                        protoRecord(TopicNames.OFFLINE_PUSH, 1, 12L, "k-c", "d-c"))));
 
         List<ProducerRecord<String, byte[]>> dltRecords = new CopyOnWriteArrayList<>();
         KafkaTemplate<String, byte[]> template = recordingDltTemplate(dltRecords, new AtomicBoolean(false), null);
@@ -350,7 +350,7 @@ class KafkaQueueAdapterLiveContainerP001Test {
             assertThat(live.control().list().get(0).paused()).isFalse();
             assertThat(dltRecords).hasSize(3);
             assertThat(dltRecords).allSatisfy(record -> {
-                assertThat(record.topic()).isEqualTo("delivery.DLT");
+                assertThat(record.topic()).isEqualTo("offlinepush.DLT");
                 assertThat(record.partition()).isEqualTo(1);
             });
         }
@@ -633,7 +633,7 @@ class KafkaQueueAdapterLiveContainerP001Test {
         }
 
         @QueueListener(
-                topic = TopicNames.DELIVERY,
+                topic = TopicNames.OFFLINE_PUSH,
                 group = DELIVERY_GROUP,
                 concurrency = 1,
                 batch = true,

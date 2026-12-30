@@ -98,16 +98,14 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
      */
     public JdbcStorageRetentionCleaner.CleanupSummary runCycleSafely() {
         if (!running.compareAndSet(false, true)) {
-            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0, 0);
+            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0);
         }
         long startNanos = System.nanoTime();
         long nowMillis = System.currentTimeMillis();
-        int deletedFanout = 0;
         int deletedVersionLogs = 0;
-        int deletedControlEvents = 0;
         int deletedMappings = 0;
         try {
-            // 业务域与历史映射域拆分为两把独立租约锁，防止无历史域的 business/postman 节点抢锁饿死 im_message_id_mapping 清理。
+            // 业务域与历史映射域拆分为两把独立租约锁，防止无历史域的 business 节点抢锁饿死 im_message_id_mapping 清理。
             boolean hasHistory = cleaner.hasHistoryRepository();
             String businessLockOwner = tryAcquireLock(RETENTION_LOCK_KEY);
             if (leaseLock == null || businessLockOwner != null) {
@@ -117,9 +115,7 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
                                     nowMillis, versionLogRetentionMillis, batchSize, maxDurationMillis)
                             : cleaner.cleanWithinBudget(
                                     nowMillis, versionLogRetentionMillis, batchSize, maxDurationMillis);
-                    deletedFanout = bizSummary.deletedFanoutJobs();
                     deletedVersionLogs = bizSummary.deletedVersionLogs();
-                    deletedControlEvents = bizSummary.deletedControlEvents();
                 } finally {
                     releaseLock(RETENTION_LOCK_KEY, businessLockOwner);
                 }
@@ -136,20 +132,18 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
                 }
             }
             JdbcStorageRetentionCleaner.CleanupSummary summary = new JdbcStorageRetentionCleaner.CleanupSummary(
-                    deletedFanout, deletedVersionLogs, deletedControlEvents, deletedMappings);
+                    deletedVersionLogs, deletedMappings);
             recordMetrics(summary, System.nanoTime() - startNanos);
             if (summary.totalDeleted() > 0) {
                 CommonLoggers.POSTMASTER.info(
-                        "JDBC retention cleanup completed: fanoutJobs={}, versionLogs={}, controlEvents={}, mappings={}",
-                        summary.deletedFanoutJobs(),
+                        "JDBC retention cleanup completed: versionLogs={}, mappings={}",
                         summary.deletedVersionLogs(),
-                        summary.deletedControlEvents(),
                         summary.deletedMappings());
             }
             return summary;
         } catch (RuntimeException ex) {
             CommonLoggers.POSTMASTER.warn("JDBC retention cleanup failed", ex);
-            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0, 0, 0);
+            return new JdbcStorageRetentionCleaner.CleanupSummary(0, 0);
         } finally {
             running.set(false);
         }
@@ -174,17 +168,9 @@ public class JdbcStorageRetentionScheduler implements InitializingBean, Disposab
         if (meterRegistry == null) {
             return;
         }
-        if (summary.deletedFanoutJobs() > 0) {
-            meterRegistry.counter(METRIC_DELETED, "table", "im_group_fanout_job")
-                    .increment(summary.deletedFanoutJobs());
-        }
         if (summary.deletedVersionLogs() > 0) {
             meterRegistry.counter(METRIC_DELETED, "table", "im_conversation_version_log")
                     .increment(summary.deletedVersionLogs());
-        }
-        if (summary.deletedControlEvents() > 0) {
-            meterRegistry.counter(METRIC_DELETED, "table", "im_control_event")
-                    .increment(summary.deletedControlEvents());
         }
         if (summary.deletedMappings() > 0) {
             meterRegistry.counter(METRIC_DELETED, "table", "im_message_id_mapping")

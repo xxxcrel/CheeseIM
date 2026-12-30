@@ -337,6 +337,59 @@ export interface ReadSnapshot {
   maxSeq: number;
   unreadCount: number;
   peerDeliveredSeq: number;
+  peerReadSeq?: number;
+}
+
+export interface MessageMutationSyncCursor {
+  afterCreatedAt: number;
+  afterMutationId: string;
+}
+
+export interface MessageMutationRecord {
+  mutationId: string;
+  conversationId: string;
+  serverMsgId: string;
+  operatorUserId: string;
+  operatorName: string;
+  targetSenderId: string;
+  targetSenderName: string;
+  revokedAt: number;
+  mutationVersion: number;
+  reason?: string;
+}
+
+export interface MessageMutationSyncResult {
+  mutations: MessageMutationRecord[];
+  nextCreatedAt: number;
+  nextMutationId: string;
+  hasMore: boolean;
+}
+
+export interface RevokeTombstone {
+  conversationId: string;
+  serverMsgId: string;
+  operatorUserId: string;
+  operatorName: string;
+  targetSenderId: string;
+  targetSenderName: string;
+  revokedAt: number;
+  mutationVersion: number;
+}
+
+export type PendingSendStatus = "COMMITTED" | "REJECTED" | "PENDING";
+
+export interface PendingSendStatusItem {
+  clientMsgId: string;
+  status: PendingSendStatus;
+  serverMsgId?: string;
+  seq?: number;
+  errorCode?: number;
+  rejectedAt?: number;
+}
+
+export interface PendingSendStatusResult {
+  conversationId: string;
+  items: PendingSendStatusItem[];
 }
 
 export interface ReadSnapshotPageResult {

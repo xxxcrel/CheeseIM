@@ -225,6 +225,7 @@ type readSnapshotDTO struct {
 	MaxSeq           int64  `json:"maxSeq"`
 	UnreadCount      int64  `json:"unreadCount"`
 	PeerDeliveredSeq int64  `json:"peerDeliveredSeq"`
+	PeerReadSeq      int64  `json:"peerReadSeq"`
 }
 
 func (c *Client) GetConversationReadSnapshots(ctx context.Context, accessToken string) ([]types.ReadSnapshot, error) {
@@ -442,6 +443,54 @@ func (c *Client) AckReadSeq(ctx context.Context, accessToken, conversationID str
 	return c.doJSON(ctx, http.MethodPut, path, accessToken, map[string]any{
 		"readSeq": readSeq,
 	}, nil)
+}
+
+// SyncConversationMutations 按逐会话游标增量拉取持久化消息 mutation（撤回）记录。
+func (c *Client) SyncConversationMutations(
+	ctx context.Context,
+	accessToken string,
+	conversationID string,
+	cursor types.MessageMutationSyncCursor,
+	limit int,
+) (types.MessageMutationSyncResult, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	values := url.Values{}
+	values.Set("afterCreatedAt", strconv.FormatInt(cursor.AfterCreatedAt, 10))
+	if cursor.AfterMutationID != "" {
+		values.Set("afterMutationId", cursor.AfterMutationID)
+	}
+	values.Set("limit", strconv.Itoa(limit))
+	path := fmt.Sprintf("/api/im/conversations/%s/mutations?%s", url.PathEscape(conversationID), values.Encode())
+	var response types.MessageMutationSyncResult
+	if err := c.doJSON(ctx, http.MethodGet, path, accessToken, nil, &response); err != nil {
+		return types.MessageMutationSyncResult{}, err
+	}
+	if response.Mutations == nil {
+		response.Mutations = []types.MessageMutation{}
+	}
+	return response, nil
+}
+
+// CheckPendingSendStatus 按会话批量核对停留在 broker_accepted 状态的本地 pending 发送结果。
+func (c *Client) CheckPendingSendStatus(
+	ctx context.Context,
+	accessToken string,
+	conversationID string,
+	clientMsgIDs []string,
+) (types.PendingSendStatusResponse, error) {
+	path := fmt.Sprintf("/api/im/conversations/%s/send-status", url.PathEscape(conversationID))
+	var response types.PendingSendStatusResponse
+	if err := c.doJSON(ctx, http.MethodPost, path, accessToken, map[string]any{
+		"clientMsgIds": clientMsgIDs,
+	}, &response); err != nil {
+		return types.PendingSendStatusResponse{}, err
+	}
+	if response.Items == nil {
+		response.Items = []types.PendingSendStatusItem{}
+	}
+	return response, nil
 }
 
 func (c *Client) AddFriend(ctx context.Context, accessToken, friendUserID, message string) error {

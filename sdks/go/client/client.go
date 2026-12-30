@@ -233,6 +233,33 @@ func (c *Client) SyncControlEvents(ctx context.Context, cursor int64, limit int)
 	return c.httpClient.SyncControlEvents(ctx, token, cursor, limit)
 }
 
+// SyncConversationMutations 按会话游标增量拉取持久化消息 mutation（撤回）记录。
+func (c *Client) SyncConversationMutations(
+	ctx context.Context,
+	conversationID string,
+	cursor types.MessageMutationSyncCursor,
+	limit int,
+) (types.MessageMutationSyncResult, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return types.MessageMutationSyncResult{}, fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.SyncConversationMutations(ctx, token, conversationID, cursor, limit)
+}
+
+// CheckPendingSendStatus 按会话批量核对停留在 broker_accepted 状态的本地 pending 消息。
+func (c *Client) CheckPendingSendStatus(
+	ctx context.Context,
+	conversationID string,
+	clientMsgIDs []string,
+) (types.PendingSendStatusResponse, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return types.PendingSendStatusResponse{}, fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.CheckPendingSendStatus(ctx, token, conversationID, clientMsgIDs)
+}
+
 // GetConversationMaxSeqs 拉取服务端最新会话 maxSeq 快照，用于事件溢出后的末尾消息收敛。
 func (c *Client) GetConversationMaxSeqs(ctx context.Context) ([]types.ReadSnapshot, error) {
 	token := c.accessTokenSnapshot()

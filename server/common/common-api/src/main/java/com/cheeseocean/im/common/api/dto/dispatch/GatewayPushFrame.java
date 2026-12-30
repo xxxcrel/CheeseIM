@@ -9,7 +9,7 @@ import java.io.Serializable;
 import java.util.List;
 
 /**
- * postman 与 postoffice 直连 Netty 通道的复用帧模型。
+ * postmaster 与 postoffice 直连 Netty 通道的复用帧模型。
  *
  * <p>通过 requestId 在单条持久 TCP 连接上多路复用并发请求与响应，支持单条与批量投递合帧。</p>
  *

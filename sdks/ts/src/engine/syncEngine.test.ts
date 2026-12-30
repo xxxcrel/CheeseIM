@@ -1681,8 +1681,8 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     );
     const list = await engine.http.getConversationReadSnapshots("tok-1");
     expect(list).toEqual([
-      { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 8 },
-      { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0 },
+      { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 8, peerReadSeq: 0 },
+      { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0, peerReadSeq: 0 },
     ]);
 
     const page = await engine.http.getConversationReadSnapshotsPage("tok-1", {
@@ -1691,8 +1691,8 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     });
     expect(page).toEqual({
       items: [
-        { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 7 },
-        { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0 },
+        { conversationId: "s:u1:u2", readSeq: 5, maxSeq: 8, unreadCount: 0, peerDeliveredSeq: 7, peerReadSeq: 0 },
+        { conversationId: "g:grp-1", readSeq: 3, maxSeq: 4, unreadCount: 1, peerDeliveredSeq: 0, peerReadSeq: 0 },
       ],
       nextCursor: "8|s:u1:u2",
       hasMore: true,
@@ -2419,5 +2419,460 @@ describe("syncEngine CHAT_DELIVERY policy and read/unread semantics", () => {
     expect(crewConv?.readSeq).toBe(7);
     expect(sendReadWatermark).toHaveBeenLastCalledWith("g:crew", 7);
     expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, peerReadSeq)", () => {
+  it("pulls /mutations and revokes cached message even when conversation maxSeq is unchanged", async () => {
+    const convId = "s:u1:u2";
+    const mutationCalls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes(`/api/im/conversations/${encodeURIComponent(convId)}/mutations`)) {
+        mutationCalls.push(url);
+        return new Response(
+          JSON.stringify({
+            mutations: [
+              {
+                mutationId: "mut-1",
+                conversationId: convId,
+                serverMsgId: "srv-10",
+                operatorUserId: "u2",
+                operatorName: "Bob",
+                targetSenderId: "u2",
+                targetSenderName: "Bob",
+                revokedAt: 5000,
+                mutationVersion: 2,
+              },
+            ],
+            nextCreatedAt: 5000,
+            nextMutationId: "mut-1",
+            hasMore: false,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const cache = new MemoryUserCacheStore();
+    await cache.save({
+      userId: "u1",
+      conversations: [
+        {
+          conversationId: convId,
+          conversationType: ChatType.PRIVATE,
+          targetId: "u2",
+          kind: "direct",
+          title: "Bob",
+          subtitle: "",
+          lastMessagePreview: "secret",
+          lastMessageTime: 1000,
+          unreadCount: 0,
+          pinned: false,
+          receiveOpt: 0,
+          notification: false,
+          readSeq: 10,
+          maxSeq: 10,
+          peerReadSeq: 0,
+          peerDeliveredSeq: 0,
+          updatedAt: 1000,
+        },
+      ],
+      messagesByConv: {
+        [convId]: [
+          makeMsg({
+            localId: "srv-10",
+            conversationId: convId,
+            seq: 10,
+            serverMsgId: "srv-10",
+            senderId: "u2",
+            text: "secret",
+          }),
+        ],
+      },
+      conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
+      controlEventCursor: 5,
+      updatedAt: 1000,
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://ws.local" },
+      {},
+      { cacheStore: cache, fetch: fetchMock as unknown as typeof fetch, webSocket: MockEngineWebSocket },
+    );
+    await engine.start({
+      token: "tok-1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    });
+    // 即使 maxSeq 未变（10 == 10），调用 pullLatestMessages 也会拉取 mutations
+    await engine.pullLatestMessages(convId);
+
+    expect(mutationCalls.length).toBeGreaterThanOrEqual(1);
+    const msgs = engine.getMessages(convId);
+    expect(msgs[0].revoked).toBe(true);
+    expect(msgs[0].text).toBe("");
+    const conv = engine.getConversations().find((c) => c.conversationId === convId);
+    expect(conv?.lastMessagePreview).toBe("撤回了一条消息");
+    await engine.stop();
+  });
+
+  it("intercepts delayed original message when revoke tombstone arrived first", async () => {
+    const convId = "s:u1:u2";
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local" },
+      {},
+      { cacheStore: new MemoryUserCacheStore(), webSocket: MockEngineWebSocket },
+    );
+    (engine as unknown as { session: SessionState }).session = {
+      token: "tok-1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    };
+    engine.ensureConversationRecord(convId);
+
+    // 撤回先到达（本地尚无 srv-99）
+    engine.handleRevokeNotify({
+      conversationId: convId,
+      serverMsgId: "srv-99",
+      operatorUserId: "u2",
+      operatorName: "Bob",
+      targetSenderId: "u2",
+      targetSenderName: "Bob",
+      revokedAt: 9000,
+      mutationVersion: 1,
+    });
+
+    // 延迟原消息随后到达
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-99",
+      serverMsgId: "srv-99",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("should stay hidden"),
+      sendTime: 8000,
+      seq: 99,
+    });
+
+    const msg = engine.getMessages(convId).find((m) => m.serverMsgId === "srv-99");
+    expect(msg?.revoked).toBe(true);
+    expect(msg?.text).toBe("");
+    expect(msg?.status).toBe(MessageStatus.REVOKED);
+    expect(engine.getConversations().find((c) => c.conversationId === convId)?.lastMessagePreview).toBe("撤回了一条消息");
+  });
+
+  it("reconciles broker_accepted pending sends on reconnect (REJECTED exits false success, COMMITTED fills seq, PENDING waits)", async () => {
+    const convId = "s:u1:u2";
+    const rejectedEvents: Array<{ clientMsgId: string; code: number }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(`/api/im/conversations/${encodeURIComponent(convId)}/send-status`)) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { clientMsgIds: string[] };
+        expect(body.clientMsgIds).toEqual(expect.arrayContaining(["c-rej", "c-com", "c-pen"]));
+        return new Response(
+          JSON.stringify({
+            conversationId: convId,
+            items: [
+              { clientMsgId: "c-rej", status: "REJECTED", serverMsgId: "s-rej", errorCode: 2001, rejectedAt: 4000 },
+              { clientMsgId: "c-com", status: "COMMITTED", serverMsgId: "s-com", seq: 42 },
+              { clientMsgId: "c-pen", status: "PENDING" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const cache = new MemoryUserCacheStore();
+    await cache.save({
+      userId: "u1",
+      conversations: [
+        {
+          conversationId: convId,
+          conversationType: ChatType.PRIVATE,
+          targetId: "u2",
+          kind: "direct",
+          title: "Bob",
+          subtitle: "",
+          lastMessagePreview: "pending",
+          lastMessageTime: 3000,
+          unreadCount: 0,
+          pinned: false,
+          receiveOpt: 0,
+          notification: false,
+          readSeq: 0,
+          maxSeq: 10,
+          peerReadSeq: 0,
+          peerDeliveredSeq: 0,
+          updatedAt: 3000,
+        },
+      ],
+      messagesByConv: {
+        [convId]: [
+          makeMsg({ localId: "c-rej", conversationId: convId, seq: 0, clientMsgId: "c-rej", serverMsgId: "s-rej", senderId: "u1", deliveryState: "broker_accepted", status: MessageStatus.ACCEPTED, text: "will fail" }),
+          makeMsg({ localId: "c-com", conversationId: convId, seq: 0, clientMsgId: "c-com", serverMsgId: "", senderId: "u1", deliveryState: "broker_accepted", status: MessageStatus.ACCEPTED, text: "will commit" }),
+          makeMsg({ localId: "c-pen", conversationId: convId, seq: 0, clientMsgId: "c-pen", serverMsgId: "", senderId: "u1", deliveryState: "broker_accepted", status: MessageStatus.ACCEPTED, text: "still pending" }),
+        ],
+      },
+      conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
+      controlEventCursor: 0,
+      updatedAt: 3000,
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://ws.local" },
+      {
+        onMessageSendRejected: (p) => rejectedEvents.push({ clientMsgId: p.clientMsgId, code: p.code }),
+      },
+      { cacheStore: cache, fetch: fetchMock as unknown as typeof fetch, webSocket: MockEngineWebSocket },
+    );
+    await engine.start({
+      token: "tok-1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    });
+
+    const msgs = engine.getMessages(convId);
+    const rej = msgs.find((m) => m.clientMsgId === "c-rej");
+    const com = msgs.find((m) => m.clientMsgId === "c-com");
+    const pen = msgs.find((m) => m.clientMsgId === "c-pen");
+
+    expect(rej?.deliveryState).toBe("failed");
+    expect(rej?.status).toBe(MessageStatus.FAILED);
+    expect(rej?.errorCode).toBe(2001);
+    expect(rejectedEvents).toEqual([{ clientMsgId: "c-rej", code: 2001 }]);
+
+    expect(com?.deliveryState).toBe("committed");
+    expect(com?.serverMsgId).toBe("s-com");
+    expect(com?.seq).toBe(42);
+
+    expect(pen?.deliveryState).toBe("broker_accepted");
+    await engine.stop();
+  });
+
+  it("repairs internal seq gaps [1, 100, 102] and keeps lastMessage preview monotonic on late older messages", async () => {
+    const convId = "s:u1:u2";
+    const pulledRanges: Array<{ beginSeq: number; endSeq: number }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/im/conversations/sync/pull")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          ranges: Array<{ conversationId: string; beginSeq: number; endSeq: number }>;
+        };
+        const r = body.ranges[0];
+        pulledRanges.push({ beginSeq: r.beginSeq, endSeq: r.endSeq });
+        const messages =
+          r.beginSeq === 101 && r.endSeq === 101
+            ? [
+                {
+                  seq: 101,
+                  clientMsgId: "c-101",
+                  serverMsgId: "srv-101",
+                  senderId: "u2",
+                  receiverId: "u1",
+                  contentType: ContentType.TEXT,
+                  chatType: ChatType.PRIVATE,
+                  content: btoa("gap-101"),
+                  sendTime: 1010,
+                  createTime: 1010,
+                  status: MessageStatus.DELIVERED,
+                },
+              ]
+            : [];
+        return new Response(
+          JSON.stringify({
+            conversations: [{ conversationId: convId, endSeq: r.endSeq, completed: true, messages }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/mutations")) {
+        return new Response(JSON.stringify({ mutations: [], nextCreatedAt: 0, nextMutationId: "", hasMore: false }), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const cache = new MemoryUserCacheStore();
+    await cache.save({
+      userId: "u1",
+      conversations: [
+        {
+          conversationId: convId,
+          conversationType: ChatType.PRIVATE,
+          targetId: "u2",
+          kind: "direct",
+          title: "Bob",
+          subtitle: "",
+          lastMessagePreview: "latest-102",
+          lastMessageTime: 1020,
+          unreadCount: 0,
+          pinned: false,
+          receiveOpt: 0,
+          notification: false,
+          readSeq: 102,
+          maxSeq: 102,
+          peerReadSeq: 0,
+          peerDeliveredSeq: 0,
+          updatedAt: 1020,
+        },
+      ],
+      messagesByConv: {
+        [convId]: [
+          makeMsg({ localId: "srv-1", conversationId: convId, seq: 1, serverMsgId: "srv-1", senderId: "u2", text: "m1", sendTime: 10 }),
+          makeMsg({ localId: "srv-100", conversationId: convId, seq: 100, serverMsgId: "srv-100", senderId: "u2", text: "m100", sendTime: 1000 }),
+          makeMsg({ localId: "srv-102", conversationId: convId, seq: 102, serverMsgId: "srv-102", senderId: "u2", text: "latest-102", sendTime: 1020 }),
+        ],
+      },
+      conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
+      controlEventCursor: 0,
+      updatedAt: 1020,
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://ws.local" },
+      {},
+      { cacheStore: cache, fetch: fetchMock as unknown as typeof fetch, webSocket: MockEngineWebSocket },
+    );
+    await engine.start({
+      token: "tok-1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    });
+
+    await engine.pullLatestMessages(convId);
+    expect(pulledRanges).toContainEqual({ beginSeq: 2, endSeq: 99 });
+    expect(pulledRanges).toContainEqual({ beginSeq: 101, endSeq: 101 });
+    expect(engine.getMessages(convId).some((m) => m.seq === 101)).toBe(true);
+
+    // 迟到旧消息（seq=50 < 102）不得回退会话预览与时间
+    engine.handleIncomingWsMessage({
+      clientMsgId: "c-50",
+      serverMsgId: "srv-50",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("stale-50"),
+      sendTime: 500,
+      seq: 50,
+    });
+    const conv = engine.getConversations().find((c) => c.conversationId === convId);
+    expect(conv?.lastMessagePreview).toBe("latest-102");
+    expect(conv?.lastMessageTime).toBe(1020);
+    await engine.stop();
+  });
+
+  it("recovers and monotonically merges peerReadSeq from /read-snapshots advancing outgoing messages to read", async () => {
+    const convId = "s:u1:u2";
+    let snapshotPeerReadSeq = 8;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/im/conversations/sync/incremental")) {
+        return new Response(
+          JSON.stringify({ versionId: "v1", version: 1, idHash: 0, full: false, insert: [], update: [], delete: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/read-snapshots")) {
+        return new Response(
+          JSON.stringify([
+            {
+              conversationId: convId,
+              readSeq: 5,
+              maxSeq: 10,
+              unreadCount: 0,
+              peerDeliveredSeq: 9,
+              peerReadSeq: snapshotPeerReadSeq,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/im/conversations/max-seqs")) {
+        return new Response(JSON.stringify([{ conversationId: convId, maxSeq: 10 }]), { status: 200 });
+      }
+      if (url.includes("/control-events")) {
+        return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), { status: 200 });
+      }
+      if (url.includes("/mutations")) {
+        return new Response(JSON.stringify({ mutations: [], nextCreatedAt: 0, nextMutationId: "", hasMore: false }), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    });
+
+    const cache = new MemoryUserCacheStore();
+    await cache.save({
+      userId: "u1",
+      conversations: [
+        {
+          conversationId: convId,
+          conversationType: ChatType.PRIVATE,
+          targetId: "u2",
+          kind: "direct",
+          title: "Bob",
+          subtitle: "",
+          lastMessagePreview: "hi",
+          lastMessageTime: 1000,
+          unreadCount: 0,
+          pinned: false,
+          receiveOpt: 0,
+          notification: false,
+          readSeq: 5,
+          maxSeq: 10,
+          peerReadSeq: 0,
+          peerDeliveredSeq: 0,
+          updatedAt: 1000,
+        },
+      ],
+      messagesByConv: {
+        [convId]: [
+          makeMsg({ localId: "m-8", conversationId: convId, seq: 8, serverMsgId: "srv-8", senderId: "u1", deliveryState: "committed", text: "msg8" }),
+          makeMsg({ localId: "m-9", conversationId: convId, seq: 9, serverMsgId: "srv-9", senderId: "u1", deliveryState: "committed", text: "msg9" }),
+        ],
+      },
+      conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
+      controlEventCursor: 0,
+      updatedAt: 1000,
+    });
+
+    const engine = new CheeseSyncEngine(
+      { apiBaseUrl: "http://api.local", wsUrl: "ws://ws.local" },
+      {},
+      { cacheStore: cache, fetch: fetchMock as unknown as typeof fetch, webSocket: MockEngineWebSocket },
+    );
+    await engine.start({
+      token: "tok-1",
+      userId: "u1",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "Alice",
+      loginMode: "token",
+    });
+
+    expect(engine.getConversations().find((c) => c.conversationId === convId)?.peerReadSeq).toBe(8);
+    expect(engine.getMessages(convId).find((m) => m.seq === 8)?.deliveryState).toBe("read");
+    expect(engine.getMessages(convId).find((m) => m.seq === 9)?.deliveryState).toBe("delivered");
+
+    // 单调性：服务端返回更小的 peerReadSeq=3 时不得回退本地水位 8
+    snapshotPeerReadSeq = 3;
+    await engine.bootstrapHttp();
+    expect(engine.getConversations().find((c) => c.conversationId === convId)?.peerReadSeq).toBe(8);
+    await engine.stop();
   });
 });

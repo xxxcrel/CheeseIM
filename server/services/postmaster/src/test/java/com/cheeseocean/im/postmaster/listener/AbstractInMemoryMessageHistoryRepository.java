@@ -193,16 +193,6 @@ abstract class AbstractInMemoryMessageHistoryRepository implements MessageHistor
     }
 
     @Override
-    public long countUnreadMessages(
-            String conversationId,
-            String readerUserId,
-            long afterSeq,
-            long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        throw unsupported("countUnreadMessages");
-    }
-
-    @Override
     public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
         throw unsupported("findMaxPersistedSeq");
     }

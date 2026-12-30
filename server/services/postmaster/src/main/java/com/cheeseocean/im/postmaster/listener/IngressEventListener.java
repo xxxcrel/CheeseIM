@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.conversation.EnsureSingleConversationRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.enums.ChatType;
-import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
@@ -28,7 +27,6 @@ import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
 import com.cheeseocean.im.postmaster.service.MessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.MessageRouteDecision;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -57,7 +55,6 @@ public class IngressEventListener {
     private final IngressPostCommitFanoutCoordinator fanoutCoordinator;
     private final GroupMembershipFacade groupMembershipFacade;
     private final MessagePolicyEngine messagePolicyEngine;
-    private final ConversationViewReadyCoordinator viewReadyCoordinator;
     private final IngressHotStateUpdater hotStateUpdater;
     private final MessageHistoryRepository messageHistoryRepository;
     private final IngressSendRejectionNotifier sendRejectionNotifier;
@@ -73,7 +70,6 @@ public class IngressEventListener {
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<IngressSendRejectionNotifier> sendRejectionNotifierProvider,
@@ -83,7 +79,6 @@ public class IngressEventListener {
                 fanoutCoordinator,
                 groupMembershipFacade,
                 messagePolicyEngine,
-                viewReadyCoordinator,
                 hotStateUpdater,
                 messageHistoryRepository,
                 sendRejectionNotifierProvider == null ? null : sendRejectionNotifierProvider.getIfAvailable(),
@@ -91,13 +86,12 @@ public class IngressEventListener {
     }
 
     /**
-     * 兼容直接传入协调器且未装配发送拒绝通知器的构造器。
+     * 兼容未装配发送拒绝通知器的构造器。
      */
     public IngressEventListener(
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
             MessageHistoryRepository messageHistoryRepository,
             boolean crossConversationBatchEnabled) {
@@ -105,7 +99,6 @@ public class IngressEventListener {
                 fanoutCoordinator,
                 groupMembershipFacade,
                 messagePolicyEngine,
-                viewReadyCoordinator,
                 hotStateUpdater,
                 messageHistoryRepository,
                 (IngressSendRejectionNotifier) null,
@@ -119,7 +112,6 @@ public class IngressEventListener {
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
-            ConversationViewReadyCoordinator viewReadyCoordinator,
             IngressHotStateUpdater hotStateUpdater,
             MessageHistoryRepository messageHistoryRepository,
             IngressSendRejectionNotifier sendRejectionNotifier,
@@ -127,7 +119,6 @@ public class IngressEventListener {
         this.fanoutCoordinator = fanoutCoordinator;
         this.groupMembershipFacade = groupMembershipFacade;
         this.messagePolicyEngine = messagePolicyEngine;
-        this.viewReadyCoordinator = viewReadyCoordinator;
         this.hotStateUpdater = hotStateUpdater;
         this.messageHistoryRepository = messageHistoryRepository;
         this.sendRejectionNotifier = sendRejectionNotifier;
@@ -135,14 +126,13 @@ public class IngressEventListener {
     }
 
     /**
-     * 兼容直接传入底层状态与异步写回端口的测试构造器。
+     * 兼容直接传入底层状态端口的测试构造器。
      */
     public IngressEventListener(
             IngressPostCommitFanoutCoordinator fanoutCoordinator,
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
             ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
             MessageHistoryRepository messageHistoryRepository,
             boolean crossConversationBatchEnabled) {
         this(
@@ -150,7 +140,6 @@ public class IngressEventListener {
                 groupMembershipFacade,
                 messagePolicyEngine,
                 conversationStateStore,
-                userMaxSeqPersistenceWriter,
                 messageHistoryRepository,
                 null,
                 crossConversationBatchEnabled);
@@ -164,7 +153,6 @@ public class IngressEventListener {
             GroupMembershipFacade groupMembershipFacade,
             MessagePolicyEngine messagePolicyEngine,
             ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter userMaxSeqPersistenceWriter,
             MessageHistoryRepository messageHistoryRepository,
             IngressSendRejectionNotifier sendRejectionNotifier,
             boolean crossConversationBatchEnabled) {
@@ -172,8 +160,7 @@ public class IngressEventListener {
                 fanoutCoordinator,
                 groupMembershipFacade,
                 messagePolicyEngine,
-                new ConversationViewReadyCoordinator(conversationStateStore),
-                new IngressHotStateUpdater(conversationStateStore, userMaxSeqPersistenceWriter),
+                new IngressHotStateUpdater(conversationStateStore),
                 messageHistoryRepository,
                 sendRejectionNotifier,
                 crossConversationBatchEnabled);
@@ -191,7 +178,6 @@ public class IngressEventListener {
                 groupMembershipFacade,
                 messagePolicyEngine,
                 (ConversationStateStore) null,
-                null,
                 messageHistoryRepository,
                 false);
         this.conversationService = conversationService;
@@ -440,10 +426,12 @@ public class IngressEventListener {
             List<RunBatch> committedBatches,
             Set<Integer> suppressedOriginalIndices,
             Map<String, GroupMessageSendPermissionResult> groupPermissions) {
+        // 依据权威 HistoryCommitResult.seq == 1 先补建单聊会话视图，再过滤撤回/过期项，
+        // 防止首条单聊消息撤回重放命中 REPLAYED_REVOKED 时漏建参与者会话。
+        ensureSingleConversationsIfNeeded(committedBatches);
         List<RunBatch> activeBatches = buildActiveBatches(committedBatches, suppressedOriginalIndices);
-        Map<String, String> viewReadyTokens = ensureConversationsIfNeeded(activeBatches, groupPermissions);
         advanceHotState(activeBatches);
-        publishAll(activeBatches, groupPermissions, viewReadyTokens);
+        publishAll(activeBatches, groupPermissions);
     }
 
     private CommitBatchOutcome commitPersistentMessages(
@@ -574,8 +562,7 @@ public class IngressEventListener {
 
     private void publishAll(
             List<RunBatch> activeBatches,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            Map<String, String> viewReadyTokens) {
+            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
         List<KeyedMessage<Message>> allDeliveries = new ArrayList<>();
         List<KeyedMessage<GroupFanoutEvent>> allFanoutJobs = new ArrayList<>();
         for (RunBatch batch : activeBatches) {
@@ -610,16 +597,13 @@ public class IngressEventListener {
                 String groupConvId = groupVersionKey.conversationId();
                 long committedVersion = groupVersionKey.membershipVersion();
                 GroupMessageSendPermissionResult permission = requireGroupPermission(groupPermissions, groupId);
-                boolean createGroupConversation = permission.getGroupType() == GroupTypeEnum.NORMAL_GROUP
-                        && !viewReadyCoordinator.isGroupViewReady(viewReadyTokens.get(groupConvId), committedVersion);
                 fanoutCoordinator.collectGroupFanoutJobs(
                         allFanoutJobs,
                         groupId,
                         groupConvId,
                         messages,
                         permission.getGroupType(),
-                        committedVersion,
-                        createGroupConversation);
+                        committedVersion);
             });
         }
         fanoutCoordinator.publishAll(allDeliveries, allFanoutJobs);
@@ -920,59 +904,58 @@ public class IngressEventListener {
         return current;
     }
 
-    private Map<String, String> ensureConversationsIfNeeded(
-            List<RunBatch> batches,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions) {
+    /**
+     * 仅在本次提交批包含规范单聊（{@code s:}）首条消息（{@code seq == 1}）时合并调用一次
+     * {@link ConversationService#ensureSingleChatConversations} 幂等建行；
+     * 非首条热单聊零 Dubbo RPC，删后新消息通过读侧 {@code deleted_seq} 逻辑隐藏自动重现。
+     */
+    private void ensureSingleConversationsIfNeeded(List<RunBatch> batches) {
         Map<String, EnsureSingleConversationRequest> privateByConv = new LinkedHashMap<>();
-        Set<String> checkConvIds = new LinkedHashSet<>();
         for (RunBatch batch : batches) {
-            if (!batch.storageMsgList.isEmpty() && batch.seqRange != null) {
-                EventCtx sample = batch.storageMsgList.get(0);
-                if (sample.msg().getChatType() == ChatType.PRIVATE) {
-                    String convId = sample.convId();
-                    long triggerSeq = batch.seqRange.endSeq();
-                    EnsureSingleConversationRequest existing = privateByConv.get(convId);
-                    if (existing == null) {
-                        EnsureSingleConversationRequest req = new EnsureSingleConversationRequest();
-                        req.setSenderId(sample.msg().getSenderId());
-                        req.setReceiverId(sample.msg().getReceiverId());
-                        req.setConversationId(convId);
-                        req.setConversationType(ChatType.PRIVATE.getCode());
-                        req.setTriggerSeq(triggerSeq);
-                        privateByConv.put(convId, req);
-                    } else if (triggerSeq > existing.getTriggerSeq()) {
-                        existing.setTriggerSeq(triggerSeq);
+            if (batch.storageMsgList.isEmpty()) {
+                continue;
+            }
+            EventCtx sample = batch.storageMsgList.get(0);
+            if (sample.msg().getChatType() != ChatType.PRIVATE) {
+                continue;
+            }
+            long minSeq = Long.MAX_VALUE;
+            long maxSeq = 0L;
+            for (EventCtx ctx : batch.storageMsgList) {
+                long seq = ctx.msg().getSeq();
+                if (seq > 0L) {
+                    if (seq < minSeq) {
+                        minSeq = seq;
                     }
-                    checkConvIds.add(convId);
+                    if (seq > maxSeq) {
+                        maxSeq = seq;
+                    }
                 }
             }
-            collectNormalGroupConversationIds(batch.storageMsgList, groupPermissions, checkConvIds);
-            collectNormalGroupConversationIds(batch.storageNotificationList, groupPermissions, checkConvIds);
+            if (minSeq != 1L) {
+                continue;
+            }
+            String convId = sample.convId();
+            EnsureSingleConversationRequest existing = privateByConv.get(convId);
+            if (existing == null) {
+                EnsureSingleConversationRequest req = new EnsureSingleConversationRequest();
+                req.setSenderId(sample.msg().getSenderId());
+                req.setReceiverId(sample.msg().getReceiverId());
+                req.setConversationId(convId);
+                req.setConversationType(ChatType.PRIVATE.getCode());
+                req.setTriggerSeq(maxSeq);
+                privateByConv.put(convId, req);
+            } else if (maxSeq > existing.getTriggerSeq()) {
+                existing.setTriggerSeq(maxSeq);
+            }
         }
-        return viewReadyCoordinator.ensureSingleConversationsAndLoadTokens(
-                checkConvIds, privateByConv, conversationService);
-    }
-
-    private void collectNormalGroupConversationIds(
-            List<EventCtx> entries,
-            Map<String, GroupMessageSendPermissionResult> groupPermissions,
-            Set<String> target) {
-        if (entries == null || entries.isEmpty()) {
+        if (privateByConv.isEmpty()) {
             return;
         }
-        for (EventCtx ctx : entries) {
-            if (!ctx.decision().sendDelivery() || ctx.msg().getChatType() != ChatType.GROUP) {
-                continue;
-            }
-            String groupId = ctx.msg().getGroupId();
-            if (groupId == null || groupId.isBlank()) {
-                continue;
-            }
-            GroupMessageSendPermissionResult permission = requireGroupPermission(groupPermissions, groupId);
-            if (permission.getGroupType() == GroupTypeEnum.NORMAL_GROUP) {
-                target.add(ctx.convId());
-            }
+        if (conversationService == null) {
+            throw new IllegalStateException("ConversationService is unavailable for single chat conversation creation");
         }
+        conversationService.ensureSingleChatConversations(new ArrayList<>(privateByConv.values()));
     }
 
     private GroupMessageSendPermissionResult requireGroupPermission(

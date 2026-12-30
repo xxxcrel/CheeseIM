@@ -24,11 +24,11 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.listener.IngressEventListener;
 import com.cheeseocean.im.postmaster.listener.IngressPostCommitFanoutCoordinator;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -118,7 +118,6 @@ class P003SuperGroupHistoryAndIngressTest {
         assertTrue(page.isCompleted());
         verifyNoInteractions(historyRepo);
         assertEquals(0L, service.findMaxPersistedSeq("g:super", List.of()));
-        assertEquals(0L, service.countUnreadMessages("g:super", "u1", 0L, 100L, List.of()));
     }
 
     @Test
@@ -176,16 +175,14 @@ class P003SuperGroupHistoryAndIngressTest {
         });
 
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
 

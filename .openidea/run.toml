@@ -1,0 +1,64 @@
+[[configurations]]
+id = "application:server/runtime/ops-center:com.cheeseocean.im.opscenter.OpsCenterApplication"
+name = "OpsCenterApplication"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.opscenter.OpsCenterApplication", "--spring.profiles.active=local"]
+module = "server/runtime/ops-center"
+debug-adapter = "java-debug"
+params = { activeProfiles = "local", classpath = "${classpath}", mainClass = "com.cheeseocean.im.opscenter.OpsCenterApplication", module = "server/runtime/ops-center", programArgs = "", vmOptions = "" }
+
+[[configurations]]
+id = "application:server/runtime/bootstrap-all:com.cheeseocean.im.bootstrap.all.AllInOneApplication"
+name = "AllInOneApplication"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.bootstrap.all.AllInOneApplication", "--spring.profiles.active=local"]
+module = "server/runtime/bootstrap-all"
+debug-adapter = "java-debug"
+params = { activeProfiles = "local", classpath = "${classpath}", mainClass = "com.cheeseocean.im.bootstrap.all.AllInOneApplication", module = "server/runtime/bootstrap-all", programArgs = "", vmOptions = "" }
+
+[[configurations]]
+id = "user:postbook"
+name = "Postbook"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.postbook.Postbook"]
+module = "server/services/postbook"
+debug-adapter = "java-debug"
+
+[[configurations]]
+id = "user:postbox"
+name = "Postbox"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.postbox.Postbox"]
+module = "server/services/postbox"
+debug-adapter = "java-debug"
+
+[[configurations]]
+id = "user:postdepot"
+name = "Postdepot"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.postdepot.Postdepot"]
+module = "server/services/postdepot"
+debug-adapter = "java-debug"
+
+[[configurations]]
+id = "user:postdesk"
+name = "Postdesk"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.postdesk.Postdesk"]
+module = "server/services/postdesk"
+debug-adapter = "java-debug"
+
+[[configurations]]
+id = "user:postman"
+name = "Postman"
+kind = "spring-boot"
+command = "java"
+args = ["-cp", "${classpath}", "com.cheeseocean.im.postman.Postman"]
+module = "server/services/postman"
+debug-adapter = "java-debug"

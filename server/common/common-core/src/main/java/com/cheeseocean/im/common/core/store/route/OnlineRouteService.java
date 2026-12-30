@@ -37,18 +37,5 @@ public interface OnlineRouteService {
         return result;
     }
 
-    /**
-     * 绕过进程本地路由缓存直接查询底层存储，并同步刷新或驱逐对应用户的本地缓存。
-     */
-    default Map<String, List<RouteSnapshot>> findByUsersFresh(Collection<String> userIds) {
-        return findByUsers(userIds);
-    }
-
-    /**
-     * 立即驱逐指定用户的进程本地路由缓存。
-     */
-    default void invalidateLocalRoutes(Collection<String> userIds) {
-    }
-
     List<RouteSnapshot> findBySession(String sessionId);
 }

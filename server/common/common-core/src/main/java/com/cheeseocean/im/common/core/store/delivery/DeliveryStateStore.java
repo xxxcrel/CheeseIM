@@ -1,7 +1,7 @@
 package com.cheeseocean.im.common.core.store.delivery;
 
 /**
- * 用户设备在会话中的送达高水位热状态。
+ * 用户在会话中的送达高水位热状态。
  *
  * @author xxxcrel
  */
@@ -11,19 +11,19 @@ public interface DeliveryStateStore {
     }
 
     /**
-     * 冷态下原子合并当前热水位、同设备持久水位与已授权裁剪的 ACK。
+     * 冷态下原子合并当前热水位、会话持久水位与已授权裁剪的 ACK。
      * 仅恢复持久水位时不计作 ACK 推进。
      */
     AdvanceResult advanceFromPersisted(
-            String userId, String deviceId, String conversationId, long boundedSeq, long persistedSeq);
+            String userId, String conversationId, long boundedSeq, long persistedSeq);
 
     /**
-     * 单 RTT 热态原子裁剪并推进送达高水位：在单槽 HASH {@code uc:s:<userId>:<conversationId>} 内读取
-     * 热 {@code m}（用户可见 maxSeq），以 {@code min(requestedSeq, m)} 单调推进 {@code d:<deviceId>}。
-     * 若 {@code m} 或 {@code d:<deviceId>} 缺失，返回 {@code null} 由调用方读取持久水位。
+     * 单 RTT 热态原子推进送达高水位：仅当单槽 HASH {@code uc:s:<userId>:<conversationId>} 中已存在 {@code d} 时，
+     * 以已授权裁剪的 {@code boundedSeq} 单调推进 {@code d}；若 {@code d} 缺失则返回 {@code null}，
+     * 由调用方回源持久水位后走 {@link #advanceFromPersisted(String, String, long, long)}。
      */
-    default AdvanceResult advanceWithinHotMax(
-            String userId, String deviceId, String conversationId, long requestedSeq) {
+    default AdvanceResult advanceIfPresent(
+            String userId, String conversationId, long boundedSeq) {
         return null;
     }
 }

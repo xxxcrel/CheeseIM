@@ -22,7 +22,6 @@ dependencies {
     testImplementation "org.java-websocket:Java-WebSocket:${javaWebSocketVersion}"
     testImplementation 'org.springframework.kafka:spring-kafka'
     testImplementation project(':postman')
-    testImplementation project(':postbox')
     testImplementation project(':postmaster')
 }
 

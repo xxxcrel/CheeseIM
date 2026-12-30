@@ -12,8 +12,8 @@ import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochReposi
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupRepository;
 import com.cheeseocean.im.common.core.notification.NotificationSender;
-import com.cheeseocean.im.postbook.service.conversation.ConversationSettingsMutationService;
-import com.cheeseocean.im.postbook.service.conversation.ConversationViewCache;
+import com.cheeseocean.im.postbook.postbox.ConversationSettingsMutationService;
+import com.cheeseocean.im.postbook.postbox.ConversationViewCache;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 

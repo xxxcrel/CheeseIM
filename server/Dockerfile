@@ -8,7 +8,7 @@ WORKDIR /workspace
 COPY . .
 
 RUN case "${MODULE}" in \
-        postdesk|postbook|postdepot|postoffice|postbox|postmaster|postman) ;; \
+        postdesk|postbook|postdepot|postoffice|postman|postmaster) ;; \
         *) echo "Unsupported production module: ${MODULE}" >&2; exit 64 ;; \
     esac \
     && chmod +x gradlew \

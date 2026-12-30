@@ -20,11 +20,11 @@ import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -48,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -65,8 +66,9 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("s:userA:userB", 1000L));
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message msg = singleMessage();
         listener.handle(List.of(msg));
@@ -78,36 +80,30 @@ class IngressEventListenerTest {
         assertEquals("s:userA:userB", inputs.get(0).conversationId());
         assertEquals(1001L, msg.getSeq());
 
-        List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
-        Message delivery = QueueMessageMapper.parse(deliveries.get(0).payload());
+        List<Message> deliveries = captureDeliveryBatch(deliveryDispatcher);
+        Message delivery = deliveries.get(0);
         assertEquals("userB", delivery.getReceiverId());
         assertEquals(1001L, delivery.getSeq());
     }
 
     @Test
-    void shouldAtomicallyAdvanceDirectParticipantMaxSeqAndReceiverUnread() {
+    void shouldAdvanceConversationMaxSeqOncePerDirectBatch() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("s:userA:userB", 1000L));
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                        new MessageProducer(queueAdapter, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(500, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 stateStore,
-                writer,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
 
         listener.handle(List.of(singleMessage()));
 
-        verify(stateStore).advanceUserMaxSeq("userA", "s:userA:userB", 1001L, 1001L, List.of());
-        verify(stateStore).advanceUserMaxSeq("userB", "s:userA:userB", 1001L, 1001L, List.of(1001L));
-        verify(writer).enqueue("userA", "s:userA:userB", 1001L);
-        verify(writer).enqueue("userB", "s:userA:userB", 1001L);
         verify(stateStore).setConversationMaxSeq("s:userA:userB", 1001L);
     }
 
@@ -118,8 +114,9 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("s:userA:userB", 9L));
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message first = singleMessage();
         Message second = singleMessage();
@@ -133,12 +130,12 @@ class IngressEventListenerTest {
         assertEquals(10L, first.getSeq());
         assertEquals(11L, second.getSeq());
 
-        List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
+        List<Message> deliveries = captureDeliveryBatch(deliveryDispatcher);
         assertEquals(2, deliveries.size());
-        assertEquals("s:userA:userB", deliveries.get(0).key());
-        assertEquals("s:userA:userB", deliveries.get(1).key());
-        assertEquals(10L, QueueMessageMapper.parse(deliveries.get(0).payload()).getSeq());
-        assertEquals(11L, QueueMessageMapper.parse(deliveries.get(1).payload()).getSeq());
+        assertEquals("s:userA:userB", deliveries.get(0).getConversationId());
+        assertEquals("s:userA:userB", deliveries.get(1).getConversationId());
+        assertEquals(10L, deliveries.get(0).getSeq());
+        assertEquals(11L, deliveries.get(1).getSeq());
     }
 
     @Test
@@ -171,15 +168,16 @@ class IngressEventListenerTest {
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("g:crew", 2001L));
         when(groupMembershipFacade.loadGroupType("crew")).thenReturn(GroupTypeEnum.SUPER_GROUP);
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message msg = groupMessage();
         listener.handle(List.of(msg));
 
         verify(historyRepository).commitBatch(anyList());
         assertEquals(2002L, msg.getSeq());
-        verify(queueAdapter, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verify(deliveryDispatcher, never()).deliverBatchAsync(anyList());
         verify(queueAdapter, never()).send(eq(TopicNames.GROUP_FANOUT), anyString(), any());
         verify(groupMembershipFacade, never()).loadGroupMembers("crew");
     }
@@ -205,8 +203,9 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("s:userA:userB", 1000L));
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message message = singleMessage();
         message.getOptions().setNeedOnlinePush(false);
@@ -215,7 +214,7 @@ class IngressEventListenerTest {
 
         verify(historyRepository).commitBatch(anyList());
         assertEquals(1001L, message.getSeq());
-        verify(queueAdapter, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verify(deliveryDispatcher, never()).deliverBatchAsync(anyList());
     }
 
     @Test
@@ -256,10 +255,9 @@ class IngressEventListenerTest {
         ArgumentCaptor<byte[]> fanout = forClass(byte[].class);
         verify(queueAdapter).send(eq(TopicNames.GROUP_FANOUT), eq("g:crew"), fanout.capture());
         GroupFanoutEvent event = new ObjectMapper().readValue(fanout.getValue(), GroupFanoutEvent.class);
-        Assertions.assertTrue(event.isCreateConversation());
+        Assertions.assertEquals("g:crew", event.getConversationId());
         verify(groupMembershipFacade, never()).loadGroupMembers("crew");
-        verify(conversationService, never()).ensureGroupChatConversations(
-                anyString(), anyString(), anyList(), anyLong());
+        verifyNoInteractions(conversationService);
     }
 
     @Test
@@ -268,8 +266,9 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of());
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message msg = notificationMessage();
         listener.handle(List.of(msg));
@@ -277,8 +276,8 @@ class IngressEventListenerTest {
         verify(historyRepository).commitBatch(anyList());
         assertEquals("n:userB", msg.getConversationId());
         assertEquals(1L, msg.getSeq());
-        List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
-        assertEquals("n:userB", deliveries.get(0).key());
+        List<Message> deliveries = captureDeliveryBatch(deliveryDispatcher);
+        assertEquals("n:userB", deliveries.get(0).getConversationId());
     }
 
     @Test
@@ -287,14 +286,15 @@ class IngressEventListenerTest {
         GroupMembershipFacade groupMembershipFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepository = stubHistoryRepo(Map.of("s:userA:userB", 76L));
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = listener(
-                queueAdapter, groupMembershipFacade, historyRepository);
+                queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository);
 
         Message message = singleMessage();
         listener.handle(List.of(message));
 
-        List<KeyedMessage<byte[]>> deliveries = captureDeliveryBatch(queueAdapter);
-        Message actual = QueueMessageMapper.parse(deliveries.get(0).payload());
+        List<Message> deliveries = captureDeliveryBatch(deliveryDispatcher);
+        Message actual = deliveries.get(0);
 
         assertArrayEquals("hello".getBytes(), actual.getContent());
         assertEquals(77L, actual.getSeq());
@@ -332,9 +332,9 @@ class IngressEventListenerTest {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static List<KeyedMessage<byte[]>> captureDeliveryBatch(QueueAdapter queueAdapter) {
-        ArgumentCaptor<List<KeyedMessage<byte[]>>> captor = ArgumentCaptor.forClass((Class) List.class);
-        verify(queueAdapter).sendBatch(eq(TopicNames.DELIVERY), captor.capture());
+    private static List<Message> captureDeliveryBatch(OnlineDeliveryDispatcher deliveryDispatcher) {
+        ArgumentCaptor<List<Message>> captor = ArgumentCaptor.forClass((Class) List.class);
+        verify(deliveryDispatcher).deliverBatchAsync(captor.capture());
         return captor.getValue();
     }
 
@@ -342,12 +342,31 @@ class IngressEventListenerTest {
             QueueAdapter queueAdapter,
             GroupMembershipFacade groupMembershipFacade,
             MessageHistoryRepository historyRepository) {
-        return listener(queueAdapter, groupMembershipFacade, historyRepository,
+        return listener(queueAdapter, mock(OnlineDeliveryDispatcher.class), groupMembershipFacade, historyRepository,
                 mock(ConversationService.class));
     }
 
     private static IngressEventListener listener(
             QueueAdapter queueAdapter,
+            OnlineDeliveryDispatcher deliveryDispatcher,
+            GroupMembershipFacade groupMembershipFacade,
+            MessageHistoryRepository historyRepository) {
+        return listener(queueAdapter, deliveryDispatcher, groupMembershipFacade, historyRepository,
+                mock(ConversationService.class));
+    }
+
+    private static IngressEventListener listener(
+            QueueAdapter queueAdapter,
+            GroupMembershipFacade groupMembershipFacade,
+            MessageHistoryRepository historyRepository,
+            ConversationService conversationService) {
+        return listener(queueAdapter, mock(OnlineDeliveryDispatcher.class), groupMembershipFacade, historyRepository,
+                conversationService);
+    }
+
+    private static IngressEventListener listener(
+            QueueAdapter queueAdapter,
+            OnlineDeliveryDispatcher deliveryDispatcher,
             GroupMembershipFacade groupMembershipFacade,
             MessageHistoryRepository historyRepository,
             ConversationService conversationService) {
@@ -369,7 +388,7 @@ class IngressEventListenerTest {
         });
         return new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queueAdapter, new ObjectMapper(), 786432),
+                        new MessageProducer(queueAdapter, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(500, 10, 524288)),
                 groupMembershipFacade,
                 new DefaultMessagePolicyEngine(),

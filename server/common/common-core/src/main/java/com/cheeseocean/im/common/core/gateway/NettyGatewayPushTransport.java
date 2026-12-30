@@ -60,7 +60,7 @@ import java.util.function.Function;
 /**
  * 基于 Netty 持久多路复用 TCP 连接的网关直连推流客户端。
  *
- * <p>按 {@code gatewayNode} 维护长连接、节点地址本地缓存与单节点断路器，供 postman 在线投递
+ * <p>按 {@code gatewayNode} 维护长连接、节点地址本地缓存与单节点断路器，供 postmaster 在线投递
  * 与 postoffice 跨节点踢线共用。</p>
  *
  * @author xxxcrel

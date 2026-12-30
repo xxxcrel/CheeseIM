@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ConfigLayeringTest {
 
     private static final List<String> SERVICE_MODULES = List.of(
-            "postdesk", "postbook", "postdepot", "postoffice", "postmaster", "postman", "postbox"
+            "postdesk", "postbook", "postdepot", "postoffice", "postmaster", "postman"
     );
 
     private static final List<String> FORBIDDEN_MODULE_KEYS = List.of(
@@ -126,8 +126,7 @@ class ConfigLayeringTest {
             "postdepot,  18086, 19086, business,         'readinessState,storage,redis', true",
             "postoffice, -1,    19080, none,             'readinessState,redis',         true",
             "postmaster, -1,    19081, 'business,history','readinessState,storage,redis',true",
-            "postman,    -1,    19083, business,         'readinessState,storage,redis', true",
-            "postbox,    -1,    19082, none,             'readinessState,redis',         true"
+            "postman,    -1,    19082, none,             'readinessState,redis',         true"
     })
     void standaloneServicesShouldResolveExpectedProcessMetadata(
             String service,
@@ -171,13 +170,13 @@ class ConfigLayeringTest {
         assertThat(postdesk.getProperty("dubbo.metadata-report.address")).isEqualTo("consul-mapping://consul:8500");
         assertThat(postdesk.getProperty("cheeseim.api.rate-limit.trusted-proxy-hops")).isEqualTo("1");
 
-        ConfigurableEnvironment postbox = loadEnvironment("application-postbox", List.of("cluster"), clusterEnv);
-        assertThat(postbox.getProperty("cheeseim.runtime.mode")).isEqualTo("cluster");
-        assertThat(postbox.getProperty("cheeseim.queue.type")).isEqualTo("kafka");
-        assertThat(postbox.getProperty("cheeseim.queue.consumer.max-attempts")).isEqualTo("6");
-        assertThat(postbox.getProperty("cheeseim.queue.consumer.retry-interval-millis")).isEqualTo("4000");
-        assertThat(postbox.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
-        assertThat(postbox.getProperty("cheeseim.storage.enabled-domains")).isEqualTo("none");
+        ConfigurableEnvironment postman = loadEnvironment("application-postman", List.of("cluster"), clusterEnv);
+        assertThat(postman.getProperty("cheeseim.runtime.mode")).isEqualTo("cluster");
+        assertThat(postman.getProperty("cheeseim.queue.type")).isEqualTo("kafka");
+        assertThat(postman.getProperty("cheeseim.queue.consumer.max-attempts")).isEqualTo("6");
+        assertThat(postman.getProperty("cheeseim.queue.consumer.retry-interval-millis")).isEqualTo("4000");
+        assertThat(postman.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isNull();
+        assertThat(postman.getProperty("cheeseim.storage.enabled-domains")).isEqualTo("none");
 
         ConfigurableEnvironment postmaster = loadEnvironment("application-postmaster", List.of("cluster"), clusterEnv);
         assertThat(postmaster.getProperty("cheeseim.queue.consumer.retry-interval-millis")).isEqualTo("1000");
@@ -189,7 +188,7 @@ class ConfigLayeringTest {
         assertThat(postmaster.getProperty("cheeseim.conversation-seq.single-reserve-size")).isNull();
         assertThat(postmaster.getProperty("cheeseim.conversation-seq.group-reserve-size")).isNull();
         assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.ingress")).isEqualTo("64");
-        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
+        assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isNull();
         assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.group-fanout")).isEqualTo("64");
         assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.offlinepush")).isEqualTo("64");
         assertThat(postmaster.getProperty("cheeseim.queue.kafka.topics.topic-partitions.history")).isNull();
@@ -213,7 +212,7 @@ class ConfigLayeringTest {
         assertThat(ops.getProperty("cheeseim.queue.type")).isEqualTo("kafka");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.auto-create-enabled")).isEqualTo("false");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.ingress")).isEqualTo("64");
-        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isEqualTo("128");
+        assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.delivery")).isNull();
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.group-fanout")).isEqualTo("64");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.offlinepush")).isEqualTo("64");
         assertThat(ops.getProperty("cheeseim.queue.kafka.topics.topic-partitions.history")).isNull();

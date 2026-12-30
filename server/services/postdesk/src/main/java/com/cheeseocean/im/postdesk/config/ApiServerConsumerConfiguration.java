@@ -1,7 +1,6 @@
 package com.cheeseocean.im.postdesk.config;
 
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
@@ -79,14 +78,6 @@ public class ApiServerConsumerConfiguration {
     @Primary
     @DubboReference(check = false, retries = 0, actives = 100)
     public ReferenceBean<ReadStateService> postdeskReadStateService() {
-        return new ReferenceBean<>();
-    }
-
-    /** 控制事件补拉禁重试并限制并发，防止超时放大拖垮网关线程。 */
-    @Bean
-    @Primary
-    @DubboReference(check = false, retries = 0, actives = 100)
-    public ReferenceBean<ConversationControlEventQueryService> postdeskConversationControlEventQueryService() {
         return new ReferenceBean<>();
     }
 

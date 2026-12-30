@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.HistoryMessage;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.PendingSendStatusItem;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 
@@ -69,54 +70,6 @@ public interface MessageHistoryQueryService {
     }
 
     /**
-     * 统计指定读者在 {@code (afterSeq, upToSeq]} 区间内真实未读收件消息数
-     *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）；返回负数表示当前实现不支持。
-     */
-    default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        return -1L;
-    }
-
-    /**
-     * 在给定群成员可见版本区间内统计 {@code (afterSeq, upToSeq]} 真实未读收件消息数。
-     */
-    default long countUnreadMessages(
-            String conversationId,
-            String readerUserId,
-            long afterSeq,
-            long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (visibleVersionRanges == null) {
-            return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq);
-        }
-        return -1L;
-    }
-
-    /**
-     * 批量统计指定读者在多个会话 {@code (beginSeq, endSeq]} 区间内的真实未读收件消息数，
-     * 用于重连读快照冷回源时将多次串行 RPC 合并为单次批量调用。
-     */
-    default Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
-        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
-        for (SeqRangeRequest range : ranges) {
-            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
-                continue;
-            }
-            results.put(
-                    range.getConversationId(),
-                    countUnreadMessages(
-                            range.getConversationId(),
-                            readerUserId,
-                            range.getBeginSeq(),
-                            range.getEndSeq(),
-                            range.getVisibleVersionRanges()));
-        }
-        return results;
-    }
-
-    /**
      * 查询指定会话在历史存储中可证明已落盘的最高 seq（支持按群成员可见版本区间过滤）；
      * 无可见消息时返回 {@code 0}，严禁返回号段预留上界。
      */
@@ -150,5 +103,15 @@ public interface MessageHistoryQueryService {
      */
     default Map<String, AttachmentAccessInfo> findAttachmentAccessInfos(Collection<String> attachmentIds) {
         return Map.of();
+    }
+
+    /**
+     * 批量核对发送者在指定会话内待确认消息的最终状态（已提交历史 / 已拒收 / 仍在途）。
+     */
+    default List<PendingSendStatusItem> checkPendingSendStatus(
+            String senderId,
+            String conversationId,
+            List<String> clientMsgIds) {
+        return List.of();
     }
 }

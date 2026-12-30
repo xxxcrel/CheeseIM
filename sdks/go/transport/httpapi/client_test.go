@@ -472,6 +472,95 @@ func TestClientPullMessagesOrdersBodyRanges(t *testing.T) {
 	}
 }
 
+func TestClientSyncConversationMutationsAndSendStatusAndPeerReadSeq(t *testing.T) {
+	client := New("https://example.invalid", time.Second)
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/api/im/conversations/s:u1:u2/mutations":
+			if r.Method != http.MethodGet {
+				t.Fatalf("method = %q, want GET", r.Method)
+			}
+			if got := r.URL.Query().Get("afterCreatedAt"); got != "100" {
+				t.Fatalf("afterCreatedAt = %q, want 100", got)
+			}
+			if got := r.URL.Query().Get("afterMutationId"); got != "m-1" {
+				t.Fatalf("afterMutationId = %q, want m-1", got)
+			}
+			if got := r.URL.Query().Get("limit"); got != "50" {
+				t.Fatalf("limit = %q, want 50", got)
+			}
+			return jsonResponse(map[string]any{
+				"mutations": []map[string]any{{
+					"mutationId":      "m-2",
+					"conversationId":  "s:u1:u2",
+					"serverMsgId":     "srv-10",
+					"operatorUserId":  "u2",
+					"operatorName":    "Bob",
+					"revokedAt":       int64(200),
+					"mutationVersion": int64(2),
+				}},
+				"nextCreatedAt":  int64(200),
+				"nextMutationId": "m-2",
+				"hasMore":        true,
+			}), nil
+		case "/api/im/conversations/s:u1:u2/send-status":
+			if r.Method != http.MethodPost {
+				t.Fatalf("method = %q, want POST", r.Method)
+			}
+			var body struct {
+				ClientMsgIDs []string `json:"clientMsgIds"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode body error = %v", err)
+			}
+			if len(body.ClientMsgIDs) != 2 || body.ClientMsgIDs[0] != "c1" || body.ClientMsgIDs[1] != "c2" {
+				t.Fatalf("unexpected clientMsgIds = %#v", body.ClientMsgIDs)
+			}
+			return jsonResponse(map[string]any{
+				"conversationId": "s:u1:u2",
+				"items": []map[string]any{
+					{"clientMsgId": "c1", "status": "COMMITTED", "serverMsgId": "srv-1", "seq": int64(42)},
+					{"clientMsgId": "c2", "status": "REJECTED", "errorCode": 2001, "rejectedAt": int64(300)},
+				},
+			}), nil
+		case "/api/im/conversations/read-snapshots":
+			return jsonResponse([]map[string]any{
+				{"conversationId": "s:u1:u2", "readSeq": 5, "maxSeq": 10, "unreadCount": 0, "peerDeliveredSeq": 9, "peerReadSeq": 8},
+			}), nil
+		default:
+			t.Fatalf("unexpected path = %q", r.URL.Path)
+			return nil, nil
+		}
+	})
+
+	mutRes, err := client.SyncConversationMutations(context.Background(), "token-1", "s:u1:u2", types.MessageMutationSyncCursor{
+		AfterCreatedAt:  100,
+		AfterMutationID: "m-1",
+	}, 50)
+	if err != nil {
+		t.Fatalf("SyncConversationMutations() error = %v", err)
+	}
+	if !mutRes.HasMore || mutRes.NextCreatedAt != 200 || mutRes.NextMutationID != "m-2" || len(mutRes.Mutations) != 1 || mutRes.Mutations[0].ServerMsgID != "srv-10" {
+		t.Fatalf("unexpected mutation response = %+v", mutRes)
+	}
+
+	statusRes, err := client.CheckPendingSendStatus(context.Background(), "token-1", "s:u1:u2", []string{"c1", "c2"})
+	if err != nil {
+		t.Fatalf("CheckPendingSendStatus() error = %v", err)
+	}
+	if len(statusRes.Items) != 2 || statusRes.Items[0].Status != types.PendingSendStatusCommitted || statusRes.Items[0].Seq != 42 || statusRes.Items[1].Status != types.PendingSendStatusRejected || statusRes.Items[1].ErrorCode != 2001 {
+		t.Fatalf("unexpected send status response = %+v", statusRes)
+	}
+
+	snaps, err := client.GetConversationReadSnapshots(context.Background(), "token-1")
+	if err != nil {
+		t.Fatalf("GetConversationReadSnapshots() error = %v", err)
+	}
+	if len(snaps) != 1 || snaps[0].PeerReadSeq != 8 || snaps[0].PeerDeliveredSeq != 9 {
+		t.Fatalf("unexpected snapshots = %+v", snaps)
+	}
+}
+
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {

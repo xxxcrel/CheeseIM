@@ -1,7 +1,7 @@
 package com.cheeseocean.im.common.api.enums;
 
 /**
- * postman 与 postoffice 直连推流通道的内部帧类型。
+ * postmaster 与 postoffice 直连推流通道的内部帧类型。
  *
  * @author xxxcrel
  */

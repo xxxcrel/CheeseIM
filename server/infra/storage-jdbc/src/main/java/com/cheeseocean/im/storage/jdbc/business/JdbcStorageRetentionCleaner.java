@@ -5,7 +5,7 @@ import com.cheeseocean.im.storage.jdbc.history.JdbcMessageHistoryRepository;
 import java.util.function.IntSupplier;
 
 /**
- * 关系型存储过期数据清理入口，替代 Mongo TTL 索引按有界批次清理已完成扇出任务、旧版本日志、过期控制事件与过期历史映射。
+ * 关系型存储过期数据清理入口，按有界批次清理旧版本日志与过期历史映射。
  *
  * <p>各仓储依赖均允许为空，替换单个仓储实现不会连带禁用其余表的过期清理。</p>
  *
@@ -17,41 +17,25 @@ public class JdbcStorageRetentionCleaner {
     public static final long DEFAULT_MAX_DURATION_MILLIS = 15_000L;
     public static final long DEFAULT_MAPPING_RETENTION_MILLIS = 90L * 24 * 60 * 60 * 1000L;
 
-    private final JdbcGroupFanoutJobStore groupFanoutJobStore;
     private final JdbcConversationVersionLogRepository versionLogRepository;
-    private final JdbcConversationControlEventRepository controlEventRepository;
     private final JdbcMessageHistoryRepository historyRepository;
     private final long mappingRetentionMillis;
 
-    public JdbcStorageRetentionCleaner(
-            JdbcGroupFanoutJobStore groupFanoutJobStore,
-            JdbcConversationVersionLogRepository versionLogRepository,
-            JdbcConversationControlEventRepository controlEventRepository) {
-        this(groupFanoutJobStore, versionLogRepository, controlEventRepository, null, DEFAULT_MAPPING_RETENTION_MILLIS);
+    public JdbcStorageRetentionCleaner(JdbcConversationVersionLogRepository versionLogRepository) {
+        this(versionLogRepository, null, DEFAULT_MAPPING_RETENTION_MILLIS);
     }
 
     public JdbcStorageRetentionCleaner(
-            JdbcGroupFanoutJobStore groupFanoutJobStore,
             JdbcConversationVersionLogRepository versionLogRepository,
-            JdbcConversationControlEventRepository controlEventRepository,
             JdbcMessageHistoryRepository historyRepository) {
-        this(
-                groupFanoutJobStore,
-                versionLogRepository,
-                controlEventRepository,
-                historyRepository,
-                DEFAULT_MAPPING_RETENTION_MILLIS);
+        this(versionLogRepository, historyRepository, DEFAULT_MAPPING_RETENTION_MILLIS);
     }
 
     public JdbcStorageRetentionCleaner(
-            JdbcGroupFanoutJobStore groupFanoutJobStore,
             JdbcConversationVersionLogRepository versionLogRepository,
-            JdbcConversationControlEventRepository controlEventRepository,
             JdbcMessageHistoryRepository historyRepository,
             long mappingRetentionMillis) {
-        this.groupFanoutJobStore = groupFanoutJobStore;
         this.versionLogRepository = versionLogRepository;
-        this.controlEventRepository = controlEventRepository;
         this.historyRepository = historyRepository;
         this.mappingRetentionMillis = Math.max(0L, mappingRetentionMillis);
     }
@@ -77,7 +61,7 @@ public class JdbcStorageRetentionCleaner {
     }
 
     /**
-     * 仅清理业务域 3 张过期表（不包含历史映射表）。
+     * 仅清理业务域过期表（不包含历史映射表）。
      */
     public CleanupSummary cleanBusinessWithinBudget(
             long nowMillis,
@@ -88,23 +72,11 @@ public class JdbcStorageRetentionCleaner {
         long overallDeadlineNanos = System.nanoTime() + Math.max(100L, maxDurationMillis) * 1_000_000L;
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
 
-        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, 3);
-        int totalFanout = drainTable(
-                () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
-                limit,
-                fanoutDeadline);
-
-        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, 2);
         int totalVersionLogs = drainTable(
                 () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
                 limit,
-                versionDeadline);
-
-        int totalControlEvents = drainTable(
-                () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
-                limit,
                 overallDeadlineNanos);
-        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents, 0);
+        return new CleanupSummary(totalVersionLogs, 0);
     }
 
     /**
@@ -116,21 +88,15 @@ public class JdbcStorageRetentionCleaner {
 
     public CleanupSummary cleanOnce(long nowMillis, long versionLogRetentionMillis, int batchSize) {
         int limit = Math.max(1, batchSize);
-        int deletedFanoutJobs = groupFanoutJobStore == null
-                ? 0
-                : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit);
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
         int deletedVersionLogs = versionLogRepository == null
                 ? 0
                 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit);
-        int deletedControlEvents = controlEventRepository == null
-                ? 0
-                : controlEventRepository.deleteExpired(nowMillis, limit);
         long mappingCutoff = resolveMappingCutoff(nowMillis);
         int deletedMappings = mappingCutoff <= 0L
                 ? 0
                 : historyRepository.deleteExpiredMappings(mappingCutoff, limit);
-        return new CleanupSummary(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents, deletedMappings);
+        return new CleanupSummary(deletedVersionLogs, deletedMappings);
     }
 
     /**
@@ -148,27 +114,14 @@ public class JdbcStorageRetentionCleaner {
         long overallDeadlineNanos = nowNanos + Math.max(100L, maxDurationMillis) * 1_000_000L;
         long versionCutoff = nowMillis - Math.max(0L, versionLogRetentionMillis);
         long mappingCutoff = resolveMappingCutoff(nowMillis);
-        int tables = mappingCutoff > 0L ? 4 : 3;
 
-        long fanoutDeadline = tableDeadlineNanos(overallDeadlineNanos, tables);
-        int totalFanout = drainTable(
-                () -> groupFanoutJobStore == null ? 0 : groupFanoutJobStore.deleteExpiredCompleted(nowMillis, limit),
-                limit,
-                fanoutDeadline);
-
-        long versionDeadline = tableDeadlineNanos(overallDeadlineNanos, tables - 1);
+        long versionDeadline = mappingCutoff <= 0L
+                ? overallDeadlineNanos
+                : tableDeadlineNanos(overallDeadlineNanos, 2);
         int totalVersionLogs = drainTable(
                 () -> versionLogRepository == null ? 0 : versionLogRepository.deleteLogsCreatedBefore(versionCutoff, limit),
                 limit,
                 versionDeadline);
-
-        long controlDeadline = mappingCutoff <= 0L
-                ? overallDeadlineNanos
-                : tableDeadlineNanos(overallDeadlineNanos, 2);
-        int totalControlEvents = drainTable(
-                () -> controlEventRepository == null ? 0 : controlEventRepository.deleteExpired(nowMillis, limit),
-                limit,
-                controlDeadline);
 
         int totalMappings = 0;
         if (mappingCutoff > 0L) {
@@ -177,7 +130,7 @@ public class JdbcStorageRetentionCleaner {
                     limit,
                     overallDeadlineNanos);
         }
-        return new CleanupSummary(totalFanout, totalVersionLogs, totalControlEvents, totalMappings);
+        return new CleanupSummary(totalVersionLogs, totalMappings);
     }
 
     private long resolveMappingCutoff(long nowMillis) {
@@ -210,17 +163,11 @@ public class JdbcStorageRetentionCleaner {
     }
 
     public record CleanupSummary(
-            int deletedFanoutJobs,
             int deletedVersionLogs,
-            int deletedControlEvents,
             int deletedMappings
     ) {
-        public CleanupSummary(int deletedFanoutJobs, int deletedVersionLogs, int deletedControlEvents) {
-            this(deletedFanoutJobs, deletedVersionLogs, deletedControlEvents, 0);
-        }
-
         public int totalDeleted() {
-            return deletedFanoutJobs + deletedVersionLogs + deletedControlEvents + deletedMappings;
+            return deletedVersionLogs + deletedMappings;
         }
     }
 }

@@ -10,13 +10,11 @@ import java.util.Set;
 public final class TopicNames {
 
     public static final String INGRESS = "ingress";
-    public static final String DELIVERY = "delivery";
     public static final String GROUP_FANOUT = "group-fanout";
     public static final String OFFLINE_PUSH = "offlinepush";
 
     private static final Set<String> MANAGED_TOPICS = Set.of(
             INGRESS,
-            DELIVERY,
             GROUP_FANOUT,
             OFFLINE_PUSH);
 

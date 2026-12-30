@@ -2,9 +2,7 @@ spring:
   config:
     import:
       - classpath:base/common.yml
-      - classpath:base/storage.yml
       - classpath:shared/dubbo-standalone.yml
-      - classpath:shared/direct-push-client.yml
       - classpath:modules/postman.yml
       - classpath:profiles/cluster.yml
       - optional:classpath:profiles/local.yml
@@ -20,22 +18,36 @@ server:
 
 management:
   server:
-    port: ${CHEESEIM_POSTMAN_MANAGEMENT_PORT:19083}
+    port: ${CHEESEIM_POSTMAN_MANAGEMENT_PORT:19082}
   endpoint:
     health:
       group:
         readiness:
-          include: readinessState,storage,redis
+          include: readinessState,redis
 
 cheeseim:
   storage:
-    enabled-domains: business
-    postgres:
-      maximum-pool-size: ${CHEESEIM_POSTMAN_POSTGRES_MAX_POOL_SIZE:${CHEESEIM_POSTGRES_MAX_POOL_SIZE:12}}
-      minimum-idle: ${CHEESEIM_POSTMAN_POSTGRES_MIN_IDLE:${CHEESEIM_POSTGRES_MIN_IDLE:2}}
+    enabled-domains: none
+  queue:
+    consumer:
+      # 与 push-state 15s AMBIGUOUS 租约对齐：5 次重试跨度 20s > 15s，避免超时消息在冷却期未到前误入 DLT。
+      max-attempts: ${CHEESEIM_POSTMAN_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_POSTMAN_RETRY_INTERVAL_MS:4000}
 
 dubbo:
   application:
     name: cheese-im-postman
   protocol:
-    port: 20883
+    port: 20882
+---
+spring:
+  config:
+    activate:
+      on-profile: cluster
+
+cheeseim:
+  queue:
+    consumer:
+      # 集群模式下保持 4s 重试跨度，不被 profiles/cluster.yml 的全局 1s 覆盖。
+      max-attempts: ${CHEESEIM_POSTMAN_MAX_ATTEMPTS:6}
+      retry-interval-millis: ${CHEESEIM_POSTMAN_RETRY_INTERVAL_MS:4000}

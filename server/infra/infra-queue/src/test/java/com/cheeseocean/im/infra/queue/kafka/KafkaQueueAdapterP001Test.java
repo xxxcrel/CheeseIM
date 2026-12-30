@@ -528,7 +528,7 @@ class KafkaQueueAdapterP001Test {
         assertThat(adapter.createBatchErrorHandler(TopicNames.INGRESS, INGRESS_GROUP))
                 .isInstanceOf(IngressBatchErrorHandler.class)
                 .satisfies(h -> assertThat(h.isAckAfterHandle()).isFalse());
-        assertThat(adapter.createBatchErrorHandler(TopicNames.DELIVERY, DELIVERY_GROUP))
+        assertThat(adapter.createBatchErrorHandler(TopicNames.OFFLINE_PUSH, DELIVERY_GROUP))
                 .isInstanceOf(DefaultErrorHandler.class)
                 .satisfies(h -> assertThat(h.isAckAfterHandle()).isTrue());
         assertThat(adapter.createErrorHandler())

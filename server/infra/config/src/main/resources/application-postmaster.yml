@@ -4,6 +4,7 @@ spring:
       - classpath:base/common.yml
       - classpath:base/storage.yml
       - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/direct-push-client.yml
       - classpath:modules/postmaster.yml
       - classpath:profiles/cluster.yml
       - optional:classpath:profiles/local.yml

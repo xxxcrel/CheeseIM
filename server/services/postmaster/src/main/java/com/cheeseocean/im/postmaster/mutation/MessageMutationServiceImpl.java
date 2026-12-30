@@ -1,11 +1,11 @@
 package com.cheeseocean.im.postmaster.mutation;
 
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
+import com.cheeseocean.im.common.api.business.domain.Group;
+import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
 import com.cheeseocean.im.common.api.enums.CommandType;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.enums.MessageMutationTypeEnum;
@@ -15,15 +15,12 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
 import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
-import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.apache.dubbo.config.annotation.DubboService;
@@ -56,16 +53,12 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     private static final int DEFAULT_SYNC_LIMIT = 100;
     private static final int MAX_SYNC_LIMIT = 200;
     private static final int ASYNC_NOTIFY_TARGET_THRESHOLD = 16;
-    private static final long REVOKE_CONTROL_EVENT_TTL_MS = 7L * 24 * 60 * 60 * 1000;
     private static final String REVOKED_SUFFIX = ":REVOKED";
 
     private final MessageHistoryRepository messageHistoryRepository;
     private final PostMasterMessageMutationProperties mutationProperties;
     private final long fallbackRevokeWindowMillis;
     private final GroupMembershipFacade groupMembershipFacade;
-    private final ConversationControlEventRepository controlEventRepository;
-    private final ObjectMapper objectMapper;
-    private final ConversationStateStore conversationStateStore;
     private final ExecutorService asyncNotifyExecutor;
 
     @DubboReference(check = false)
@@ -79,17 +72,11 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             MessageHistoryRepository messageHistoryRepository,
             ObjectProvider<PostMasterMessageMutationProperties> mutationPropertiesProvider,
             @Value("${cheeseim.message-mutation.revoke-window-seconds:120}") long revokeWindowSeconds,
-            GroupMembershipFacade groupMembershipFacade,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper,
-            ConversationStateStore conversationStateStore) {
+            GroupMembershipFacade groupMembershipFacade) {
         this.messageHistoryRepository = messageHistoryRepository;
         this.mutationProperties = mutationPropertiesProvider == null ? null : mutationPropertiesProvider.getIfAvailable();
         this.fallbackRevokeWindowMillis = Math.max(1L, revokeWindowSeconds) * 1_000L;
         this.groupMembershipFacade = groupMembershipFacade;
-        this.controlEventRepository = controlEventRepository;
-        this.objectMapper = objectMapper;
-        this.conversationStateStore = conversationStateStore;
         this.asyncNotifyExecutor = new ThreadPoolExecutor(
                 2,
                 8,
@@ -103,27 +90,13 @@ public class MessageMutationServiceImpl implements MessageMutationService {
     public MessageMutationServiceImpl(
             MessageHistoryRepository messageHistoryRepository,
             long revokeWindowSeconds,
-            GroupMembershipFacade groupMembershipFacade,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper,
-            ConversationStateStore conversationStateStore) {
-        this(messageHistoryRepository, null, revokeWindowSeconds, groupMembershipFacade,
-                controlEventRepository, objectMapper, conversationStateStore);
+            GroupMembershipFacade groupMembershipFacade) {
+        this(messageHistoryRepository, null, revokeWindowSeconds, groupMembershipFacade);
     }
 
     @PreDestroy
     public void shutdown() {
         asyncNotifyExecutor.shutdown();
-    }
-
-    public MessageMutationServiceImpl(
-            MessageHistoryRepository messageHistoryRepository,
-            long revokeWindowSeconds,
-            GroupMembershipFacade groupMembershipFacade,
-            ConversationControlEventRepository controlEventRepository,
-            ObjectMapper objectMapper) {
-        this(messageHistoryRepository, revokeWindowSeconds, groupMembershipFacade,
-                controlEventRepository, objectMapper, null);
     }
 
     @Override
@@ -133,9 +106,9 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (isBlank(operatorUserId) || isBlank(conversationId) || isBlank(serverMsgId)) {
             return MessageMutationResult.rejected(ErrorCode.INVALID_PARAM);
         }
-        ErrorCode accessError = checkConversationAccess(operatorUserId, conversationId);
-        if (accessError != ErrorCode.SUCCESS) {
-            return MessageMutationResult.rejected(accessError);
+        AccessCheckOutcome access = checkConversationAccess(operatorUserId, conversationId);
+        if (access.errorCode() != ErrorCode.SUCCESS) {
+            return MessageMutationResult.rejected(access.errorCode());
         }
 
         MessageIdMapping mapping = messageHistoryRepository.findMappingByServerMessageId(serverMsgId);
@@ -190,34 +163,70 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         if (isBlank(userId) || isBlank(conversationId)) {
             return MessageMutationSyncResult.rejected(ErrorCode.INVALID_PARAM);
         }
-        ErrorCode accessError = checkConversationAccess(userId, conversationId);
-        if (accessError != ErrorCode.SUCCESS) {
-            return MessageMutationSyncResult.rejected(accessError);
+        AccessCheckOutcome access = checkConversationAccess(userId, conversationId);
+        if (access.errorCode() != ErrorCode.SUCCESS) {
+            return MessageMutationSyncResult.rejected(access.errorCode());
         }
 
         long cursorMillis = Math.max(0L, afterCreatedAt);
         Instant cursorTime = Instant.ofEpochMilli(cursorMillis);
         int pageSize = effectiveLimit(limit);
-        List<MessageMutation> docs = messageHistoryRepository.findMutationsAfter(
-                conversationId, cursorTime, afterMutationId, pageSize + 1);
+        PermissionCheckResult permission = access.permission();
+        long minSeq = Math.max(0L, permission.getMinSeq());
+        List<MemberVersionRange> visibleVersionRanges = capVisibleVersionRanges(
+                conversationId, permission.getVisibleVersionRanges());
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return MessageMutationSyncResult.succeeded(List.of(), cursorMillis, afterMutationId, false);
+        }
 
-        boolean hasMore = docs.size() > pageSize;
-        int returned = Math.min(docs.size(), pageSize);
-        List<MessageMutationResult> mutations = new ArrayList<>(returned);
-        for (int index = 0; index < returned; index++) {
-            mutations.add(toResult(docs.get(index)));
+        MessageHistoryRepository.MutationScanSlice slice = messageHistoryRepository.findMutationsAfterAuthorized(
+                conversationId, cursorTime, afterMutationId, pageSize, minSeq, visibleVersionRanges);
+        if (slice == null) {
+            return MessageMutationSyncResult.rejected(ErrorCode.SERVICE_UNAVAILABLE);
         }
-        long nextCreatedAt;
-        String nextMutationId;
-        if (returned > 0) {
-            MessageMutation last = docs.get(returned - 1);
-            nextCreatedAt = last.getCreatedAt().toEpochMilli();
-            nextMutationId = last.getId();
-        } else {
-            nextCreatedAt = cursorMillis;
-            nextMutationId = afterMutationId;
+        List<MessageMutation> docs = slice.mutations() == null ? List.of() : slice.mutations();
+        List<MessageMutationResult> mutations = new ArrayList<>(docs.size());
+        for (MessageMutation doc : docs) {
+            mutations.add(toResult(doc));
         }
-        return MessageMutationSyncResult.succeeded(mutations, nextCreatedAt, nextMutationId, hasMore);
+        long nextCreatedAt = slice.nextCreatedAt() == null ? cursorMillis : slice.nextCreatedAt().toEpochMilli();
+        String nextMutationId = slice.nextMutationId() == null ? afterMutationId : slice.nextMutationId();
+        return MessageMutationSyncResult.succeeded(mutations, nextCreatedAt, nextMutationId, slice.hasMore());
+    }
+
+    private List<MemberVersionRange> capVisibleVersionRanges(
+            String conversationId,
+            List<MemberVersionRange> rawRanges) {
+        if (rawRanges == null || rawRanges.isEmpty() || !conversationId.startsWith("g:") || groupMembershipFacade == null) {
+            return rawRanges;
+        }
+        String groupId = conversationId.substring(2);
+        Group group;
+        try {
+            group = groupMembershipFacade.loadGroup(groupId);
+        } catch (RuntimeException exception) {
+            CommonLoggers.POSTMASTER.warn(
+                    "event=mutation_sync_group_version_lookup_failed conversationId={} exception={}",
+                    conversationId, exception.getClass().getSimpleName());
+            return rawRanges;
+        }
+        if (group == null || group.getMembershipVersion() <= 0L) {
+            return rawRanges;
+        }
+        long currentExclusiveUpper = group.getMembershipVersion() == Long.MAX_VALUE
+                ? Long.MAX_VALUE
+                : group.getMembershipVersion() + 1L;
+        List<MemberVersionRange> capped = new ArrayList<>(rawRanges.size());
+        for (MemberVersionRange range : rawRanges) {
+            if (range == null || range.getJoinedVersion() <= 0L) {
+                continue;
+            }
+            long upper = Math.min(range.getLeftVersionExclusive(), currentExclusiveUpper);
+            if (upper > range.getJoinedVersion()) {
+                capped.add(new MemberVersionRange(range.getJoinedVersion(), upper));
+            }
+        }
+        return capped;
     }
 
     private MessageMutationResult toResult(MessageMutation mutation) {
@@ -248,65 +257,22 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         body.put("revokedAt", result.getRevokedAt());
         body.put("mutationVersion", result.getMutationVersion());
         List<String> targets = notificationTargets(result.getConversationId());
-        invalidateRecipientUnreadCaches(result.getConversationId(), result.getTargetSenderId(), targets);
-        List<ConversationControlEvent> events = appendControlEvents(result, targets, body);
-        if (controlNotificationDispatcher == null) {
+        if (controlNotificationDispatcher == null || targets.isEmpty()) {
             return result;
         }
-        Runnable dispatchTask = () -> {
-            if (events.isEmpty()) {
-                dispatchPartition(targets, "revoke:" + result.getMutationId(), body);
-                return;
-            }
-            for (ConversationControlEvent event : events) {
-                boolean allAccepted = dispatchPartition(event.getTargetUserIds(), event.getEventId(), body);
-                if (allAccepted && controlEventRepository != null) {
-                    try {
-                        controlEventRepository.markDeliveredDirectly(event.getEventId());
-                    } catch (RuntimeException ignored) {
-                        // 标记失败保留 PENDING，由补偿调度器去重收口。
-                    }
-                }
-            }
-        };
-        // 大群撤回将在线投递卸载至有界异步池，避免数百成员在线通知阻塞撤回 RPC；池满时保留 outbox PENDING 由调度器补偿。
+        String deliveryId = "revoke:" + result.getMutationId();
+        Runnable dispatchTask = () -> dispatchPartition(targets, deliveryId, body);
+        // 大群撤回将在线投递卸载至有界异步池，避免数百成员在线通知阻塞撤回 RPC；离线端经 MessageMutationService.sync 恢复。
         if (targets.size() > ASYNC_NOTIFY_TARGET_THRESHOLD) {
             try {
                 asyncNotifyExecutor.execute(dispatchTask);
             } catch (RejectedExecutionException ignored) {
-                // outbox 已持久化，异步派发队列满载时由 ControlEventDeliveryScheduler 异步补偿。
+                // 在线通知仅作低延迟加速，离线与重连客户端通过 im_message_mutation 同步收敛。
             }
         } else {
             dispatchTask.run();
         }
         return result;
-    }
-
-    private void invalidateRecipientUnreadCaches(
-            String conversationId,
-            String senderId,
-            List<String> targets) {
-        if (conversationStateStore == null || isBlank(conversationId) || targets == null || targets.isEmpty()) {
-            return;
-        }
-        List<String> recipients = new ArrayList<>(targets.size());
-        for (String target : targets) {
-            if (!isBlank(target) && !target.equals(senderId)) {
-                recipients.add(target);
-            }
-        }
-        if (recipients.isEmpty()) {
-            return;
-        }
-        try {
-            if (recipients.size() == 1) {
-                conversationStateStore.invalidateUnread(recipients.get(0), conversationId);
-            } else {
-                conversationStateStore.invalidateUnreadBatch(recipients, conversationId);
-            }
-        } catch (RuntimeException ignored) {
-            // 失效失败不影响撤回主流程，下次冷恢复/已读 ACK 仍按持久化历史收敛。
-        }
     }
 
     private boolean dispatchPartition(List<String> targets, String deliveryId, Map<String, Object> body) {
@@ -352,28 +318,6 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         return allAccepted;
     }
 
-    private List<ConversationControlEvent> appendControlEvents(MessageMutationResult result,
-                                                                List<String> targets,
-                                                                Map<String, Object> body) {
-        if (controlEventRepository == null || objectMapper == null || targets.isEmpty()) {
-            return List.of();
-        }
-        try {
-            ConversationControlEvent event = new ConversationControlEvent();
-            event.setEventId("revoke:" + result.getMutationId());
-            event.setConversationId(result.getConversationId());
-            event.setType(ControlEventTypeEnum.MESSAGE_REVOKED);
-            event.setTargetUserIds(targets);
-            event.setPayload(objectMapper.writeValueAsString(body));
-            // 在线撤回控制事件保留 7 天用于短时在线补偿；长离线客户端经 MessageMutationService.sync 游标恢复。
-            event.setExpiresAt(System.currentTimeMillis() + REVOKE_CONTROL_EVENT_TTL_MS);
-            List<ConversationControlEvent> events = controlEventRepository.appendPartitioned(event);
-            return events == null ? List.of() : events;
-        } catch (Exception ignored) {
-            return List.of();
-        }
-    }
-
     private List<String> notificationTargets(String conversationId) {
         if (conversationId == null) {
             return List.of();
@@ -397,9 +341,9 @@ public class MessageMutationServiceImpl implements MessageMutationService {
         }
     }
 
-    private ErrorCode checkConversationAccess(String userId, String conversationId) {
+    private AccessCheckOutcome checkConversationAccess(String userId, String conversationId) {
         if (conversationPermissionService == null) {
-            return ErrorCode.SERVICE_UNAVAILABLE;
+            return new AccessCheckOutcome(ErrorCode.SERVICE_UNAVAILABLE, null);
         }
         try {
             ConversationPermissionRequest request = new ConversationPermissionRequest();
@@ -407,15 +351,20 @@ public class MessageMutationServiceImpl implements MessageMutationService {
             request.setConversationId(conversationId);
             PermissionCheckResult result = conversationPermissionService.check(request);
             if (result == null) {
-                return ErrorCode.SERVICE_UNAVAILABLE;
+                return new AccessCheckOutcome(ErrorCode.SERVICE_UNAVAILABLE, null);
             }
-            return result.isAllowed() ? ErrorCode.SUCCESS : ErrorCode.CONVERSATION_ACCESS_DENIED;
+            return result.isAllowed()
+                    ? new AccessCheckOutcome(ErrorCode.SUCCESS, result)
+                    : new AccessCheckOutcome(ErrorCode.CONVERSATION_ACCESS_DENIED, null);
         } catch (RuntimeException exception) {
             CommonLoggers.POSTMASTER.warn(
                     "event=conversation_permission_check_failed conversationId={} exception={}",
                     conversationId, exception.getClass().getSimpleName());
-            return ErrorCode.SERVICE_UNAVAILABLE;
+            return new AccessCheckOutcome(ErrorCode.SERVICE_UNAVAILABLE, null);
         }
+    }
+
+    private record AccessCheckOutcome(ErrorCode errorCode, PermissionCheckResult permission) {
     }
 
     private int effectiveLimit(int limit) {

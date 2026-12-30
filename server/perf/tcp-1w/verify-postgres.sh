@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 持久消息、单聊设备送达（im_device_conversation_delivery）与已读快照/群成员授权（im_user_conversation_sync_point + im_group_member）核账。
+# 持久消息、单聊会话送达（im_user_conversation_sync_point.delivered_seq）与已读快照/群成员授权（im_user_conversation_sync_point + im_group_member）核账。
 set -euo pipefail
 summary="${1:?用法: verify-postgres.sh summary.json}"
 psql_bin="$(command -v psql || true)"
@@ -83,8 +83,8 @@ WITH h AS (
     FROM h
     WHERE starts_with(conversation_id, 's:')
 ), group_deliv AS (
-    SELECT count(*) AS cnt
-    FROM im_device_conversation_delivery d
+    SELECT count(*) FILTER (WHERE sp.delivered_seq > 0) AS cnt
+    FROM im_user_conversation_sync_point sp
     JOIN group_convs gc USING (conversation_id)
 ), group_read AS (
     SELECT count(*) FILTER (WHERE sp.read_seq > 0) AS read_rows,
@@ -109,9 +109,9 @@ WITH h AS (
      AND gm.group_id = substr(sp.conversation_id, 3)
      AND gm.user_id = sp.user_id
 ), single_deliv AS (
-    SELECT count(*) AS cnt,
-           coalesce(max(d.delivered_seq), 0) AS max_seq
-    FROM im_device_conversation_delivery d
+    SELECT count(*) FILTER (WHERE sp.delivered_seq > 0) AS cnt,
+           coalesce(max(sp.delivered_seq) FILTER (WHERE sp.delivered_seq > 0), 0) AS max_seq
+    FROM im_user_conversation_sync_point sp
     JOIN single_convs sc USING (conversation_id)
 ), single_read AS (
     SELECT count(*) FILTER (WHERE sp.read_seq > 0) AS cnt,
@@ -173,8 +173,8 @@ WITH h AS (
     FROM h
     WHERE starts_with(conversation_id, 's:')
 ), group_deliv AS (
-    SELECT count(*) AS cnt
-    FROM im_device_conversation_delivery d
+    SELECT count(*) FILTER (WHERE sp.delivered_seq > 0) AS cnt
+    FROM im_user_conversation_sync_point sp
     JOIN group_convs gc USING (conversation_id)
 ), group_read AS (
     SELECT count(*) FILTER (WHERE sp.read_seq > 0) AS read_rows,
@@ -199,9 +199,9 @@ WITH h AS (
      AND gm.group_id = substr(sp.conversation_id, 3)
      AND gm.user_id = sp.user_id
 ), single_deliv AS (
-    SELECT count(*) AS cnt,
-           coalesce(max(d.delivered_seq), 0) AS max_seq
-    FROM im_device_conversation_delivery d
+    SELECT count(*) FILTER (WHERE sp.delivered_seq > 0) AS cnt,
+           coalesce(max(sp.delivered_seq) FILTER (WHERE sp.delivered_seq > 0), 0) AS max_seq
+    FROM im_user_conversation_sync_point sp
     JOIN single_convs sc USING (conversation_id)
 ), single_read AS (
     SELECT count(*) FILTER (WHERE sp.read_seq > 0) AS cnt,

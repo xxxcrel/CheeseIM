@@ -457,7 +457,7 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
                 .execute();
 
         // 历史正文仍存在时，所有清理入口均不得删除对应幂等映射。
-        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, null, historyRepo);
+        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, historyRepo);
         assertThat(cleaner.cleanHistoryMappingsWithinBudget(nowMillis, 100, 5_000L)).isZero();
         assertThat(cleaner.cleanOnce(nowMillis, 30L * 86_400_000L, 100).deletedMappings()).isZero();
         assertThat(cleaner.cleanWithinBudget(nowMillis, 30L * 86_400_000L, 100, 5_000L).deletedMappings()).isZero();
@@ -565,43 +565,6 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
     }
 
     @Test
-    void countUnreadMessagesShouldExcludeSelfNoUnreadRevokedAndHoles() {
-        List<Message> batch = List.of(
-                message("u2", null, "crew", "c-1", "srv-1", ChatType.GROUP, ContentType.TEXT,
-                        "m1".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_001L),
-                message("u1", null, "crew", "c-2", "srv-2", ChatType.GROUP, ContentType.TEXT,
-                        "m2".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_002L),
-                message("u2", null, "crew", "c-3", "srv-3", ChatType.GROUP, ContentType.TEXT,
-                        "m3".getBytes(StandardCharsets.UTF_8), false, MessageStatus.ACCEPTED, 1_003L),
-                message("u2", null, "crew", "c-4", "srv-4", ChatType.GROUP, ContentType.TEXT,
-                        "m4".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_004L),
-                message("u2", null, "crew", "c-5", "srv-5", ChatType.GROUP, ContentType.TEXT,
-                        "m5".getBytes(StandardCharsets.UTF_8), true, MessageStatus.REVOKED, 1_005L),
-                message("u3", null, "crew", "c-6", "srv-6", ChatType.GROUP, ContentType.TEXT,
-                        "m6".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_006L),
-                message("u3", null, "crew", "c-7", "srv-7", ChatType.GROUP, ContentType.TEXT,
-                        "m7".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_007L),
-                message("u4", null, "crew", "c-8", "srv-8", ChatType.GROUP, ContentType.TEXT,
-                        "m8".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_008L),
-                message("u4", null, "crew", "c-9", "srv-9", ChatType.GROUP, ContentType.TEXT,
-                        "m9".getBytes(StandardCharsets.UTF_8), true, MessageStatus.ACCEPTED, 1_009L));
-        List<HistoryCommitInput> inputs = new ArrayList<>(batch.size());
-        for (int i = 0; i < batch.size(); i++) {
-            inputs.add(commitInput(i, "g:crew", batch.get(i), 1L));
-        }
-        repository().commitBatch(inputs);
-        // 删除 seq=4 模拟空洞；seq=6 标记撤回变更；(1, 8] 中仅 seq=7 与 seq=8 计入 u1 未读。
-        dsl().deleteFrom(IM_MESSAGE_HISTORY)
-                .where(IM_MESSAGE_HISTORY.CONVERSATION_ID.eq("g:crew"))
-                .and(IM_MESSAGE_HISTORY.SEQ.eq(4L))
-                .execute();
-        repository().upsertMutation(mutation("srv-6:REVOKED", "srv-6", "g:crew", "u3", Instant.ofEpochMilli(10_000L)));
-
-        long unread = repository().countUnreadMessages("g:crew", "u1", 1L, 8L);
-        assertThat(unread).isEqualTo(2L);
-    }
-
-    @Test
     void mutationsShouldUpsertIdempotentlyAndSyncByCompositeCursor() {
         Instant t1 = Instant.ofEpochMilli(20_000L);
         Instant t2 = Instant.ofEpochMilli(25_000L);
@@ -630,6 +593,36 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
     }
 
     @Test
+    void findMutationsAfterAuthorizedShouldFilterByMinSeqAndVersionRangeAndAdvanceCursor() {
+        String convId = "g:mut-auth";
+        Message m1 = groupMsg("u1", "mut-auth", "c1", "s-v1", 10_001L);
+        Message m2 = groupMsg("u1", "mut-auth", "c2", "s-v5", 10_002L);
+        Message m3 = groupMsg("u1", "mut-auth", "c3", "s-v10", 10_003L);
+        repository().commitBatch(List.of(
+                commitInput(0, convId, m1, 1L),
+                commitInput(1, convId, m2, 5L),
+                commitInput(2, convId, m3, 10L)));
+
+        repository().upsertMutation(mutation("s-v1:REVOKED", "s-v1", convId, "u1", Instant.ofEpochMilli(30_001L)));
+        repository().upsertMutation(mutation("s-v5:REVOKED", "s-v5", convId, "u1", Instant.ofEpochMilli(30_002L)));
+        repository().upsertMutation(mutation("s-v10:REVOKED", "s-v10", convId, "u1", Instant.ofEpochMilli(30_003L)));
+
+        // V10 入群成员不得看到 V1-V9 的撤回记录，但游标必须越过前两条不可见记录。
+        List<MemberVersionRange> ranges = List.of(new MemberVersionRange(10L, 11L));
+        MessageHistoryRepository.MutationScanSlice page1 = repository().findMutationsAfterAuthorized(
+                convId, Instant.EPOCH, "", 2, 0L, ranges);
+        assertThat(page1.mutations()).isEmpty();
+        assertThat(page1.hasMore()).isTrue();
+        assertThat(page1.nextCreatedAt()).isEqualTo(Instant.ofEpochMilli(30_002L));
+        assertThat(page1.nextMutationId()).isEqualTo("s-v5:REVOKED");
+
+        MessageHistoryRepository.MutationScanSlice page2 = repository().findMutationsAfterAuthorized(
+                convId, page1.nextCreatedAt(), page1.nextMutationId(), 2, 0L, ranges);
+        assertThat(page2.mutations()).extracting(MessageMutation::getId).containsExactly("s-v10:REVOKED");
+        assertThat(page2.hasMore()).isFalse();
+    }
+
+    @Test
     void shouldPersistMembershipVersionAndFilterRecentRangeUnreadAndMaxPersistedSeqByMultiEpochs() {
         String convId = "g:p003-epoch";
         Message m1 = groupMsg("u1", "p003-epoch", "c100", "s100", 1_001L);
@@ -654,8 +647,6 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
         assertThat(repository().findRecentMessages(convId, 10, 1L, rejoinRanges))
                 .extracting(MessageSlot::getSeq)
                 .containsExactly(4L);
-        assertThat(repository().countUnreadMessages(convId, "u2", 0L, 4L, rejoinRanges))
-                .isEqualTo(2L);
         assertThat(repository().findMaxPersistedSeq(convId, closedOnly)).isEqualTo(1L);
         assertThat(repository().findMaxPersistedSeq(convId, rejoinRanges)).isEqualTo(4L);
         assertThat(repository().findMaxPersistedSeq(convId, List.of())).isEqualTo(0L);
@@ -664,63 +655,6 @@ public abstract class AbstractMessageHistoryRepositoryContractTest {
         batchReq.setConversationId(convId);
         batchReq.setVisibleVersionRanges(rejoinRanges);
         assertThat(repository().findMaxPersistedSeqBatch(List.of(batchReq))).containsEntry(convId, 4L);
-    }
-
-    @Test
-    void countUnreadMessagesBatchShouldAggregateMultipleRangesWithHolesSelfRevokeAndEpochs() {
-        String c1 = "s:u1:u2";
-        String c2 = "g:batch-unread";
-        String c3 = "s:u1:u3";
-        // c1: seq 1(u2 valid), seq 2(u1 self), seq 3(u2 needUnread=false), seq 4(u2 revoked via mutation), seq 5(u2 valid) -> 2
-        Message c1m1 = message("u2", "u1", null, "c1-1", "s1-1", ChatType.PRIVATE, ContentType.TEXT, "a".getBytes(), true, MessageStatus.ACCEPTED, 1_001L);
-        Message c1m2 = message("u1", "u2", null, "c1-2", "s1-2", ChatType.PRIVATE, ContentType.TEXT, "b".getBytes(), true, MessageStatus.ACCEPTED, 1_002L);
-        Message c1m3 = message("u2", "u1", null, "c1-3", "s1-3", ChatType.PRIVATE, ContentType.TEXT, "c".getBytes(), false, MessageStatus.ACCEPTED, 1_003L);
-        Message c1m4 = message("u2", "u1", null, "c1-4", "s1-4", ChatType.PRIVATE, ContentType.TEXT, "d".getBytes(), true, MessageStatus.ACCEPTED, 1_004L);
-        Message c1m5 = message("u2", "u1", null, "c1-5", "s1-5", ChatType.PRIVATE, ContentType.TEXT, "e".getBytes(), true, MessageStatus.ACCEPTED, 1_005L);
-        repository().commitBatch(List.of(
-                commitInput(0, c1, c1m1, 0L),
-                commitInput(1, c1, c1m2, 0L),
-                commitInput(2, c1, c1m3, 0L),
-                commitInput(3, c1, c1m4, 0L),
-                commitInput(4, c1, c1m5, 0L)));
-        repository().upsertMutation(mutation("s1-4:REVOKED", "s1-4", c1, "u2", Instant.ofEpochMilli(30_000L)));
-
-        // c2: v1(seq 1), v2(seq 2 excluded by epoch), v4(seq 3) -> 2
-        Message c2m1 = groupMsg("u2", "batch-unread", "c2-1", "s2-1", 1_001L);
-        Message c2m2 = groupMsg("u2", "batch-unread", "c2-2", "s2-2", 1_002L);
-        Message c2m3 = groupMsg("u2", "batch-unread", "c2-3", "s2-3", 1_003L);
-        repository().commitBatch(List.of(
-                commitInput(0, c2, c2m1, 1L),
-                commitInput(1, c2, c2m2, 2L),
-                commitInput(2, c2, c2m3, 4L)));
-
-        // c3: only self-sent message -> 0
-        Message c3m1 = message("u1", "u3", null, "c3-1", "s3-1", ChatType.PRIVATE, ContentType.TEXT, "self".getBytes(), true, MessageStatus.ACCEPTED, 1_001L);
-        repository().commitBatch(List.of(commitInput(0, c3, c3m1, 0L)));
-
-        SeqRangeRequest r1 = new SeqRangeRequest();
-        r1.setConversationId(c1);
-        r1.setBeginSeq(0L);
-        r1.setEndSeq(10L);
-
-        SeqRangeRequest r2 = new SeqRangeRequest();
-        r2.setConversationId(c2);
-        r2.setBeginSeq(0L);
-        r2.setEndSeq(10L);
-        r2.setVisibleVersionRanges(List.of(
-                new MemberVersionRange(1L, 2L),
-                new MemberVersionRange(4L, Long.MAX_VALUE)));
-
-        SeqRangeRequest r3 = new SeqRangeRequest();
-        r3.setConversationId(c3);
-        r3.setBeginSeq(0L);
-        r3.setEndSeq(5L);
-
-        Map<String, Long> counts = repository().countUnreadMessagesBatch("u1", List.of(r1, r2, r3));
-        assertThat(counts)
-                .containsEntry(c1, 2L)
-                .containsEntry(c2, 2L)
-                .containsEntry(c3, 0L);
     }
 
     @Test

@@ -1,7 +1,9 @@
 import type {
   ConversationRecord,
   ConversationSyncCursor,
+  MessageMutationSyncCursor,
   MessageRecord,
+  RevokeTombstone,
 } from "../types/im.js";
 
 const DEFAULT_IDB_NAME = "cheeseim-sdk-cache-v1";
@@ -15,6 +17,8 @@ export interface UserCacheSnapshot {
   messagesByConv: Record<string, MessageRecord[]>;
   conversationCursor: ConversationSyncCursor;
   controlEventCursor: number;
+  mutationCursors?: Record<string, MessageMutationSyncCursor>;
+  revokeTombstones?: Record<string, RevokeTombstone>;
   updatedAt: number;
 }
 

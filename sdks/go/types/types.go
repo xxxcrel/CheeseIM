@@ -218,6 +218,60 @@ type ReadSnapshot struct {
 	MaxSeq           int64  `json:"maxSeq"`
 	UnreadCount      int64  `json:"unreadCount"`
 	PeerDeliveredSeq int64  `json:"peerDeliveredSeq"`
+	PeerReadSeq      int64  `json:"peerReadSeq"`
+}
+
+// MessageMutationSyncCursor 表示逐会话离线撤回 mutation 增量同步游标。
+type MessageMutationSyncCursor struct {
+	AfterCreatedAt  int64  `json:"afterCreatedAt"`
+	AfterMutationID string `json:"afterMutationId"`
+}
+
+// MessageMutation 表示服务端返回的持久化消息变更（撤回）记录。
+type MessageMutation struct {
+	MutationID       string `json:"mutationId"`
+	ConversationID   string `json:"conversationId"`
+	ServerMsgID      string `json:"serverMsgId"`
+	OperatorUserID   string `json:"operatorUserId"`
+	OperatorName     string `json:"operatorName"`
+	TargetSenderID   string `json:"targetSenderId"`
+	TargetSenderName string `json:"targetSenderName"`
+	RevokedAt        int64  `json:"revokedAt"`
+	MutationVersion  int64  `json:"mutationVersion"`
+	Reason           string `json:"reason"`
+}
+
+// MessageMutationSyncResult 表示单页会话 mutation 增量同步响应。
+type MessageMutationSyncResult struct {
+	Mutations      []MessageMutation `json:"mutations"`
+	NextCreatedAt  int64             `json:"nextCreatedAt"`
+	NextMutationID string            `json:"nextMutationId"`
+	HasMore        bool              `json:"hasMore"`
+}
+
+// PendingSendStatus 表示服务端对本地 broker_accepted 待确认消息的核对终态或中间态。
+type PendingSendStatus string
+
+const (
+	PendingSendStatusCommitted PendingSendStatus = "COMMITTED"
+	PendingSendStatusRejected  PendingSendStatus = "REJECTED"
+	PendingSendStatusPending   PendingSendStatus = "PENDING"
+)
+
+// PendingSendStatusItem 表示单条 clientMsgId 的发送状态核对结果。
+type PendingSendStatusItem struct {
+	ClientMsgID string            `json:"clientMsgId"`
+	Status      PendingSendStatus `json:"status"`
+	ServerMsgID string            `json:"serverMsgId"`
+	Seq         int64             `json:"seq"`
+	ErrorCode   int               `json:"errorCode"`
+	RejectedAt  int64             `json:"rejectedAt"`
+}
+
+// PendingSendStatusResponse 表示按会话批量核对 pending 发送状态的响应。
+type PendingSendStatusResponse struct {
+	ConversationID string                  `json:"conversationId"`
+	Items          []PendingSendStatusItem `json:"items"`
 }
 
 type ReadSnapshotPage struct {

@@ -14,8 +14,7 @@ PID_DIR="${RUNTIME_DIR}/microservices"
 SERVICES=(
   "postbook|services/postbook|19085|-Xms512m -Xmx1g"
   "postmaster|services/postmaster|19081|-Xms512m -Xmx1g"
-  "postbox|services/postbox|19082|-Xms384m -Xmx768m"
-  "postman|services/postman|19083|-Xms384m -Xmx768m"
+  "postman|services/postman|19082|-Xms384m -Xmx768m"
   "postoffice|services/postoffice|19080|-Xms1g -Xmx1536m -XX:MaxDirectMemorySize=512m"
 )
 if [[ "${WITH_POSTDESK}" == "true" ]]; then
@@ -24,7 +23,7 @@ fi
 
 build_jars() {
   echo "=== 构建独立微服务 bootJar ==="
-  (cd "${SERVER_DIR}" && ./gradlew :postbook:bootJar :postmaster:bootJar :postbox:bootJar :postman:bootJar :postoffice:bootJar :postdesk:bootJar :postdepot:bootJar)
+  (cd "${SERVER_DIR}" && ./gradlew :postbook:bootJar :postmaster:bootJar :postman:bootJar :postoffice:bootJar :postdesk:bootJar :postdepot:bootJar)
 }
 
 stop_services() {
@@ -87,7 +86,6 @@ start_services() {
   export KAFKA_TOPICS_AUTO_CREATE_ENABLED="${KAFKA_TOPICS_AUTO_CREATE_ENABLED:-false}"
   export KAFKA_TOPIC_PARTITIONS="${KAFKA_TOPIC_PARTITIONS:-12}"
   export KAFKA_INGRESS_PARTITIONS="${KAFKA_INGRESS_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
-  export KAFKA_DELIVERY_PARTITIONS="${KAFKA_DELIVERY_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
   export KAFKA_GROUP_FANOUT_PARTITIONS="${KAFKA_GROUP_FANOUT_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
   export KAFKA_OFFLINE_PUSH_PARTITIONS="${KAFKA_OFFLINE_PUSH_PARTITIONS:-${KAFKA_TOPIC_PARTITIONS}}"
   export KAFKA_TOPIC_REPLICATION_FACTOR="${KAFKA_TOPIC_REPLICATION_FACTOR:-1}"

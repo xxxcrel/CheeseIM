@@ -106,6 +106,13 @@ services:
       repository: cheeseim/postmaster
       digest: ""
     secretName: cheeseim-postmaster-secrets
+    # Secret cheeseim-postmaster-secrets 必须包含 CHEESEIM_DIRECT_PUSH_AUTH_TOKEN，用于网关直推鉴权。
+    env:
+      - name: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: cheeseim-postmaster-secrets
+            key: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
     ports:
       dubbo: 20881
       management: 19081
@@ -119,26 +126,6 @@ services:
       enabled: true
       minAvailable: 2
 
-  postbox:
-    enabled: true
-    replicas: 3
-    image:
-      repository: cheeseim/postbox
-      digest: ""
-    secretName: cheeseim-postbox-secrets
-    ports:
-      dubbo: 20882
-      management: 19082
-    resources:
-      requests: {cpu: 500m, memory: 1Gi}
-      limits: {cpu: "2", memory: 2Gi}
-    jvmOpts: "-XX:MaxRAMPercentage=55.0 -XX:MaxDirectMemorySize=256m"
-    terminationGracePeriodSeconds: 60
-    preStopSeconds: 10
-    pdb:
-      enabled: true
-      minAvailable: 2
-
   postman:
     enabled: true
     replicas: 3
@@ -147,12 +134,12 @@ services:
       digest: ""
     secretName: cheeseim-postman-secrets
     ports:
-      dubbo: 20883
-      management: 19083
+      dubbo: 20882
+      management: 19082
     resources:
-      requests: {cpu: "1", memory: 2Gi}
-      limits: {cpu: "4", memory: 4Gi}
-    jvmOpts: "-XX:MaxRAMPercentage=50.0 -XX:MaxDirectMemorySize=1g"
+      requests: {cpu: 500m, memory: 1Gi}
+      limits: {cpu: "2", memory: 2Gi}
+    jvmOpts: "-XX:MaxRAMPercentage=55.0 -XX:MaxDirectMemorySize=256m"
     terminationGracePeriodSeconds: 60
     preStopSeconds: 10
     pdb:

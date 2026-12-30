@@ -9,6 +9,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.connection.lettuce.LettucePoolingClientConfiguration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -49,6 +52,42 @@ class StateAutoConfigurationTest {
                     assertThat(context.getBean(OnlineRouteService.class))
                             .isSameAs(context.getBean(OnlineRouteHeartbeatWriter.class));
                     assertThat(context).hasSingleBean(LoginLeaseStore.class);
+                });
+    }
+
+    @Test
+    void pooledLettuceFactoryShouldDisableShareNativeConnectionByDefault() {
+        contextRunner
+                .withPropertyValues("spring.data.redis.host=localhost")
+                .withBean(LettuceConnectionFactory.class, () -> {
+                    LettuceConnectionFactory factory = new LettuceConnectionFactory(
+                            new RedisStandaloneConfiguration("localhost", 6379),
+                            LettucePoolingClientConfiguration.builder().build());
+                    factory.setShareNativeConnection(true);
+                    return factory;
+                }, bd -> bd.setInitMethodName(null))
+                .run(context -> {
+                    LettuceConnectionFactory factory = context.getBean(LettuceConnectionFactory.class);
+                    assertThat(factory.getShareNativeConnection()).isFalse();
+                });
+    }
+
+    @Test
+    void pooledLettuceFactoryShouldKeepShareNativeConnectionWhenExplicitlyEnabled() {
+        contextRunner
+                .withPropertyValues(
+                        "spring.data.redis.host=localhost",
+                        "cheeseim.state.redis.share-native-connection=true")
+                .withBean(LettuceConnectionFactory.class, () -> {
+                    LettuceConnectionFactory factory = new LettuceConnectionFactory(
+                            new RedisStandaloneConfiguration("localhost", 6379),
+                            LettucePoolingClientConfiguration.builder().build());
+                    factory.setShareNativeConnection(true);
+                    return factory;
+                }, bd -> bd.setInitMethodName(null))
+                .run(context -> {
+                    LettuceConnectionFactory factory = context.getBean(LettuceConnectionFactory.class);
+                    assertThat(factory.getShareNativeConnection()).isTrue();
                 });
     }
 }

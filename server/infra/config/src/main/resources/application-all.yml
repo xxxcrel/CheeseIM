@@ -13,7 +13,6 @@ spring:
       - classpath:modules/postoffice.yml
       - classpath:modules/postmaster.yml
       - classpath:modules/postman.yml
-      - classpath:modules/postbox.yml
       - optional:classpath:profiles/local.yml
 ---
 # 单 JVM all-in-one 进程配置（覆盖进程级标识、端口、探针、Chronicle 队列与本地开发默认密钥）
@@ -53,15 +52,13 @@ cheeseim:
     data-dir: data/queue
     poll-interval-millis: ${CHEESEIM_QUEUE_POLL_INTERVAL_MS:20}
     chronicle:
-      partitions: ${CHEESEIM_CHRONICLE_PARTITIONS:8}
+      partitions: ${CHEESEIM_CHRONICLE_PARTITIONS:16}
     listeners:
       postmaster-ingress:
         concurrency: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_CONCURRENCY:${CHEESEIM_CHRONICLE_INGRESS_CONCURRENCY:8}}
         batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_INTERVAL_MILLIS:${CHEESEIM_CHRONICLE_INGRESS_BATCH_INTERVAL_MS:5}}
       postmaster-group-fanout:
-        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:${CHEESEIM_CHRONICLE_GROUP_FANOUT_CONCURRENCY:4}}
-      push-delivery:
-        concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:${CHEESEIM_CHRONICLE_DELIVERY_CONCURRENCY:8}}
+        concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:${CHEESEIM_CHRONICLE_GROUP_FANOUT_CONCURRENCY:8}}
       push-offline:
         concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:${CHEESEIM_CHRONICLE_OFFLINE_PUSH_CONCURRENCY:2}}
   push:

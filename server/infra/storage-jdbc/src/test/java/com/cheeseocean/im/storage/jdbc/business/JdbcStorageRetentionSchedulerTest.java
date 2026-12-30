@@ -17,12 +17,12 @@ class JdbcStorageRetentionSchedulerTest {
     @Test
     void shouldSkipCleanupWhenDistributedLeaseLockIsContended() {
         AtomicInteger cleanupCalls = new AtomicInteger();
-        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, null) {
+        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null) {
             @Override
             public CleanupSummary cleanWithinBudget(
                     long nowMillis, long versionLogRetentionMillis, int batchSize, long maxDurationMillis) {
                 cleanupCalls.incrementAndGet();
-                return new CleanupSummary(1, 1, 1);
+                return new CleanupSummary(1, 1);
             }
         };
         DistributedLeaseLock busyLock = new DistributedLeaseLock() {
@@ -48,11 +48,11 @@ class JdbcStorageRetentionSchedulerTest {
     @Test
     void shouldAcquireAndReleaseDistributedLeaseLockAroundCleanup() {
         AtomicReference<String> releasedToken = new AtomicReference<>();
-        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, null) {
+        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null) {
             @Override
             public CleanupSummary cleanWithinBudget(
                     long nowMillis, long versionLogRetentionMillis, int batchSize, long maxDurationMillis) {
-                return new CleanupSummary(2, 3, 4);
+                return new CleanupSummary(3, 0);
             }
         };
         DistributedLeaseLock leaseLock = new DistributedLeaseLock() {
@@ -71,14 +71,14 @@ class JdbcStorageRetentionSchedulerTest {
 
         JdbcStorageRetentionCleaner.CleanupSummary summary = scheduler.runCycleSafely();
 
-        assertEquals(9, summary.totalDeleted());
+        assertEquals(3, summary.totalDeleted());
         assertEquals("owner-token-1", releasedToken.get());
     }
 
     @Test
     void shouldCleanHistoryMappingsIndependentlyWhenBusinessLockIsContended() {
         AtomicReference<String> releasedHistoryLock = new AtomicReference<>();
-        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null, null, null) {
+        JdbcStorageRetentionCleaner cleaner = new JdbcStorageRetentionCleaner(null) {
             @Override
             public boolean hasHistoryRepository() {
                 return true;

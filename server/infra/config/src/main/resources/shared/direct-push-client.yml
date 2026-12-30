@@ -1,4 +1,4 @@
-# 网关直连推流客户端配置切片（由 postman 在线投递与 postoffice 跨节点踢线共用，绑定 GatewayPushClientProperties）
+# 网关直连推流客户端配置切片（由 postmaster 在线投递与 postoffice 跨节点踢线共用，绑定 GatewayPushClientProperties）
 cheeseim:
   direct-push:
     client:

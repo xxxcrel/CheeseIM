@@ -89,8 +89,8 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
                 PARTITIONS,
                 TopicNames.INGRESS,
                 TopicNames.INGRESS + ".DLT",
-                TopicNames.DELIVERY,
-                TopicNames.DELIVERY + ".DLT",
+                TopicNames.OFFLINE_PUSH,
+                TopicNames.OFFLINE_PUSH + ".DLT",
                 TopicNames.OFFLINE_PUSH,
                 TopicNames.OFFLINE_PUSH + ".DLT");
         broker.brokerProperty("transaction.state.log.replication.factor", "1");
@@ -842,14 +842,14 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
     @Test
     void c14_nonIngressDeliveryMalformedDltTransientFailureNeverDragsHealthyRecordToDlt() throws Exception {
         String groupId = uniqueGroup("c14");
-        TopicPartition p0 = new TopicPartition(TopicNames.DELIVERY, 0);
-        TopicPartition dltP0 = new TopicPartition(TopicNames.DELIVERY + ".DLT", 0);
+        TopicPartition p0 = new TopicPartition(TopicNames.OFFLINE_PUSH, 0);
+        TopicPartition dltP0 = new TopicPartition(TopicNames.OFFLINE_PUSH + ".DLT", 0);
         long base = endOffset(p0);
         long dltBase = endOffset(dltP0);
-        seedGroupOffsetsToEnd(groupId, TopicNames.DELIVERY);
+        seedGroupOffsetsToEnd(groupId, TopicNames.OFFLINE_PUSH);
 
-        sendSync(TopicNames.DELIVERY, 0, "k-healthyA", protoBytes("deliv-healthy-A"));
-        sendSync(TopicNames.DELIVERY, 0, "k-malformed", new byte[]{0x7f, 0x05, 0x01});
+        sendSync(TopicNames.OFFLINE_PUSH, 0, "k-healthyA", protoBytes("deliv-healthy-A"));
+        sendSync(TopicNames.OFFLINE_PUSH, 0, "k-malformed", new byte[]{0x7f, 0x05, 0x01});
 
         AtomicInteger dltSendCount = new AtomicInteger();
         KafkaTemplate<String, byte[]> flakyDlt = new KafkaTemplate<>(producerFactory) {
@@ -863,7 +863,7 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
         };
 
         List<String> handlerReceived = new CopyOnWriteArrayList<>();
-        try (BrokerApp app = startApp(groupId, flakyDlt, TopicNames.DELIVERY, Message.class, messages -> {
+        try (BrokerApp app = startApp(groupId, flakyDlt, TopicNames.OFFLINE_PUSH, Message.class, messages -> {
             for (Message msg : messages) {
                 handlerReceived.add(msg.getServerMsgId());
             }
@@ -874,7 +874,7 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
         assertThat(handlerReceived).containsExactly("deliv-healthy-A");
         List<ConsumerRecord<String, byte[]>> dltRecords = readRecordsFrom(dltP0, dltBase);
         assertThat(dltRecords).extracting(ConsumerRecord::key).containsExactly("k-malformed");
-        assertDltIdentityHeaders(dltRecords.get(0), TopicNames.DELIVERY, 0, base + 1);
+        assertDltIdentityHeaders(dltRecords.get(0), TopicNames.OFFLINE_PUSH, 0, base + 1);
     }
 
     private static <T> BrokerApp startApp(

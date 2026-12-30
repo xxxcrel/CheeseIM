@@ -1,6 +1,6 @@
 apiVersion: v2
 name: cheeseim
-description: CheeseIM 七服务生产部署基线
+description: CheeseIM 六服务生产部署基线
 type: application
 version: 0.1.0
 appVersion: "1.0.0"

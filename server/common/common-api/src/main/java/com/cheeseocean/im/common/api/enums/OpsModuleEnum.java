@@ -13,8 +13,8 @@ public enum OpsModuleEnum {
     POSTDESK(1, "postdesk", "cheese-im-postdesk", 19079, "前台柜台（HTTP/S2S）"),
     POSTOFFICE(2, "postoffice", "cheese-im-postoffice", 19080, "邮局大厅（TCP/WS 网关）"),
     POSTMASTER(3, "postmaster", "cheese-im-postmaster", 19081, "邮局局长（定序/历史/扩散）"),
-    POSTBOX(4, "postbox", "cheese-im-postbox", 19082, "信箱（离线推送）"),
-    POSTMAN(5, "postman", "cheese-im-postman", 19083, "邮递员（内网直推）"),
+    POSTMAN(4, "postman", "cheese-im-postman", 19082, "邮递员（离线推送）"),
+    // 5 为原在线投递模块编号，继续保留。
     POSTBOOK(6, "postbook", "cheese-im-postbook", 19085, "名录账簿（用户/群/会话）"),
     POSTDEPOT(7, "postdepot", "cheese-im-postdepot", 19086, "包裹仓（富媒体存储）"),
     ALL_IN_ONE(8, "all", "cheese-im-all-in-one", 19079, "单机联调全量进程");

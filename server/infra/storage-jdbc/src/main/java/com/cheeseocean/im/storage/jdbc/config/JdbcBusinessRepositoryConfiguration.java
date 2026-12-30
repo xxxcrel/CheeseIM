@@ -1,10 +1,8 @@
 package com.cheeseocean.im.storage.jdbc.config;
 
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendRequestRepository;
 import com.cheeseocean.im.common.core.business.repository.FriendshipRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
@@ -18,17 +16,13 @@ import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.business.repository.UserSecurityStateRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.storage.jdbc.business.JdbcBlacklistRepository;
-import com.cheeseocean.im.storage.jdbc.business.JdbcConversationControlEventRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcConversationVersionLogRepository;
-import com.cheeseocean.im.storage.jdbc.business.JdbcDeviceConversationDeliveryRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcDltRedriveAuditStore;
 import com.cheeseocean.im.storage.jdbc.business.JdbcFriendRequestRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcFriendshipRepository;
-import com.cheeseocean.im.storage.jdbc.business.JdbcGroupFanoutJobStore;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupMemberEpochRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupMemberRepository;
 import com.cheeseocean.im.storage.jdbc.business.JdbcGroupRepository;
@@ -56,8 +50,6 @@ import org.springframework.core.env.Environment;
  */
 @Configuration(proxyBeanMethods = false)
 public class JdbcBusinessRepositoryConfiguration {
-
-    private static final long DEFAULT_COMPLETED_RETENTION_SECONDS = 691_200L;
 
     @Bean
     @ConditionalOnMissingBean(PersistenceTransactionExecutor.class)
@@ -145,33 +137,9 @@ public class JdbcBusinessRepositoryConfiguration {
     }
 
     @Bean
-    @ConditionalOnMissingBean(DeviceConversationDeliveryRepository.class)
-    public DeviceConversationDeliveryRepository jdbcDeviceConversationDeliveryRepository(BusinessJdbcContext context) {
-        return new JdbcDeviceConversationDeliveryRepository(context.dsl(), context.transactionTemplate());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(GroupFanoutJobStore.class)
-    public JdbcGroupFanoutJobStore jdbcGroupFanoutJobStore(
-            BusinessJdbcContext context,
-            Environment environment) {
-        long retentionSeconds = environment.getProperty(
-                "cheeseim.delivery.group-fanout.completed-retention-seconds",
-                Long.class,
-                DEFAULT_COMPLETED_RETENTION_SECONDS);
-        return new JdbcGroupFanoutJobStore(context.dsl(), context.transactionTemplate(), retentionSeconds);
-    }
-
-    @Bean
     @ConditionalOnMissingBean(ConversationVersionLogRepository.class)
     public JdbcConversationVersionLogRepository jdbcConversationVersionLogRepository(BusinessJdbcContext context) {
         return new JdbcConversationVersionLogRepository(context.dsl(), context.transactionTemplate());
-    }
-
-    @Bean
-    @ConditionalOnMissingBean(ConversationControlEventRepository.class)
-    public JdbcConversationControlEventRepository jdbcConversationControlEventRepository(BusinessJdbcContext context) {
-        return new JdbcConversationControlEventRepository(context.dsl(), context.transactionTemplate());
     }
 
     @Bean
@@ -183,9 +151,7 @@ public class JdbcBusinessRepositoryConfiguration {
     @Bean
     @ConditionalOnMissingBean(JdbcStorageRetentionCleaner.class)
     public JdbcStorageRetentionCleaner jdbcStorageRetentionCleaner(
-            ObjectProvider<JdbcGroupFanoutJobStore> groupFanoutJobStore,
             ObjectProvider<JdbcConversationVersionLogRepository> versionLogRepository,
-            ObjectProvider<JdbcConversationControlEventRepository> controlEventRepository,
             ObjectProvider<JdbcMessageHistoryRepository> messageHistoryRepository,
             Environment environment) {
         Long mappingDays = environment.getProperty("cheeseim.storage.retention.mapping-days", Long.class);
@@ -193,9 +159,7 @@ public class JdbcBusinessRepositoryConfiguration {
                 ? JdbcStorageRetentionCleaner.DEFAULT_MAPPING_RETENTION_MILLIS
                 : (mappingDays <= 0L ? 0L : mappingDays * 86_400_000L);
         return new JdbcStorageRetentionCleaner(
-                groupFanoutJobStore.getIfAvailable(),
                 versionLogRepository.getIfAvailable(),
-                controlEventRepository.getIfAvailable(),
                 messageHistoryRepository.getIfAvailable(),
                 mappingRetentionMillis);
     }

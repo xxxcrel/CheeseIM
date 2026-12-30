@@ -4,6 +4,7 @@ import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
+import com.cheeseocean.im.common.core.store.rejection.SendRejectionStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
@@ -11,6 +12,7 @@ import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
 import com.cheeseocean.im.infra.state.delivery.RedisDeliveryStateStore;
 import com.cheeseocean.im.infra.state.lock.RedisDistributedLeaseLock;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
+import com.cheeseocean.im.infra.state.rejection.RedisSendRejectionStore;
 import com.cheeseocean.im.infra.state.route.RedisOnlineRouteService;
 import com.cheeseocean.im.infra.state.typing.RedisTypingStateStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -69,6 +71,15 @@ public class StateStoreAutoConfigurer {
     }
 
     @Bean
+    @ConditionalOnBean(StringRedisTemplate.class)
+    @ConditionalOnMissingBean(SendRejectionStore.class)
+    public SendRejectionStore redisSendRejectionStore(
+            StringRedisTemplate redisTemplate,
+            ObjectMapper objectMapper) {
+        return new RedisSendRejectionStore(redisTemplate, objectMapper);
+    }
+
+    @Bean
     @ConditionalOnMissingBean
     @Conditional(RedisConfigurationConditions.RedisConfigured.class)
     public ConversationStateStore redisConversationStateStore(
@@ -76,8 +87,7 @@ public class StateStoreAutoConfigurer {
             StateStoreProperties properties) {
         return new RedisConversationStateStore(
                 redisTemplate,
-                properties.getConversation().getTtlSeconds(),
-                properties.getConversation().getViewReadyTtlSeconds());
+                properties.getConversation().getTtlSeconds());
     }
 
     @Bean
@@ -85,8 +95,8 @@ public class StateStoreAutoConfigurer {
     @Conditional(RedisConfigurationConditions.RedisConfigured.class)
     public DeliveryStateStore redisDeliveryStateStore(
             StringRedisTemplate redisTemplate,
-            @Value("${cheeseim.delivery-state.redis-ttl-seconds:2592000}") long ttlSeconds) {
-        return new RedisDeliveryStateStore(redisTemplate, ttlSeconds);
+            StateStoreProperties properties) {
+        return new RedisDeliveryStateStore(redisTemplate, properties.getConversation().getTtlSeconds());
     }
 
     @Bean
@@ -94,6 +104,13 @@ public class StateStoreAutoConfigurer {
     @Conditional(RedisConfigurationConditions.RedisConfigured.class)
     public TypingStateStore redisTypingStateStore(StringRedisTemplate redisTemplate) {
         return new RedisTypingStateStore(redisTemplate);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "cheeseim.state.redis", name = "share-native-connection",
+            havingValue = "false", matchIfMissing = true)
+    public static LettuceShareNativeConnectionPostProcessor lettuceShareNativeConnectionPostProcessor() {
+        return new LettuceShareNativeConnectionPostProcessor();
     }
 
     @Bean

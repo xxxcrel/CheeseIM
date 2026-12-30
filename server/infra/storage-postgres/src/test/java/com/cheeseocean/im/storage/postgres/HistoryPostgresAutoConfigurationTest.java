@@ -25,15 +25,13 @@ class HistoryPostgresAutoConfigurationTest {
             .withBean(ObjectMapper.class, ObjectMapper::new);
 
     @Test
-    void shouldNotActivateForDefaultMongoOrMysql() {
-        contextRunner.run(context -> {
-            assertThat(context).doesNotHaveBean(MessageHistoryRepository.class);
-            assertThat(context).doesNotHaveBean(HistoryPostgresAutoConfiguration.RUNTIME_BEAN);
-        });
-
+    void shouldNotActivateWhenHistoryDomainDisabled() {
         contextRunner
-                .withPropertyValues("cheeseim.storage.type=mysql")
-                .run(context -> assertThat(context).doesNotHaveBean(MessageHistoryRepository.class));
+                .withPropertyValues("cheeseim.storage.enabled-domains=none")
+                .run(context -> {
+                    assertThat(context).doesNotHaveBean(MessageHistoryRepository.class);
+                    assertThat(context).doesNotHaveBean(HistoryPostgresAutoConfiguration.RUNTIME_BEAN);
+                });
     }
 
     @Test

@@ -329,13 +329,6 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
                         "revokeWindow=" + revokeSec + "s, fanoutBatch=" + fanoutBatch + ", nudgeThreads=" + nudgeThreads));
             }
             case POSTMAN -> {
-                int concurrency = environment.getProperty(
-                        "cheeseim.queue.listeners.push-delivery.concurrency", Integer.class, 3);
-                int batchSize = environment.getProperty(
-                        "cheeseim.queue.listeners.push-delivery.batch-size", Integer.class, 200);
-                items.add(new StartupSummaryItem("Delivery", "concurrency=" + concurrency + ", batchSize=" + batchSize));
-            }
-            case POSTBOX -> {
                 List<String> activeVendors = PUSH_VENDORS.stream()
                         .filter(v -> environment.getProperty("cheeseim.push." + v + ".enabled", Boolean.class, false))
                         .toList();

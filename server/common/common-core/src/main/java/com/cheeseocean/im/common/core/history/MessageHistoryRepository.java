@@ -8,6 +8,7 @@ import com.cheeseocean.im.common.core.history.model.MessageMutation;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -241,51 +242,6 @@ public interface MessageHistoryRepository {
     Set<Long> findExistingSeqs(String conversationId, Collection<Long> seqs);
 
     /**
-     * 统计 {@code (afterSeq, upToSeq]} 内对 {@code readerUserId} 有效的未读收件消息数
-     *（排除自身发送、明确不计未读与已撤回消息，且不计 seq 空洞）。
-     */
-    default long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
-    }
-
-    /**
-     * 在给定群成员可见版本区间内统计 {@code (afterSeq, upToSeq]} 真实未读收件消息数。
-     *
-     * <p>{@code visibleVersionRanges == null} 表示不限版本；空列表须 fail-closed 返回 {@code 0}；
-     * 非空版本区间不得回退为全量计数。</p>
-     */
-    long countUnreadMessages(
-            String conversationId,
-            String readerUserId,
-            long afterSeq,
-            long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges);
-
-    /**
-     * 批量统计 {@code readerUserId} 在多个会话 {@code (beginSeq, endSeq]} 区间内的真实未读收件消息数；
-     * 关系型存储可覆写为单次范围集合聚合 SQL，降低冷缓存未读回源的数据库往返次数。
-     */
-    default Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
-        if (readerUserId == null || readerUserId.isBlank() || ranges == null || ranges.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
-        for (SeqRangeRequest range : ranges) {
-            if (range == null || range.getConversationId() == null || range.getConversationId().isBlank()) {
-                continue;
-            }
-            long count = countUnreadMessages(
-                    range.getConversationId(),
-                    readerUserId,
-                    range.getBeginSeq(),
-                    range.getEndSeq(),
-                    range.getVisibleVersionRanges());
-            results.put(range.getConversationId(), Math.max(0L, count));
-        }
-        return results;
-    }
-
-    /**
      * 查询指定会话在历史存储中已落盘的最大可见 seq（受群成员可见版本区间约束）；无匹配消息返回 {@code 0}。
      */
     long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges);
@@ -319,4 +275,39 @@ public interface MessageHistoryRepository {
             Instant afterCreatedAt,
             String afterMutationId,
             int limit);
+
+    /**
+     * 授权过滤后的 mutation 增量扫描切片。
+     *
+     * <p>{@code nextCreatedAt} 与 {@code nextMutationId} 指向底层实际扫描到的最后一条记录，
+     * 使分页游标能安全越过因 {@code minSeq} 或群成员可见版本区间被过滤的记录。</p>
+     */
+    record MutationScanSlice(
+            List<MessageMutation> mutations,
+            Instant nextCreatedAt,
+            String nextMutationId,
+            boolean hasMore) {
+    }
+
+    /**
+     * 在清空下界（{@code seq > minSeq}）与群成员可见版本区间约束下执行 mutation 增量扫描。
+     */
+    default MutationScanSlice findMutationsAfterAuthorized(
+            String conversationId,
+            Instant afterCreatedAt,
+            String afterMutationId,
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return new MutationScanSlice(List.of(), afterCreatedAt, afterMutationId, false);
+        }
+        List<MessageMutation> rows = findMutationsAfter(conversationId, afterCreatedAt, afterMutationId, limit + 1);
+        boolean hasMore = rows.size() > limit;
+        int returned = Math.min(rows.size(), limit);
+        List<MessageMutation> page = returned > 0 ? new ArrayList<>(rows.subList(0, returned)) : List.of();
+        Instant nextAt = returned > 0 ? page.get(returned - 1).getCreatedAt() : afterCreatedAt;
+        String nextId = returned > 0 ? page.get(returned - 1).getId() : afterMutationId;
+        return new MutationScanSlice(page, nextAt, nextId, hasMore);
+    }
 }

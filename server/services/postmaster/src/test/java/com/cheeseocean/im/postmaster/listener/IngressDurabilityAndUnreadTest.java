@@ -12,7 +12,6 @@ import com.cheeseocean.im.common.api.permission.ConversationPermissionService;
 import com.cheeseocean.im.common.api.permission.PermissionCheckResult;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.HistoryCommitInput;
 import com.cheeseocean.im.common.core.history.HistoryCommitResult;
@@ -24,13 +23,12 @@ import com.cheeseocean.im.common.core.history.model.MessageSlot;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.postmaster.mutation.MessageMutationServiceImpl;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -78,23 +76,22 @@ class IngressDurabilityAndUnreadTest {
         when(historyRepository.commitBatch(anyList()))
                 .thenThrow(new IllegalStateException("history store down"));
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepository,
                 false);
 
         assertThrows(IllegalStateException.class,
                 () -> listener.onMessage(List.of(privateMessage("srv-1", "A", "B", true))));
 
-        verifyNoInteractions(state, writer);
-        verify(queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verifyNoInteractions(state);
+        verify(deliveryDispatcher, never()).deliverBatchAsync(anyList());
     }
 
     @Test
@@ -103,7 +100,6 @@ class IngressDurabilityAndUnreadTest {
             throws Exception {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         ConversationService conversationService = mock(ConversationService.class);
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
 
@@ -141,14 +137,14 @@ class IngressDurabilityAndUnreadTest {
                     originalSlot));
         });
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -161,14 +157,12 @@ class IngressDurabilityAndUnreadTest {
         assertEquals(42L, replay.getSeq());
         assertEquals(1_000_000L, replay.getSendTime());
         assertTrue(replay.getOptions().getNeedOfflinePush());
-        verify(conversationService).ensureSingleChatConversations(anyList());
-        // 传入精确 seq 集合（42）供 Redis Lua 按当前 maxSeq 去重，不会重复累加未读。
-        verify(state).advanceUserMaxSeq("A", "s:A:B", 42L, 42L, List.of());
-        verify(state).advanceUserMaxSeq("B", "s:A:B", 42L, 42L, List.of(42L));
+        verifyNoInteractions(conversationService);
+        verify(state).setConversationMaxSeq("s:A:B", 42L);
 
-        ArgumentCaptor<List<KeyedMessage<byte[]>>> deliveryCaptor = ArgumentCaptor.forClass((Class) List.class);
-        verify(queue, times(1)).sendBatch(eq(TopicNames.DELIVERY), deliveryCaptor.capture());
-        Message delivered = QueueMessageMapper.parse(deliveryCaptor.getValue().get(0).payload());
+        ArgumentCaptor<List<Message>> deliveryCaptor = ArgumentCaptor.forClass((Class) List.class);
+        verify(deliveryDispatcher, times(1)).deliverBatchAsync(deliveryCaptor.capture());
+        Message delivered = deliveryCaptor.getValue().get(0);
         assertArrayEquals("original-committed-body".getBytes(StandardCharsets.UTF_8), delivered.getContent());
         assertEquals(42L, delivered.getSeq());
     }
@@ -177,7 +171,6 @@ class IngressDurabilityAndUnreadTest {
     void replayedRevokedAndExpiredShouldSkipDeliveryViewAndUnread() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         ConversationService conversationService = mock(ConversationService.class);
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
 
@@ -202,14 +195,14 @@ class IngressDurabilityAndUnreadTest {
             return results;
         });
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -218,8 +211,8 @@ class IngressDurabilityAndUnreadTest {
         Message expiredMsg = privateMessage("srv-expired", "A", "B", true);
         listener.onMessage(List.of(revokedMsg, expiredMsg));
 
-        verifyNoInteractions(conversationService, state, writer);
-        verify(queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verifyNoInteractions(conversationService, state);
+        verify(deliveryDispatcher, never()).deliverBatchAsync(anyList());
     }
 
     @Test
@@ -227,15 +220,13 @@ class IngressDurabilityAndUnreadTest {
         QueueAdapter queue = mock(QueueAdapter.class);
         MessageHistoryRepository historyRepository = stubSequentialCommitRepo();
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepository,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -246,8 +237,7 @@ class IngressDurabilityAndUnreadTest {
 
         listener.onMessage(List.of(aToB, bToA, aToBSilent));
 
-        verify(state).advanceUserMaxSeq("A", "s:A:B", 3L, 1L, List.of(2L));
-        verify(state).advanceUserMaxSeq("B", "s:A:B", 3L, 1L, List.of(1L));
+        verify(state).setConversationMaxSeq("s:A:B", 3L);
     }
 
     @Test
@@ -255,7 +245,6 @@ class IngressDurabilityAndUnreadTest {
         QueueAdapter queue = mock(QueueAdapter.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         GroupMemberPage page = new GroupMemberPage();
         page.setUserIds(List.of("A", "B", "C", "D"));
         when(membership.loadGroupMembersPage(eq("crew"), eq(1L), anyLong(), anyString(), anyString(), anyInt()))
@@ -265,7 +254,7 @@ class IngressDurabilityAndUnreadTest {
 
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue, new ObjectMapper(), 786432), state, writer, mock(GroupFanoutJobStore.class), 200, 60);
+                new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432), state, 200);
         GroupFanoutEvent event = new GroupFanoutEvent();
         event.setJobId("job-1");
         event.setGroupId("crew");
@@ -278,19 +267,13 @@ class IngressDurabilityAndUnreadTest {
 
         worker.handle(event);
 
-        verify(state).advanceUserMaxSeqBatch(List.of(
-                new ConversationStateStore.UserMaxSeqAdvance("A", "g:crew", 12L, 10L, List.of(11L)),
-                new ConversationStateStore.UserMaxSeqAdvance("B", "g:crew", 12L, 10L, List.of(10L)),
-                new ConversationStateStore.UserMaxSeqAdvance("C", "g:crew", 12L, 10L, List.of(10L, 11L)),
-                new ConversationStateStore.UserMaxSeqAdvance("D", "g:crew", 12L, 10L, List.of(10L, 11L))));
+        verifyNoInteractions(state);
     }
 
     @Test
-    void revokeShouldInvalidateRecipientHotUnreadCache() {
+    void revokeShouldNotTouchConversationStateStore() {
         MessageHistoryRepository historyRepository = mock(MessageHistoryRepository.class);
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
-        ConversationControlEventRepository outbox = mock(ConversationControlEventRepository.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageIdMapping mapping = new MessageIdMapping();
         mapping.setServerMsgId("srv-1");
         mapping.setConversationId("s:A:B");
@@ -303,10 +286,9 @@ class IngressDurabilityAndUnreadTest {
             m.setMutationVersion(1L);
             return m;
         });
-        when(outbox.appendPartitioned(any())).thenReturn(List.of());
 
         MessageMutationServiceImpl service = new MessageMutationServiceImpl(
-                historyRepository, 120L, membership, outbox, new ObjectMapper(), stateStore);
+                historyRepository, 120L, membership);
         ConversationPermissionService permissionService =
                 mock(ConversationPermissionService.class);
         when(permissionService.check(any()))
@@ -315,28 +297,24 @@ class IngressDurabilityAndUnreadTest {
         var result = service.revoke("A", "s:A:B", "srv-1", "typo");
 
         assertTrue(result.isSuccess());
-        verify(stateStore).invalidateUnread("B", "s:A:B");
-        verify(stateStore, never()).invalidateUnread("A", "s:A:B");
     }
 
     @Test
-    void sparseReplay1And11PlusCrashAfterCommitShouldRestoreSnapshotsKeepColdUnreadNullAndNeverDoubleCountWarmUnread() {
+    void sparseReplay1And11PlusCrashAfterCommitShouldRestoreSnapshotsAndAdvanceConversationMaxSeqOnly() {
         QueueAdapter queue = mock(QueueAdapter.class);
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         AtomicBoolean failNextDelivery = new AtomicBoolean(true);
         List<Message> delivered = new ArrayList<>();
         doAnswer(inv -> {
             if (failNextDelivery.compareAndSet(true, false)) {
                 throw new IllegalStateException("Injected crash after history commit and hot state advance");
             }
-            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
-            for (KeyedMessage<byte[]> item : batch) {
-                delivered.add(QueueMessageMapper.parse(item.payload()));
-            }
+            List<Message> batch = inv.getArgument(0);
+            delivered.addAll(batch);
             return null;
-        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        }).when(deliveryDispatcher).deliverBatchAsync(anyList());
 
         SeqAwareInMemoryStateStore stateStore = new SeqAwareInMemoryStateStore();
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         ConversationService conversationService = mock(ConversationService.class);
 
         MessageSlot slot1 = new MessageSlot();
@@ -424,12 +402,11 @@ class IngressDurabilityAndUnreadTest {
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 stateStore,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", conversationService);
@@ -444,17 +421,10 @@ class IngressDurabilityAndUnreadTest {
         assertThrows(IllegalStateException.class,
                 () -> listener.onMessage(List.of(firstAttempt1, firstAttempt11)));
 
-        // 冷缓存下仅推进 maxSeq=11，绝不因 minBatchSeq==1 凭空写入 u=2
-        assertEquals(11L, stateStore.getUserMaxSeq("B", "s:A:B"));
-        assertNull(stateStore.getUnreadOrNull("B", "s:A:B"),
-                "冷缓存稀疏重放 [1, 11] 只推进 maxSeq=11，热未读必须保持 null 交由读路径精确回算");
+        assertEquals(11L, stateStore.getConversationMaxSeq("s:A:B"));
         assertTrue(delivered.isEmpty());
 
-        // 模拟读路径冷恢复将精确未读回暖为 11
-        stateStore.warmUnreadState("B", "s:A:B", 11L, 0L, 11);
-        assertEquals(11, stateStore.getUnreadOrNull("B", "s:A:B"));
-
-        // 阶段 2：队列重放同一稀疏批次 [1, 11]（携带新鲜时间戳），commitBatch 复原原 seq 与原快照，不重复累加未读
+        // 阶段 2：队列重放同一稀疏批次 [1, 11]（携带新鲜时间戳），commitBatch 复原原 seq 与原快照
         Message replay1 = privateMessage("srv-1", "A", "B", true);
         replay1.setSendTime(System.currentTimeMillis());
         Message replay11 = privateMessage("srv-11", "A", "B", true);
@@ -467,9 +437,7 @@ class IngressDurabilityAndUnreadTest {
         assertEquals(1_000_001L, replay1.getSendTime());
         assertEquals(11L, replay11.getSeq());
         assertEquals(1_000_011L, replay11.getSendTime());
-        assertEquals(11L, stateStore.getUserMaxSeq("B", "s:A:B"));
-        assertEquals(11, stateStore.getUnreadOrNull("B", "s:A:B"),
-                "崩溃重放 [1, 11] 不得重复累加已回暖的未读数");
+        assertEquals(11L, stateStore.getConversationMaxSeq("s:A:B"));
         assertEquals(2, delivered.size());
         assertArrayEquals("body-seq-1".getBytes(StandardCharsets.UTF_8), delivered.get(0).getContent());
         assertArrayEquals("committed-body-11".getBytes(StandardCharsets.UTF_8), delivered.get(1).getContent());
@@ -477,8 +445,6 @@ class IngressDurabilityAndUnreadTest {
 
     private static final class SeqAwareInMemoryStateStore implements ConversationStateStore {
         private final Map<String, Long> convMaxSeq = new ConcurrentHashMap<>();
-        private final Map<String, Long> userMaxSeq = new ConcurrentHashMap<>();
-        private final Map<String, Integer> userUnread = new ConcurrentHashMap<>();
 
         @Override
         public void setConversationMaxSeq(String conversationId, long seq) {
@@ -491,95 +457,18 @@ class IngressDurabilityAndUnreadTest {
         }
 
         @Override
-        public void setUserMaxSeq(String userId, String conversationId, long seq) {
-            userMaxSeq.put(userId + "\0" + conversationId, seq);
-        }
-
-        @Override
-        public synchronized void advanceUserMaxSeq(
-                String userId,
-                String conversationId,
-                long maxSeq,
-                long minBatchSeq,
-                List<Long> unreadSeqs) {
-            String key = userId + "\0" + conversationId;
-            long current = userMaxSeq.getOrDefault(key, 0L);
-            if (maxSeq <= current) {
-                return;
-            }
-            userMaxSeq.put(key, maxSeq);
-            int delta = 0;
-            for (Long seq : unreadSeqs) {
-                if (seq != null && seq > current) {
-                    delta++;
-                }
-            }
-            Integer rawUnread = userUnread.get(key);
-            if (rawUnread != null && delta > 0) {
-                userUnread.put(key, rawUnread + delta);
-            }
-        }
-
-        @Override
-        public Long getUserMaxSeq(String userId, String conversationId) {
-            return userMaxSeq.get(userId + "\0" + conversationId);
-        }
-
-        @Override
-        public void setUserReadSeq(String userId, String conversationId, long seq) {
-        }
-
-        @Override
         public Long getUserReadSeq(String userId, String conversationId) {
             return null;
         }
 
         @Override
-        public ReadState advanceReadState(
+        public ReadState advanceReadSeqOnly(
                 String userId,
                 String conversationId,
                 long requestedReadSeq,
                 long knownReadSeq,
                 long knownMaxSeq) {
             return new ReadState(requestedReadSeq, 0, false);
-        }
-
-        @Override
-        public void incrementUnread(String userId, String conversationId) {
-            userUnread.merge(userId + "\0" + conversationId, 1, Integer::sum);
-        }
-
-        @Override
-        public int getUnread(String userId, String conversationId) {
-            return userUnread.getOrDefault(userId + "\0" + conversationId, 0);
-        }
-
-        @Override
-        public Integer getUnreadOrNull(String userId, String conversationId) {
-            return userUnread.get(userId + "\0" + conversationId);
-        }
-
-        @Override
-        public synchronized void warmUnreadState(
-                String userId,
-                String conversationId,
-                long expectedMaxSeq,
-                long expectedReadSeq,
-                int exactUnread) {
-            String key = userId + "\0" + conversationId;
-            long currentMax = userMaxSeq.getOrDefault(key, 0L);
-            if (currentMax > expectedMaxSeq) {
-                return;
-            }
-            if (expectedMaxSeq > currentMax) {
-                userMaxSeq.put(key, expectedMaxSeq);
-            }
-            userUnread.put(key, Math.max(0, exactUnread));
-        }
-
-        @Override
-        public void setUnread(String userId, String conversationId, int unreadCount) {
-            userUnread.put(userId + "\0" + conversationId, unreadCount);
         }
     }
 

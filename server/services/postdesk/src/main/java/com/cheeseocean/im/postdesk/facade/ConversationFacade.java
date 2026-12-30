@@ -7,12 +7,12 @@ import com.cheeseocean.im.postdesk.model.request.SeqRangeItemRequest;
 import com.cheeseocean.im.postdesk.model.request.GetConversationRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
+import com.cheeseocean.im.postdesk.model.request.PendingSendStatusRequest;
 import com.cheeseocean.im.postdesk.model.request.SetConversationsRequest;
 import com.cheeseocean.im.postdesk.model.request.AckReadSeqRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsHashResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
-import com.cheeseocean.im.postdesk.model.response.ConversationControlEventResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationControlEventSyncResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqResponse;
@@ -22,10 +22,11 @@ import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
 import com.cheeseocean.im.postdesk.model.response.MessageMutationResponse;
 import com.cheeseocean.im.postdesk.model.response.MessageMutationSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusItemResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusResponse;
 import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import com.cheeseocean.im.postdesk.model.response.PulledConversationMessagesResponse;
 import com.cheeseocean.im.postdesk.model.response.SyncMessageResponse;
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
@@ -38,10 +39,10 @@ import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationResult;
 import com.cheeseocean.im.common.api.dto.message.MessageMutationSyncResult;
+import com.cheeseocean.im.common.api.dto.message.PendingSendStatusItem;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
 import com.cheeseocean.im.common.api.message.MessageMutationService;
@@ -71,7 +72,6 @@ public class ConversationFacade {
     private final ConversationService conversationService;
     private final ConversationSyncService conversationSyncService;
     private final ReadStateService readStateService;
-    private final ConversationControlEventQueryService controlEventQueryService;
     private final MessageHistoryQueryService messageHistoryQueryService;
     private final ConversationDisplayEnricher displayEnricher;
     private final MessageMutationService messageMutationService;
@@ -82,7 +82,6 @@ public class ConversationFacade {
             ConversationSyncService conversationSyncService,
             ReadStateService readStateService,
             MessageHistoryQueryService messageHistoryQueryService,
-            ConversationControlEventQueryService controlEventQueryService,
             UserInfoService userInfoService,
             GroupMembershipQueryService groupMembershipQueryService,
             MessageMutationService messageMutationService) {
@@ -90,7 +89,6 @@ public class ConversationFacade {
         this.conversationSyncService = conversationSyncService;
         this.readStateService = readStateService;
         this.messageHistoryQueryService = messageHistoryQueryService;
-        this.controlEventQueryService = controlEventQueryService;
         this.displayEnricher = new ConversationDisplayEnricher(userInfoService, groupMembershipQueryService);
         this.messageMutationService = messageMutationService;
     }
@@ -321,6 +319,32 @@ public class ConversationFacade {
         return toMutationResponse(result);
     }
 
+    public PendingSendStatusResponse checkPendingSendStatus(
+            SessionPrincipal session,
+            String conversationId,
+            PendingSendStatusRequest request) {
+        List<PendingSendStatusItem> statuses = messageHistoryQueryService.checkPendingSendStatus(
+                session.getUserId(), conversationId, request.getClientMsgIds());
+        PendingSendStatusResponse response = new PendingSendStatusResponse();
+        response.setConversationId(conversationId);
+        if (statuses != null) {
+            for (PendingSendStatusItem item : statuses) {
+                if (item == null) {
+                    continue;
+                }
+                PendingSendStatusItemResponse itemResponse = new PendingSendStatusItemResponse();
+                itemResponse.setClientMsgId(item.getClientMsgId());
+                itemResponse.setStatus(item.getStatus());
+                itemResponse.setServerMsgId(item.getServerMsgId());
+                itemResponse.setSeq(item.getSeq());
+                itemResponse.setErrorCode(item.getErrorCode());
+                itemResponse.setRejectedAt(item.getRejectedAt());
+                response.getItems().add(itemResponse);
+            }
+        }
+        return response;
+    }
+
     public List<HistoryMessageResponse> getConversationMessages(SessionPrincipal session, ListConversationMessagesRequest request) {
         int boundedLimit = request.getLimit() <= 0 ? 50 : Math.min(request.getLimit(), 200);
         return messageHistoryQueryService.getConversationMessages(session, request.getConversationId(), boundedLimit).stream()
@@ -373,20 +397,17 @@ public class ConversationFacade {
                 .orElse(ErrorCode.INTERNAL_ERROR);
     }
 
+    /**
+     * 控制事件 Outbox 已移除，保留空页响应以兼容现有 HTTP 客户端与 SDK。
+     */
     public ConversationControlEventSyncResponse syncControlEvents(
             SessionPrincipal session,
             long cursor,
             int limit) {
-        if (controlEventQueryService == null) {
-            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
-        }
-        int pageSize = Math.max(1, Math.min(limit, 200));
-        List<ConversationControlEvent> events = controlEventQueryService.findAfter(
-                session.getUserId(), Math.max(0L, cursor), pageSize);
         ConversationControlEventSyncResponse response = new ConversationControlEventSyncResponse();
-        response.setEvents(events.stream().map(this::toControlEventResponse).toList());
-        response.setNextCursor(events.isEmpty() ? Math.max(0L, cursor) : events.get(events.size() - 1).getCursor());
-        response.setHasMore(events.size() == pageSize);
+        response.setEvents(List.of());
+        response.setNextCursor(Math.max(0L, cursor));
+        response.setHasMore(false);
         return response;
     }
 
@@ -402,18 +423,6 @@ public class ConversationFacade {
         response.setRevokedAt(mutation.getRevokedAt());
         response.setMutationVersion(mutation.getMutationVersion());
         response.setReason(mutation.getReason());
-        return response;
-    }
-
-    private ConversationControlEventResponse toControlEventResponse(ConversationControlEvent event) {
-        ConversationControlEventResponse response = new ConversationControlEventResponse();
-        response.setEventId(event.getEventId());
-        response.setCursor(event.getCursor());
-        response.setConversationId(event.getConversationId());
-        response.setType(event.getType().getCode());
-        response.setPayload(event.getPayload());
-        response.setCreatedAt(event.getCreatedAt());
-        response.setExpiresAt(event.getExpiresAt());
         return response;
     }
 
@@ -445,6 +454,7 @@ public class ConversationFacade {
         response.setUnreadCount(snapshot.getUnreadCount());
         response.setUnreadPendingCalibration(snapshot.isUnreadPendingCalibration());
         response.setPeerDeliveredSeq(snapshot.getPeerDeliveredSeq());
+        response.setPeerReadSeq(snapshot.getPeerReadSeq());
         return response;
     }
 

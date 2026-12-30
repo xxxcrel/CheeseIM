@@ -6,7 +6,6 @@ import org.jooq.Field;
 import org.jooq.InsertOnDuplicateStep;
 import org.jooq.Query;
 import org.jooq.Record;
-import org.jooq.SQLDialect;
 import org.jooq.TableField;
 import org.jooq.impl.DSL;
 
@@ -15,9 +14,7 @@ import java.util.Objects;
 /**
  * jOOQ 方言适配与公共查询条件辅助工具。
  *
- * <p>收口 PostgreSQL / MySQL / H2 在冲突忽略插入（MySQL 禁用宽泛 {@code INSERT IGNORE}，
- * 改用 {@code ON DUPLICATE KEY UPDATE pk = pk}）、不区分大小写模糊查询转义以及
- * {@code FOR UPDATE SKIP LOCKED} 上的细微差异。</p>
+ * <p>收口 PostgreSQL / H2 在冲突忽略插入、不区分大小写模糊查询转义上的细微差异。</p>
  *
  * @author xxxcrel
  */
@@ -27,9 +24,7 @@ public final class JooqSupport {
     }
 
     /**
-     * 将插入语句追加为唯一键冲突忽略语义：
-     * MySQL 使用 {@code ON DUPLICATE KEY UPDATE pk = pk} 避免 {@code INSERT IGNORE} 掩盖非空/截断错误；
-     * PostgreSQL 与 H2 使用 {@code ON CONFLICT DO NOTHING}。
+     * 将插入语句追加为唯一键冲突忽略语义（PostgreSQL 与 H2 使用 {@code ON CONFLICT DO NOTHING}）。
      */
     public static <R extends Record, T> Query insertIgnore(
             DSLContext dsl,
@@ -38,9 +33,6 @@ public final class JooqSupport {
         Objects.requireNonNull(dsl, "dsl");
         Objects.requireNonNull(insert, "insert");
         Objects.requireNonNull(anchorField, "anchorField");
-        if (dsl.family() == SQLDialect.MYSQL) {
-            return insert.onDuplicateKeyUpdate().set(anchorField, anchorField);
-        }
         return insert.onConflictDoNothing();
     }
 

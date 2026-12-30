@@ -1198,110 +1198,6 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
     }
 
     @Override
-    public long countUnreadMessages(String conversationId, String readerUserId, long afterSeq, long upToSeq) {
-        return countUnreadMessages(conversationId, readerUserId, afterSeq, upToSeq, null);
-    }
-
-    @Override
-    public long countUnreadMessages(
-            String conversationId,
-            String readerUserId,
-            long afterSeq,
-            long upToSeq,
-            List<MemberVersionRange> visibleVersionRanges) {
-        if (JdbcSqlSupport.isBlank(conversationId)
-                || JdbcSqlSupport.isBlank(readerUserId)
-                || upToSeq <= afterSeq) {
-            return 0L;
-        }
-        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
-            return 0L;
-        }
-        ImMessageHistory m = IM_MESSAGE_HISTORY.as("m");
-        ImMessageMutation mu = IM_MESSAGE_MUTATION.as("mu");
-        Long count = dsl.selectCount()
-                .from(m)
-                .leftJoin(mu)
-                .on(mu.CONVERSATION_ID.eq(m.CONVERSATION_ID)
-                        .and(mu.SERVER_MSG_ID.eq(m.SERVER_MSG_ID))
-                        .and(mu.MUTATION_TYPE.eq(MessageMutationTypeEnum.REVOKED.getCode())))
-                .where(m.CONVERSATION_ID.eq(conversationId))
-                .and(m.SEQ.gt(afterSeq))
-                .and(m.SEQ.le(upToSeq))
-                .and(m.SENDER_ID.ne(readerUserId))
-                .and(DSL.coalesce(m.STATUS, 0).ne(MessageStatus.REVOKED.getCode()))
-                .and(m.NEED_UNREAD_COUNT.isTrue())
-                .and(mu.MUTATION_ID.isNull())
-                .and(buildVersionCondition(m.MEMBERSHIP_VERSION, visibleVersionRanges))
-                .fetchOne(0, Long.class);
-        return count == null ? 0L : Math.max(0L, count);
-    }
-
-    @Override
-    public Map<String, Long> countUnreadMessagesBatch(String readerUserId, List<SeqRangeRequest> ranges) {
-        if (JdbcSqlSupport.isBlank(readerUserId) || ranges == null || ranges.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Long> results = new LinkedHashMap<>(ranges.size());
-        List<SeqRangeRequest> queryable = new ArrayList<>(ranges.size());
-        for (SeqRangeRequest range : ranges) {
-            if (range == null || JdbcSqlSupport.isBlank(range.getConversationId())) {
-                continue;
-            }
-            String convId = range.getConversationId();
-            results.putIfAbsent(convId, 0L);
-            if (range.getEndSeq() <= range.getBeginSeq()) {
-                continue;
-            }
-            if (range.getVisibleVersionRanges() != null && range.getVisibleVersionRanges().isEmpty()) {
-                continue;
-            }
-            queryable.add(range);
-        }
-        if (queryable.isEmpty()) {
-            return results;
-        }
-        ImMessageHistory m = IM_MESSAGE_HISTORY.as("m");
-        ImMessageMutation mu = IM_MESSAGE_MUTATION.as("mu");
-        int chunkSize = 25;
-        for (int start = 0; start < queryable.size(); start += chunkSize) {
-            List<SeqRangeRequest> chunk = queryable.subList(start, Math.min(queryable.size(), start + chunkSize));
-            Condition rangeDisjunction = null;
-            for (SeqRangeRequest range : chunk) {
-                Condition perConv = m.CONVERSATION_ID.eq(range.getConversationId())
-                        .and(m.SEQ.gt(range.getBeginSeq()))
-                        .and(m.SEQ.le(range.getEndSeq()))
-                        .and(buildVersionCondition(m.MEMBERSHIP_VERSION, range.getVisibleVersionRanges()));
-                rangeDisjunction = rangeDisjunction == null ? perConv : rangeDisjunction.or(perConv);
-            }
-            if (rangeDisjunction == null) {
-                continue;
-            }
-            dsl.select(m.CONVERSATION_ID, DSL.count())
-                    .from(m)
-                    .leftJoin(mu)
-                    .on(mu.CONVERSATION_ID.eq(m.CONVERSATION_ID)
-                            .and(mu.SERVER_MSG_ID.eq(m.SERVER_MSG_ID))
-                            .and(mu.MUTATION_TYPE.eq(MessageMutationTypeEnum.REVOKED.getCode())))
-                    .where(rangeDisjunction)
-                    .and(m.SENDER_ID.ne(readerUserId))
-                    .and(DSL.coalesce(m.STATUS, 0).ne(MessageStatus.REVOKED.getCode()))
-                    .and(m.NEED_UNREAD_COUNT.isTrue())
-                    .and(mu.MUTATION_ID.isNull())
-                    .groupBy(m.CONVERSATION_ID)
-                    .fetch()
-                    .forEach(row -> {
-                        String convId = row.value1();
-                        Integer cnt = row.value2();
-                        if (convId != null && cnt != null) {
-                            results.put(convId, Math.max(0L, cnt.longValue()));
-                        }
-                    });
-        }
-        return results;
-    }
-
-    @Override
     public long findMaxPersistedSeq(String conversationId, List<MemberVersionRange> visibleVersionRanges) {
         if (JdbcSqlSupport.isBlank(conversationId)) {
             return 0L;
@@ -1463,6 +1359,89 @@ public class JdbcMessageHistoryRepository implements MessageHistoryRepository {
                 .orderBy(IM_MESSAGE_MUTATION.CREATED_AT.asc(), IM_MESSAGE_MUTATION.MUTATION_ID.asc())
                 .limit(effectiveLimit)
                 .fetch(JdbcMessageHistoryRepository::mapMutation);
+    }
+
+    @Override
+    public MutationScanSlice findMutationsAfterAuthorized(
+            String conversationId,
+            Instant afterCreatedAt,
+            String afterMutationId,
+            int limit,
+            long minSeq,
+            List<MemberVersionRange> visibleVersionRanges) {
+        if (JdbcSqlSupport.isBlank(conversationId) || afterCreatedAt == null || limit <= 0) {
+            return new MutationScanSlice(List.of(), afterCreatedAt, afterMutationId, false);
+        }
+        if (visibleVersionRanges != null && visibleVersionRanges.isEmpty()) {
+            return new MutationScanSlice(List.of(), afterCreatedAt, afterMutationId, false);
+        }
+        int effectiveLimit = Math.min(limit, MAX_PAGE_LIMIT);
+        int probeLimit = effectiveLimit + 1;
+        long cursorMillis = afterCreatedAt.toEpochMilli();
+        String cursorId = afterMutationId == null ? "" : afterMutationId;
+        // 扫描未过滤的 mutation 页并左联 im_message_history 读取 seq 与 membership_version：
+        // 既按 minSeq 与 visibleVersionRanges 过滤不可见记录，又按真实扫描尾部推进分页游标。
+        ImMessageMutation m = IM_MESSAGE_MUTATION.as("m");
+        ImMessageHistory h = IM_MESSAGE_HISTORY.as("h");
+        var records = dsl.select(
+                        m.MUTATION_ID,
+                        m.SERVER_MSG_ID,
+                        m.CONVERSATION_ID,
+                        m.MUTATION_TYPE,
+                        m.OPERATOR_USER_ID,
+                        m.OPERATOR_NAME,
+                        m.TARGET_SENDER_ID,
+                        m.TARGET_SENDER_NAME,
+                        m.REASON,
+                        m.MUTATION_VERSION,
+                        m.CREATED_AT,
+                        h.SEQ,
+                        h.MEMBERSHIP_VERSION)
+                .from(m)
+                .leftJoin(h)
+                .on(h.CONVERSATION_ID.eq(m.CONVERSATION_ID)
+                        .and(h.SERVER_MSG_ID.eq(m.SERVER_MSG_ID)))
+                .where(m.CONVERSATION_ID.eq(conversationId))
+                .and(DSL.row(m.CREATED_AT, m.MUTATION_ID).gt(cursorMillis, cursorId))
+                .orderBy(m.CREATED_AT.asc(), m.MUTATION_ID.asc())
+                .limit(probeLimit)
+                .fetch();
+        boolean hasMore = records.size() > effectiveLimit;
+        int scannedCount = Math.min(records.size(), effectiveLimit);
+        Instant nextCreatedAt = afterCreatedAt;
+        String nextMutationId = afterMutationId;
+        List<MessageMutation> visible = new ArrayList<>();
+        for (int i = 0; i < scannedCount; i++) {
+            var r = records.get(i);
+            Long rowCreatedAt = r.get(m.CREATED_AT);
+            nextCreatedAt = rowCreatedAt == null ? nextCreatedAt : Instant.ofEpochMilli(rowCreatedAt);
+            nextMutationId = r.get(m.MUTATION_ID);
+            Long seq = r.get(h.SEQ);
+            Long membershipVersion = r.get(h.MEMBERSHIP_VERSION);
+            if (minSeq > 0L && (seq == null || seq <= minSeq)) {
+                continue;
+            }
+            if (visibleVersionRanges != null) {
+                long version = JooqSupport.longOrZero(membershipVersion);
+                if (!MemberVersionRange.anyContains(visibleVersionRanges, version)) {
+                    continue;
+                }
+            }
+            MessageMutation mutation = new MessageMutation();
+            mutation.setId(r.get(m.MUTATION_ID));
+            mutation.setServerMsgId(r.get(m.SERVER_MSG_ID));
+            mutation.setConversationId(r.get(m.CONVERSATION_ID));
+            mutation.setMutationType(r.get(m.MUTATION_TYPE));
+            mutation.setOperatorUserId(r.get(m.OPERATOR_USER_ID));
+            mutation.setOperatorName(r.get(m.OPERATOR_NAME));
+            mutation.setTargetSenderId(r.get(m.TARGET_SENDER_ID));
+            mutation.setTargetSenderName(r.get(m.TARGET_SENDER_NAME));
+            mutation.setReason(r.get(m.REASON));
+            mutation.setMutationVersion(r.get(m.MUTATION_VERSION));
+            mutation.setCreatedAt(rowCreatedAt == null ? null : Instant.ofEpochMilli(rowCreatedAt));
+            visible.add(mutation);
+        }
+        return new MutationScanSlice(visible, nextCreatedAt, nextMutationId, hasMore);
     }
 
     private MessageSlot mapSlot(ImMessageHistoryRecord record) {

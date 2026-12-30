@@ -24,11 +24,11 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -79,12 +79,11 @@ class IngressCrossConversationBatchTest {
         verify(f.historyRepository, never()).findMappingsByServerMessageIds(anyList());
         verify(f.historyRepository, never()).findMappingsByClientIdentities(any());
         verify(f.historyRepository, times(1)).commitBatch(anyList());
-        verify(f.state, times(1)).advanceUserMaxSeqBatch(anyList());
         verify(f.state, times(1)).setConversationMaxSeqBatch(Map.of(
                 "s:u1:u2", 1L,
                 "s:u3:u4", 1L,
                 "s:u5:u6", 1L));
-        verify(f.queue, times(1)).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verify(f.deliveryDispatcher, times(1)).deliverBatchAsync(anyList());
         assertEquals(3, f.histories.size());
         assertEquals(3, f.deliveries.size());
     }
@@ -115,8 +114,8 @@ class IngressCrossConversationBatchTest {
 
         assertThrows(IllegalStateException.class, () -> f.listener.onMessage(List.of(m1, m2)));
 
-        verifyNoInteractions(f.state, f.writer);
-        verify(f.queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verifyNoInteractions(f.state);
+        verify(f.deliveryDispatcher, never()).deliverBatchAsync(anyList());
         assertTrue(f.histories.isEmpty());
 
         f.failHistoryBatch = false;
@@ -158,7 +157,6 @@ class IngressCrossConversationBatchTest {
 
         verify(f.queue, times(1)).sendBatch(eq(TopicNames.GROUP_FANOUT), anyList());
         assertEquals(2, f.fanouts.size());
-        assertTrue(f.fanouts.stream().allMatch(GroupFanoutEvent::isCreateConversation));
     }
 
     @Test
@@ -336,10 +334,10 @@ class IngressCrossConversationBatchTest {
     private static final class Fixture {
         final ObjectMapper mapper = new ObjectMapper();
         final QueueAdapter queue = mock(QueueAdapter.class);
+        final OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         final GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         final ConversationService conversations = mock(ConversationService.class);
         final ConversationStateStore state = mock(ConversationStateStore.class);
-        final UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         final InMemoryHistoryRepo historyRepository = spy(new InMemoryHistoryRepo(this));
         final GroupFanoutPlanner planner = new GroupFanoutPlanner(200, 10, 524288);
         final List<HistoryCommitResult> histories = new ArrayList<>();
@@ -361,13 +359,12 @@ class IngressCrossConversationBatchTest {
                 return result;
             });
             doAnswer(call -> {
-                List<KeyedMessage<byte[]>> batch = call.getArgument(1);
-                for (KeyedMessage<byte[]> entry : batch) {
-                    deliveries.add(new KeyedMessage<>(entry.key(),
-                            QueueMessageMapper.parse(entry.payload())));
+                List<Message> batch = call.getArgument(0);
+                for (Message msg : batch) {
+                    deliveries.add(new KeyedMessage<>(msg.getConversationId(), msg));
                 }
                 return null;
-            }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+            }).when(deliveryDispatcher).deliverBatchAsync(anyList());
             doAnswer(call -> {
                 List<KeyedMessage<byte[]>> batch = call.getArgument(1);
                 for (KeyedMessage<byte[]> entry : batch) {
@@ -386,11 +383,10 @@ class IngressCrossConversationBatchTest {
 
             listener = new IngressEventListener(
                     new IngressPostCommitFanoutCoordinator(
-                            new MessageProducer(queue, new ObjectMapper(), 786432), planner),
+                            new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432), planner),
                     membership,
                     new DefaultMessagePolicyEngine(),
                     state,
-                    writer,
                     historyRepository,
                     true);
             ReflectionTestUtils.setField(listener, "conversationService", conversations);

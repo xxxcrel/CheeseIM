@@ -1,10 +1,9 @@
 package com.cheeseocean.im.bootstrap.all;
 
 import com.cheeseocean.im.postbook.PostBook;
-import com.cheeseocean.im.postbox.PostBox;
+import com.cheeseocean.im.postman.PostMan;
 import com.cheeseocean.im.postdepot.PostDepot;
 import com.cheeseocean.im.postdesk.PostDesk;
-import com.cheeseocean.im.postman.PostMan;
 import com.cheeseocean.im.postmaster.PostMaster;
 import com.cheeseocean.im.postoffice.PostOffice;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubbo;
@@ -34,13 +33,11 @@ import java.util.Map;
                 "com.cheeseocean.im.postdepot",
                 "com.cheeseocean.im.postoffice",
                 "com.cheeseocean.im.postmaster",
-                "com.cheeseocean.im.postbox",
                 "com.cheeseocean.im.postman"
         },
         excludeFilters = {
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostOffice.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostMaster.class),
-                @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostBox.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostMan.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostBook.class),
                 @ComponentScan.Filter(type = FilterType.ASSIGNABLE_TYPE, classes = PostDesk.class),
@@ -53,8 +50,7 @@ import java.util.Map;
         "com.cheeseocean.im.postdepot",
         "com.cheeseocean.im.postoffice",
         "com.cheeseocean.im.postmaster",
-        "com.cheeseocean.im.postman",
-        "com.cheeseocean.im.postbox"
+        "com.cheeseocean.im.postman"
 })
 @EnableScheduling
 public class AllInOneApplication {

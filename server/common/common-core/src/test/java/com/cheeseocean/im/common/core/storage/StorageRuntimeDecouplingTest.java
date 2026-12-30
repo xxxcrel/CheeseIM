@@ -11,48 +11,22 @@ import org.springframework.mock.env.MockEnvironment;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 验证零 MongoDB 自动装配过滤与统一存储健康探针聚合行为。
+ * 验证统一存储健康探针聚合与存储域开关语义。
  *
  * @author xxxcrel
  */
 class StorageRuntimeDecouplingTest {
 
     @Test
-    void mongoFilterShouldSuppressAllMongoAutoConfigsOnlyWhenNoDomainUsesMongo() {
-        String[] candidates = new String[]{
-                "org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration",
-                "org.springframework.boot.mongodb.autoconfigure.health.MongoHealthContributorAutoConfiguration",
-                "org.springframework.boot.data.mongodb.autoconfigure.DataMongoAutoConfiguration",
-                "org.springframework.boot.data.mongodb.autoconfigure.DataMongoRepositoriesAutoConfiguration",
-                "com.cheeseocean.im.storage.postgres.BusinessPostgresAutoConfiguration"
-        };
-
-        // 默认 mongo 模式且启用存储域：全部放行。
-        assertThat(runFilter(new MockEnvironment(), candidates))
-                .containsExactly(true, true, true, true, true);
-
-        // 无存储域进程（如 postdesk / postoffice）：即使默认 mongo 也过滤全部 Mongo 自动装配。
+    void isAnyDomainUsingShouldRespectEnabledDomainsAndEngine() {
         MockEnvironment statelessService = new MockEnvironment()
                 .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "none");
-        assertThat(StorageEngineType.isAnyDomainUsing(statelessService, StorageEngineType.MONGO)).isFalse();
-        assertThat(runFilter(statelessService, candidates))
-                .containsExactly(false, false, false, false, true);
+        assertThat(StorageEngineType.isAnyDomainUsing(statelessService, StorageEngineType.POSTGRES)).isFalse();
 
-        // 纯 PostgreSQL 模式：过滤全部 Mongo 自动配置，保留非 Mongo 配置。
         MockEnvironment purePg = new MockEnvironment()
                 .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "business,history")
                 .withProperty("cheeseim.storage.type", "postgres");
-        assertThat(StorageEngineType.isAnyDomainUsing(purePg, StorageEngineType.MONGO)).isFalse();
-        assertThat(runFilter(purePg, candidates))
-                .containsExactly(false, false, false, false, true);
-
-        // 纯 MySQL 模式：过滤全部 Mongo 自动配置。
-        MockEnvironment pureMysql = new MockEnvironment()
-                .withProperty(StorageDomain.ENABLED_DOMAINS_PROPERTY, "business")
-                .withProperty("cheeseim.storage.type", "mysql");
-        assertThat(StorageEngineType.isAnyDomainUsing(pureMysql, StorageEngineType.MONGO)).isFalse();
-        assertThat(runFilter(pureMysql, candidates))
-                .containsExactly(false, false, false, false, true);
+        assertThat(StorageEngineType.isAnyDomainUsing(purePg, StorageEngineType.POSTGRES)).isTrue();
     }
 
     @Test
@@ -81,7 +55,7 @@ class StorageRuntimeDecouplingTest {
         // 任意激活探针 DOWN 或抛异常时聚合为 DOWN。
         runner
                 .withBean("bizProbe", StorageHealthProbe.class,
-                        () -> () -> StorageHealthStatus.up("business:mongo", StorageEngineType.MONGO))
+                        () -> () -> StorageHealthStatus.up("business:postgres", StorageEngineType.POSTGRES))
                 .withBean("histProbe", StorageHealthProbe.class,
                         () -> () -> StorageHealthStatus.down("history:postgres", StorageEngineType.POSTGRES, "connection refused"))
                 .run(context -> {
@@ -89,13 +63,7 @@ class StorageRuntimeDecouplingTest {
                             StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN, HealthIndicator.class);
                     Health health = indicator.health();
                     assertThat(health.getStatus()).isEqualTo(Status.DOWN);
-                    assertThat(health.getDetails()).containsKeys("business:mongo", "history:postgres");
+                    assertThat(health.getDetails()).containsKeys("business:postgres", "history:postgres");
                 });
-    }
-
-    private static boolean[] runFilter(MockEnvironment environment, String[] candidates) {
-        StorageMongoAutoConfigurationFilter filter = new StorageMongoAutoConfigurationFilter();
-        filter.setEnvironment(environment);
-        return filter.match(candidates, null);
     }
 }

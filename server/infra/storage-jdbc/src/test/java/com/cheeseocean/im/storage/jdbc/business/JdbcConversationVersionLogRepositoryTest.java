@@ -23,7 +23,6 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -139,37 +138,6 @@ class JdbcConversationVersionLogRepositoryTest {
     }
 
     @Test
-    void mysqlCollationConflictRollsBackBatchAndAllowsSingleEntryFallback() {
-        InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.MYSQL);
-        JdbcConversationVersionLogRepository repo = repository(provider);
-        ConversationVersionLog existing = repo.appendIdempotent(
-                "u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "Café");
-        VersionLogEntry healthy = new VersionLogEntry(
-                "u1", "s:u1:u2", ConversationVersionOperation.READ_STATE_UPDATED, "new");
-        VersionLogEntry equivalent = new VersionLogEntry(
-                "u2", "s:u2:u3", ConversationVersionOperation.READ_STATE_UPDATED, "cafe");
-
-        // 数据库按排序规则命中 Café，批量查重保留的数据库原值与入参 cafe 不同。
-        DataAccessException conflict = assertThrows(
-                DataAccessException.class, () -> repo.appendBatch(List.of(healthy, equivalent)));
-
-        assertTrue(JdbcSqlSupport.isDuplicateKey(conflict));
-        assertTrue(repo.findAnchor("u1").isEmpty());
-        assertEquals(1L, repo.findAnchor("u2").orElseThrow().version());
-        assertEquals(1, provider.logs.size());
-
-        ConversationVersionLog duplicate = repo.appendIdempotent(
-                equivalent.ownerUserId(), equivalent.conversationId(), equivalent.operation(), equivalent.idempotencyKey());
-        ConversationVersionLog inserted = repo.appendIdempotent(
-                healthy.ownerUserId(), healthy.conversationId(), healthy.operation(), healthy.idempotencyKey());
-
-        assertEquals(existing.getId(), duplicate.getId());
-        assertEquals(1L, duplicate.getVersion());
-        assertEquals(1L, inserted.getVersion());
-        assertEquals(2, provider.logs.size());
-    }
-
-    @Test
     void singleAppendRejectsOccupiedVersionAndRollsBackCursor() {
         InMemoryVersionLogProvider provider = new InMemoryVersionLogProvider(SQLDialect.POSTGRES);
         JdbcConversationVersionLogRepository repo = repository(provider);
@@ -223,7 +191,6 @@ class JdbcConversationVersionLogRepositoryTest {
     private static final class InMemoryVersionLogProvider implements MockDataProvider {
 
         private final SQLDialect dialect;
-        private final Collator keyCollation;
         private final DSLContext factory = DSL.using(SQLDialect.POSTGRES);
         private final Map<String, CursorRow> cursors = new LinkedHashMap<>();
         private final List<StoredLog> logs = new ArrayList<>();
@@ -232,12 +199,6 @@ class JdbcConversationVersionLogRepositoryTest {
 
         InMemoryVersionLogProvider(SQLDialect dialect) {
             this.dialect = dialect;
-            if (dialect == SQLDialect.MYSQL) {
-                keyCollation = Collator.getInstance(Locale.ROOT);
-                keyCollation.setStrength(Collator.PRIMARY);
-            } else {
-                keyCollation = null;
-            }
         }
 
         void resetCounters() {
@@ -407,9 +368,6 @@ class JdbcConversationVersionLogRepositoryTest {
                     if (sql.contains("on duplicate key update") || sql.contains("on conflict do nothing")) {
                         return false;
                     }
-                    if (dialect == SQLDialect.MYSQL) {
-                        throw new SQLException("duplicate version log", "23000", 1062);
-                    }
                     throw new SQLException("duplicate version log", "23505");
                 }
             }
@@ -418,10 +376,7 @@ class JdbcConversationVersionLogRepositoryTest {
         }
 
         private boolean idempotencyKeysEqual(String left, String right) {
-            if (left == null || right == null) {
-                return false;
-            }
-            return keyCollation == null ? left.equals(right) : keyCollation.compare(left, right) == 0;
+            return left != null && left.equals(right);
         }
 
         private static StoredLog toStoredLog(Object[] bindings) {

@@ -12,11 +12,11 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | 包 | 职责 | 关键实现 |
 | --- | --- | --- |
 | `auth/` | 无状态 HS256 IM Token 签发、验签与双密钥轮换 | `ImTokenService`、`ImTokenAuthenticator` |
-| `business/repository/` | 业务 Repository port 与跨存储引擎共享游标/上限常量（主实现在 `storage-jdbc` + `storage-postgres`，扩展适配器见 `storage-mysql` / `storage-mongo`） | `UserRepository`、`ControlEventCursorCodec`、`RepositoryLimits` 等 |
+| `business/repository/` | 业务仓储接口与批量上限，实现在 `storage-jdbc` 与 `storage-postgres` | `UserRepository`、`RepositoryLimits` 等 |
 | `business/transaction/` | 持久化事务 port（实现位于各自存储适配器） | `PersistenceTransactionExecutor` |
 | `cache/` | typed `CacheStore` / `CacheRegion` port（Redis 实现在 `infra-state`）、最小提交后失效契约 `CacheInvalidationRegion` 与有界短 TTL 本地缓存原语 | `CacheStore`、`CacheInvalidationRegion`、`BoundedLocalCache` |
 | `history/` | 历史 port（面向 `MessageSlot` 分页，11 个必需抽象方法且无静默空/零 default，含 `commitBatch` 事务定序提交与 `findCommittedMaxSeq`）+ 共享快照辅助 `MessageSlotSnapshotSupport` / 字节预算 `MessagePullBudget` + 领域模型与异常；提交输入携带 `replayOnly`，仅重放只可恢复既有映射 | `MessageHistoryRepository`、`MessageSlotSnapshotSupport`、`MessagePullBudget`、`HistoryCommitInput`/`Result`/`Status`、`HistoryIntegrityException`、`history/model` |
-| `storage/` | 存储域与引擎扩展 SPI、零 Mongo 自动装配过滤器与统一 `storage` 就绪探针聚合 | `StorageDomain`、`StorageEngineType`、`ConditionalOnStorageEngine`、`StorageMongoAutoConfigurationFilter`、`StorageHealthProbe`、`StorageHealthAutoConfiguration` |
+| `storage/` | PostgreSQL 存储域配置与就绪探针 | `StorageDomain`、`StorageEngineType`、`ConditionalOnStorageEngine`、`StorageHealthProbe` |
 | `metrics/` | 低基数 Micrometer 指标注册与打点 | `ImMetrics` |
 | `push/` | 规范离线推送事件构造工厂 | `OfflinePushEventFactory` |
 | `queue/` | `QueueAdapter` port（含 `sendAsync`/`sendBatch`/`subscribeBatch`）、消息/订阅模型、handler 与监听注解；运行时实现在 infra-queue | `QueueAdapter`、`QueueListener` |
@@ -25,11 +25,10 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 | `store/auth/` | Token 撤销态存储 port；Redis 实现在 infra-state | `TokenRevocationStore` |
 | `store/route/` | 在线路由存储 port（含 `findByUsers` 批查）与心跳批刷模型；Redis 实现在 infra-state | `OnlineRouteService`、`OnlineRouteHeartbeatWriter` |
 | `store/login/` | 跨节点登录 lease 存储 port；Redis 实现在 infra-state | `LoginLeaseStore` |
-| `store/delivery/` | 设备送达水位与投递去重 port；Redis 实现在 infra-state | `DeliveryStateStore`、`DeliveryDedupStore` |
+| `store/delivery/`、`store/rejection/` | 单聊送达水位和待确认发送拒收记录 | `DeliveryStateStore`、`SendRejectionStore` |
 | `store/typing/` | 输入中短 TTL 状态 port；Redis 实现在 infra-state | `TypingStateStore` |
 | `store/sequence/conversation/` | **无状态会话 seq 计算器**（在历史事务锁内按已提交上界分号） | `ConversationSeqAllocator` |
-| `store/conversation/` | ConversationStateStore（每用户 maxSeq/readSeq/unread 热状态与视图就绪令牌） | `ConversationStateStore` |
-| `store/fanout/` | 大群 fanout job lease、generation fencing 与页游标 port（由生效存储适配器实现） | `GroupFanoutJobStore` |
+| `store/conversation/` | 会话发布上界与个人已读水位 | `ConversationStateStore` |
 | `concurrent/` | 通用分片异步批量落库执行器、守护线程工厂与分片哈希混合工具 | `ShardedAsyncBatchWriter`、`DaemonThreadFactory`、`HashMix` |
 | `gateway/` | 网关直连 Netty 多路复用客户端（断链/超时分离 + AIMD 限流 + `HALF_OPEN` 单探针）与同 JVM 本地直派装饰器 | `GatewayPushTransport`、`AsyncGatewayPushTransport`、`NettyGatewayPushTransport`、`LocalGatewayDeliveryHandler`、`LocalAwareGatewayPushTransport` |
 | `notification/` | `NotificationSender` 基于 MessageSender 发系统通知，规则在 `NotificationRules` | `NotificationSender` |
@@ -44,7 +43,7 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - write-behind 统一经 `ShardedAsyncBatchWriter` 实现分片聚合、定时/定量 drain、指数退避重试，并经 `ImMetrics.writerBacklog` 上报低基数 queued/inflight depth 与最老等待 age。
 - `MessageHistoryRepository` 只返回 `history.model` 纯模型（11 个必需抽象方法，无静默空/零 default）；`MessageSlot` 统一使用 `receiverId`，快照编解码与防御性拷贝由 `MessageSlotSnapshotSupport` 共享；历史查询与批量幂等落盘契约由 `storage-jdbc` TCK 统一约束。
 - `group_member` 存当前成员资料；`group_member_epoch` 存不可物理删除的成员生命周期区间 `[joinedVersion, leftVersionExclusive)`，服务版本化 fanout 快照。
-- `user_conversation` 与 `conversation_delivery_preference` 在同一持久化事务内双写，禁止在 owner 维度视图上执行全会话扫描；`UserConversationRepository.createIfAbsent`/`createIfAbsentBatch` 必须以底层唯一约束精确返回本次新插记录，支撑 `ConversationVersionLogRepository.appendBatch(List<VersionLogEntry>)` 幂等追加；`UserConversationSyncPointRepository` 提供 `lockByKeys` 事务锁复核与 `findViewRepairPage` 原始同步点 keyset 页与持久检查点 CAS。
+- `UserConversationRepository.createIfAbsent` / `createIfAbsentBatch` 按唯一键返回本次新增的视图，供 `ConversationVersionLogRepository.appendBatch` 追加插入日志。非默认投递偏好通过会话维度索引查询。
 
 ## 3. 会话 seq 分配器（历史事务内无状态计算）
 
@@ -76,12 +75,12 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - 业务缓存统一 `StringRedisTemplate` + 显式 JSON 类型，不使用 Java 序列化或 DefaultTyping；具备明确一致性与有界容量约束的短 TTL 热点本地缓存统一复用 `BoundedLocalCache`
 - `TokenRevocationStore`、`OnlineRouteService`、`LoginLeaseStore`、`ConversationStateStore`、`IdempotencyStore` 是原子状态接口，不属于通用缓存
 - `TokenRevocationStore` 使用单 key Redis HASH 维护用户封禁态、全端/设备吊销水位与单 `jti` 撤销记录，供 `postdesk` 与 `postoffice` 本地验签后零 RPC 校验
-- 用户会话热状态收敛于单 key Redis HASH `uc:s:<userId>:<conversationId>`（字段 `r`/`m`/`u`），天然单槽零 `CROSSSLOT`；其余多 key Lua 的 hash tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
+- 用户会话热状态收敛于单 key Redis HASH `uc:s:<userId>:<conversationId>`（字段 `r` / `d`），天然单槽零 `CROSSSLOT`；其余多 key Lua 的 hash tag 对长度分隔身份做 URL-safe Base64，禁止直接拼接不可信 `{}` 字符
 - 跨任意 slot 的批量缓存读取/删除禁止使用 MGET/多 key DEL 或跨槽 `executePipelined`，统一经 `RedisClusterSafeBatchExecutor` 执行
 
 ## 5. 伸缩性约束（目前）
 
-- `ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` / `UserMaxSeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter` 分桶多线程 drain + 底层单调批量 upsert 落库，退避补偿与优雅停机行为一致。
+- `ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter` 统一基于 `ShardedAsyncBatchWriter` 分桶多线程 drain + 底层单调批量 upsert 落库，退避补偿与优雅停机行为一致。
 - 版本日志保留期默认 30 天（`cheeseim.storage.retention.version-log-days`，多副本经 `DistributedLeaseLock` 协调清理），仅保留增量同步窗口；超期客户端回退全量快照同步。
 - 持久层设计按可水平分区/分片原则编写，所有高频写路径携带分区键（`conversation_id` / `owner_user_id` / `user_id`）。
 
@@ -93,6 +92,6 @@ common-core 是基础设施 library，不拥有 HTTP server。只为厂商调用
 - [ ] 改缓存 key 前缀需考虑存量数据兼容
 - [ ] 新增 Lua 若使用 `KEYS[2+]`，必须证明所有 key 的 `{hashTag}` 完全一致并加入 cluster 集成用例
 
-## 7. 会话视图修复扫描契约
+## 7. 会话同步点
 
-`UserConversationSyncPointRepository` 以 `findViewRepairPage` 按 `(userId, conversationId)` 原始同步点索引序读取 exclusive keyset 页，页内由业务层在事务前批查视图、检查水位、实时权限和普通群类型；补建事务内锁同步点后仅复核删除/清空水位，权限与群类型不在该事务内重新校验。`ViewRepairCheckpoint(generation, afterConversationId, revision)` 持久保存每用户跨请求进度，独立于消息水位和客户端版本。仓储操作可参与调用者事务；当前同步自愈先提交每页视图与版本日志事务，全部页处理成功后再独立执行检查点 revision CAS，两者不共享提交。过期读取不能回写；扫描失败保留旧进度，已提交视图与版本日志由现有事务和条件插入保证重放幂等。回绕清空位置并递增代次，覆盖游标之前新插入及权限恢复的项。
+`UserConversationSyncPointRepository` 按用户与会话持久化已读、送达、清空与删除边界。逻辑删除保留视图，读侧根据当前权限和可见消息序号判断是否重现。

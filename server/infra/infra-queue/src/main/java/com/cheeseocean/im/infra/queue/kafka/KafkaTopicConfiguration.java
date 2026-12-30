@@ -38,7 +38,7 @@ import java.util.stream.Stream;
 public class KafkaTopicConfiguration {
 
     private static final List<String> TOPICS = List.of(
-            TopicNames.INGRESS, TopicNames.DELIVERY,
+            TopicNames.INGRESS,
             TopicNames.GROUP_FANOUT, TopicNames.OFFLINE_PUSH);
 
     @Bean
@@ -67,21 +67,11 @@ public class KafkaTopicConfiguration {
             Admin admin) {
         return arguments -> {
             boolean cluster = "cluster".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"));
-            long fanoutCompletedRetentionSeconds = environment.getProperty(
-                    "cheeseim.delivery.group-fanout.completed-retention-seconds",
-                    Long.class,
-                    691_200L);
             if (properties.getPartitions() <= 0 || properties.getReplicationFactor() <= 0
                     || properties.getMinInSyncReplicas() <= 0
                     || properties.getMinInSyncReplicas() > properties.getReplicationFactor()
                     || properties.getTopicPartitions().values().stream().anyMatch(p -> p == null || p <= 0)) {
                 throw new IllegalStateException("Kafka topic 分区、副本或 minISR 配置无效");
-            }
-            long minimumFanoutRetentionSeconds =
-                    Math.floorDiv(properties.getRetentionMs(), 1_000L) + 1L;
-            if (fanoutCompletedRetentionSeconds < minimumFanoutRetentionSeconds) {
-                throw new IllegalStateException(
-                        "群扩散完成状态保留时间必须大于 Kafka topic retention");
             }
             if (cluster) {
                 validateActualTopics(admin, properties);

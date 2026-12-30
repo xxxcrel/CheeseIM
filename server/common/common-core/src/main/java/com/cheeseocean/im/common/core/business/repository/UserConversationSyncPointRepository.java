@@ -11,7 +11,7 @@ import java.util.Optional;
  * 用户-会话同步位点仓储抽象接口。
  *
  * <p>管理 {@link UserConversationSyncPoint} 的持久化，
- * 存储每位用户在每个会话中的四个正交序列水位（{@code readSeq} / {@code maxSeq} / {@code minSeq} / {@code deletedSeq}）。
+ * 存储每位用户在每个会话中的五个正交序列水位（{@code readSeq} / {@code maxSeq} / {@code minSeq} / {@code deletedSeq} / {@code deliveredSeq}）。
  *
  * <p>该仓储是已读回执（read receipt）、消息删除边界和多端同步的核心写路径，
  * 故意与业务属性表分离，
@@ -45,6 +45,25 @@ public interface UserConversationSyncPointRepository {
 
     record ReadSeqUpdate(String userId, String conversationId, long readSeq) {
     }
+
+    /** 批量更新会话级送达高水位入参项。 */
+    record DeliveredSeqUpdate(String userId, String conversationId, long deliveredSeq) {
+    }
+
+    /** 查询用户在指定会话中的已确认送达高水位，无记录时返回 0L。 */
+    long getDeliveredSeq(String userId, String conversationId);
+
+    /**
+     * 批量单调推进会话级送达高水位（deliveredSeq）。
+     *
+     * <p>实现必须仅按主键定位并采用单调最大（max）语义，不得覆盖其余水位字段。</p>
+     */
+    void updateDeliveredSeqBatch(List<DeliveredSeqUpdate> updates);
+
+    /**
+     * 批量查询指定 {@code (ownerUserId, conversationId)} 的送达高水位映射，key 为 conversationId（无记录可省略）。
+     */
+    Map<String, Long> getDeliveredSeqMap(Collection<UserConversationRepository.ConversationKey> keys);
 
     /** 查询用户在指定会话中的已同步最大序列号。 */
     long getMaxSeq(String userId, String conversationId);
@@ -83,7 +102,7 @@ public interface UserConversationSyncPointRepository {
      */
     void updateMinSeq(String userId, String conversationId, long minSeq);
 
-    /** 查询用户在指定会话中主动删除会话时的消息边界（deletedSeq）。 */
+    /** 查询用户在指定会话中主动删除会话时的消息边界（deletedSeq），未删除或无记录时返回 -1L。 */
     long getDeletedSeq(String userId, String conversationId);
 
     /**
@@ -118,35 +137,6 @@ public interface UserConversationSyncPointRepository {
      * 批量查询多个不同 {@code (userId, conversationId)} 的同步位点记录，缺失键直接跳过。
      */
     List<UserConversationSyncPoint> findByKeys(Collection<UserConversationRepository.ConversationKey> keys);
-
-    /**
-     * 在当前事务内按 {@code (userId, conversationId)} 升序锁定并返回同步位点（当前读），
-     * 用于将消息驱动补建视图与并发删除会话串行化，避免先检查后插入导致的旧重放复活。
-     *
-     * <p>关系型存储确保缺失键以零值行占位后执行 {@code ORDER BY user_id ASC, conversation_id ASC FOR UPDATE}。</p>
-     */
-    List<UserConversationSyncPoint> lockByKeys(Collection<UserConversationRepository.ConversationKey> keys);
-
-    /** 用户视图修复扫描快照；revision 单调递增，generation 记录完成的回绕轮次。 */
-    record ViewRepairCheckpoint(long generation, String afterConversationId, long revision) {
-    }
-
-    /** 读取持久扫描进度；尚未创建时返回 (0, null, 0)。 */
-    ViewRepairCheckpoint findViewRepairCheckpoint(String userId);
-
-    /**
-     * 按存储 conversationId 升序读取原始同步点页，严格大于 afterConversationId。
-     * 不预过滤视图或水位；limit 为正且最多返回 limit 项，比较规则与存储索引一致。
-     */
-    List<UserConversationSyncPoint> findViewRepairPage(String userId, String afterConversationId, int limit);
-
-    /**
-     * 成功处理后原子 CAS 推进扫描位置，拒绝过期 revision；不存在时仅允许初始快照创建。
-     * 成功时 revision 加一；wrapped 时 generation 加一且清空位置，否则保留 generation。
-     * CAS 失败不得覆盖新进度；创建视图先提交，检查点后提交，崩溃后允许幂等重放。
-     */
-    boolean compareAndSetViewRepairCheckpoint(
-            String userId, ViewRepairCheckpoint expected, String afterConversationId, boolean wrapped);
 
     /**
      * 查询用户在所有会话中的偏移量列表。

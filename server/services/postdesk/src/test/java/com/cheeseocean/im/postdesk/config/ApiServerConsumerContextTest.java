@@ -1,7 +1,6 @@
 package com.cheeseocean.im.postdesk.config;
 
 import com.cheeseocean.im.common.api.connection.KickoffCommandService;
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
@@ -66,7 +65,7 @@ class ApiServerConsumerContextTest {
             KickoffCommandService.class, MediaService.class);
 
     private static final Set<Class<?>> READ_CONTRACTS = Set.of(
-            ConversationControlEventQueryService.class, MessageHistoryQueryService.class,
+            MessageHistoryQueryService.class,
             GroupMembershipQueryService.class, OnlineRouteQueryService.class);
 
     @Test

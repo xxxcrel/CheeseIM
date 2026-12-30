@@ -2,13 +2,12 @@ package com.cheeseocean.im.postmaster.sender;
 
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
-import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
-import com.cheeseocean.im.common.api.protocol.proto.ProtoQueueMessage;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.queue.QueueProducer;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,14 +15,14 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
 
 /**
- * DELIVERY 队列生产者。
- *
- * <p>{@link #publish(String, Message)} 保持单聊/通知的"原消息直发"语义；
- * {@link #publishForTargets(List, List)} 用于群写扩散，
- * 通过 protobuf builder 重写 {@code receiverId}，避免 Java 侧深拷贝 {@link Message}。
+ * 消息投递协调器：
+ * <ul>
+ *   <li>普通会话/通知及群写扩散成员消息不再经 {@code DELIVERY} 队列中转，直接交由
+ *       {@link OnlineDeliveryDispatcher} 批量查路由并按网关节点合帧直推；</li>
+ *   <li>大群扩散任务仍通过 {@link QueueAdapter} 投递至 {@link TopicNames#GROUP_FANOUT}。</li>
+ * </ul>
  *
  * @author xxxcrel
  */
@@ -32,15 +31,18 @@ public class MessageProducer implements QueueProducer<Message> {
 
     private final QueueAdapter queueAdapter;
     private final ObjectMapper objectMapper;
+    private final OnlineDeliveryDispatcher onlineDeliveryDispatcher;
     private final int maxGroupFanoutWireBytes;
 
     public MessageProducer(
             QueueAdapter queueAdapter,
             ObjectMapper objectMapper,
+            OnlineDeliveryDispatcher onlineDeliveryDispatcher,
             @Value("${cheeseim.delivery.group-fanout.max-wire-bytes:786432}")
             int maxGroupFanoutWireBytes) {
         this.queueAdapter = queueAdapter;
         this.objectMapper = objectMapper;
+        this.onlineDeliveryDispatcher = onlineDeliveryDispatcher;
         this.maxGroupFanoutWireBytes = Math.max(64 * 1024, maxGroupFanoutWireBytes);
     }
 
@@ -87,67 +89,62 @@ public class MessageProducer implements QueueProducer<Message> {
 
     @Override
     public void publish(String key, Message data) {
-        queueAdapter.send(TopicNames.DELIVERY, key, QueueMessageMapper.toProto(data).toByteArray());
+        if (data == null) {
+            return;
+        }
+        onlineDeliveryDispatcher.deliverBatch(List.of(data));
     }
 
-    /** 批量发布普通会话或通知消息，调用方负责提供稳定的 partition key。 */
+    /** 批量异步直推普通会话或通知消息，避免阻塞 ingress 历史写库线程。 */
     public void publishBatch(List<KeyedMessage<Message>> messages) {
         if (messages == null || messages.isEmpty()) {
             return;
         }
-        List<KeyedMessage<byte[]>> payloads = new ArrayList<>(messages.size());
+        List<Message> batch = new ArrayList<>(messages.size());
         for (KeyedMessage<Message> message : messages) {
             if (message != null && message.payload() != null) {
-                payloads.add(new KeyedMessage<>(message.key(),
-                        QueueMessageMapper.toProto(message.payload()).toByteArray()));
+                batch.add(message.payload());
             }
         }
-        queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
+        if (!batch.isEmpty()) {
+            onlineDeliveryDispatcher.deliverBatchAsync(batch);
+        }
     }
 
-    private static final int MAX_FANOUT_SEND_BATCH = 1_000;
-
     /**
-     * 批量完成普通群写扩散。
-     * 每条消息仅转换一次基础 Protobuf 模板，合并跨消息成员切片按有界批次提交队列，避免逐条阻塞 broker 确认。
+     * 批量完成普通群写扩散：提取有效成员 ID 后交由
+     * {@link OnlineDeliveryDispatcher#deliverGroupBatch(List, List)} 单次查路由并复用至全批消息。
      */
     public void publishForTargets(List<Message> templates, List<KeyedMessage<String>> targets) {
         if (templates == null || templates.isEmpty() || targets == null || targets.isEmpty()) {
             return;
         }
-        List<ProtoQueueMessage> protoTemplates = templates.stream()
-                .filter(Objects::nonNull)
-                .map(QueueMessageMapper::toProto)
+        List<Message> validTemplates = templates.stream()
+                .filter(template -> template != null)
                 .toList();
-        if (protoTemplates.isEmpty()) {
+        if (validTemplates.isEmpty()) {
             return;
         }
-        int initialCapacity = Math.min(MAX_FANOUT_SEND_BATCH, protoTemplates.size() * targets.size());
-        List<KeyedMessage<byte[]>> payloads = new ArrayList<>(initialCapacity);
-        long totalRecords = 0L;
-        long totalBytes = 0L;
-        for (ProtoQueueMessage template : protoTemplates) {
-            for (KeyedMessage<String> target : targets) {
-                if (target == null) {
-                    continue;
-                }
-                ProtoQueueMessage copy = template.toBuilder()
-                        .setMsg(template.getMsg().toBuilder()
-                                .setReceiverId(target.payload() == null ? "" : target.payload()))
-                        .build();
-                byte[] encoded = copy.toByteArray();
-                totalRecords++;
-                totalBytes += encoded.length;
-                payloads.add(new KeyedMessage<>(target.key(), encoded));
-                if (payloads.size() >= MAX_FANOUT_SEND_BATCH) {
-                    queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
-                    payloads.clear();
-                }
+        List<String> memberIds = new ArrayList<>(targets.size());
+        for (KeyedMessage<String> target : targets) {
+            if (target == null) {
+                continue;
+            }
+            String memberId = target.payload() == null ? "" : target.payload();
+            if (!memberId.isBlank()) {
+                memberIds.add(memberId);
             }
         }
-        if (!payloads.isEmpty()) {
-            queueAdapter.sendBatch(TopicNames.DELIVERY, payloads);
+        if (memberIds.isEmpty()) {
+            return;
         }
+        long templateBytes = 0L;
+        for (Message template : validTemplates) {
+            templateBytes += template.getContent() == null ? 0L : template.getContent().length;
+        }
+        onlineDeliveryDispatcher.deliverGroupBatch(validTemplates, memberIds);
+        long totalRecords = (long) validTemplates.size() * memberIds.size();
+        long totalBytes = templateBytes * memberIds.size();
         ImMetrics.groupFanoutAmplification(totalRecords, totalBytes);
     }
 }

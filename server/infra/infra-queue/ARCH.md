@@ -29,7 +29,7 @@
 - Kafka 发布模式由 `cheeseim.queue.kafka.transactional-send` 控制：默认构造器为 `true`（建立本地 producer 事务并等待提交），集群配置 `application-cluster.yml` 默认置 `false`（幂等 producer + `acks=all` 直发，支持 `sendAsync` 返回非阻塞 broker ACK `CompletableFuture`）；两种模式均不声明消费 offset 与下游写入原子提交；
 - 业务消费与 DLT 运维查询强制 `read_committed`，默认启用 `CooperativeStickyAssignor`（避免滚动扩缩容 Stop-The-World rebalance）与 `session.timeout.ms=30000` / `max.poll.interval.ms=300000`；不可将未提交/已 abort 的事件当作有效输入；
 - KafkaTemplate 仅保留字节级模板（`ByteArraySerializer`），业务不得绕过 `QueueAdapter` port；
-- batch listener 默认按 `groupByKey=true` 保留同 key 分组顺序；声明 `groupByKey=false` 的批监听器（`IngressEventListener`、`DeliveryEventListener`）整批接收后在业务内部按需分桶保序；`QueueListenerBeanPostProcessor` 仅接受直接抛出且未越界的 `BatchMessageProcessingException`（不解包外层 cause 链、不猜测分组首条），`groupByKey=true` 仅在全局前序 `[0, candidateIdx)` 均有处理依据时才映射为原始下标，分组交错导致前序未完成时抛出 `BatchFailureMappingException`；
+- batch listener 默认按 `groupByKey=true` 保留同 key 分组顺序；声明 `groupByKey=false` 的批监听器（`IngressEventListener`）整批接收后在业务内部按需分桶保序；`QueueListenerBeanPostProcessor` 仅接受直接抛出且未越界的 `BatchMessageProcessingException`（不解包外层 cause 链、不猜测分组首条），`groupByKey=true` 仅在全局前序 `[0, candidateIdx)` 均有处理依据时才映射为原始下标，分组交错导致前序未完成时抛出 `BatchFailureMappingException`；
 - Kafka 批消费按原始记录顺序解码，遇首个确定性载荷错误（Protobuf/JSON 语法错误、空载荷或非法枚举值）即截断解码：先执行健康前缀业务处理，前缀成功后以绑定原 `ConsumerRecord` 的 `BatchListenerFailedException` 交由统一 `VerifiedDeadLetterPublishingRecoverer` 隔离，不再存在前置直发 DLT 旁路与独立索引表；非确定性解码异常按系统错误处理；
 - Kafka 批消费仅对直接抛出且位于前缀业务批次边界内的 `BatchMessageProcessingException` 映射为绑定原 `ConsumerRecord` 的 `BatchListenerFailedException`；禁止负索引归零、越界索引截断以及原生 `BatchListenerFailedException`（含 cause 链）绕过映射；非 `INGRESS` 单条批次直接抛出明确 `NonRetryableQueueFailure`（如 `OFFLINE_PUSH` 终态失败）定位至唯一记录保留 0 退避直达 DLT，多条无索引批次不触发 0 退避以免误隔离健康记录；
 - 确定性坏记录与反序列化坏字节仅在 `<topic>.DLT` 同分区发布获得 broker ACK 确认（`VerifiedDeadLetterPublishingRecoverer`，关闭 `verifyPartition` 防止分区降级为 `null`，并校验目标 topic/partition 与原记录身份头）后才提交并越过；
@@ -55,4 +55,4 @@ feature ──compile──> common-core queue port
 - [ ] 不得在 feature 直接注入 `KafkaTemplate` 或 Chronicle API；
 - [ ] 调整 topic 契约需同步 `distro/create-im-topics.sh`、cluster 配置、DLT runbook 和容量模型；
 - [ ] 自动配置变更需验证 Chronicle/Kafka 两种 context 以及 all-in-one 单 Bean 装配；
-- [ ] 大幅调整 consumer 并发前需确认 partition 数、下游 Mongo/Redis 容量与 rebalance 时间。
+- [ ] 大幅调整 consumer 并发前需确认 partition 数、下游 PostgreSQL/Redis 容量与 rebalance 时间。

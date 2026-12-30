@@ -7,7 +7,7 @@
 - `common-core` 只保留 Store/Cache port、状态机结果、seq allocator 和稳定业务模型；
 - 本模块拥有 Redis Lua/pipeline、状态配置与自动装配；
 - feature 仅编译期依赖 `common-core` port，所有 `:infra-*` / `:storage-*` adapter 统一经 `runtimeOnly` 自动装配，不再保留任何白名单例外；
-- 在线路由（`RedisOnlineRouteService`，支持 `findByUsers` 批量查询）与全局登录 lease（`RedisLoginLeaseStore`）由本模块实现，端口位于 `common-core`。
+- 在线路由（`RedisOnlineRouteService`，支持 `findByUsers` 批量查询，无进程内正向路由缓存，所有读写直连 Redis 单一真相）与全局登录 lease（`RedisLoginLeaseStore`）由本模块实现，端口位于 `common-core`。
 
 ## 2. 自动装配
 
@@ -20,8 +20,8 @@
 ## 3. 正确性与性能不变量
 
 - Redis 多 key Lua 必须使用同一 hash tag；跨 slot 批量读写必须通过 `RedisClusterSafeBatchExecutor`（支持 `executeGets`/`executeHashGetAlls`/`executeHashFieldGets`/`executeSets`/`executeDeletes`/`executeHashFieldDeletes`/`executeLuaBatch`，Redis Cluster 走 Lettuce 异步命令、Standalone 走 pipeline，Lua 批执行默认 `EVALSHA` + `NOSCRIPT` 回退），禁止跨 slot 直接 `executePipelined` / `MGET` / 多 key `DEL`；
-- `uc:s:<userId>:<convId>`（单 HASH 字段 `r`/`m`/`u`/`d:<deviceId>`）/ `conv:maxSeq` / `conv:pubState` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）与 `cheeseim.delivery-state.redis-ttl-seconds`（仅在当前 TTL 更短时延长，不缩短既有 TTL）控制 TTL，冷读回源主存储；`RedisDeliveryStateStore.advanceWithinHotMax` 在同一 `uc:s` HASH 内单 RTT 读取 `m` 并原子裁剪推进 `d:<deviceId>`（缺 `m` 或设备字段时返回 `null`，由业务层解析可见上界、加载设备持久下界后合并。共享 HASH 的各路径仅延长有限 TTL，保留已有永久键）；`conv:pubState:<convId>` 以单 key Lua 单调记录 `<seq>:<membershipVersion>` 供超级群读取并校验成员版本区间；超级群已读推进走单 HASH Lua `advanceReadSeqOnly` 仅推进 `r` 并 `HDEL` 遗留 `m`/`u`（保留 `d:<deviceId>`）；`conv:view_ready` 独立使用 `cheeseim.state.conversation.view-ready-ttl-seconds`（默认 600 秒）控制 TTL，采用单 key Lua 协议（单聊 `R`、普通群版本化 `R:<membershipVersion>`、冷探针 `P:<uuid>`、删除事务预占位 `DEL:<uuid>`、提交后失效 `D:<uuid>`），保证 Redis Cluster 单槽原子，阻断删除期回写、失效令牌淘汰后的 `null -> R` ABA 与普通群低版本覆盖高版本；
-- read/max/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
+- `uc:s:<userId>:<convId>`（单 HASH 仅维护 `r` 即 `readSeq` 与 `d` 即会话级单值 `deliveredSeq`）/ `conv:pubState` 热状态由 `cheeseim.state.conversation.ttl-seconds`（默认 7 天，`<=0` 关闭）控制 TTL，冷读回源主存储；`conv:pubState:<convId>` 以单 key Lua 单调记录 `<seq>:<membershipVersion>` 供所有会话读取并校验群成员版本区间，冷态回源历史 `findMaxPersistedSeq`；共享 HASH 的各路径仅延长有限 TTL，保留已有永久键；
+- read/delivery 水位只允许单调推进，禁止 `$set`/read-modify-write 导致回退；
 - `TokenRevocationStore` 使用单 key Redis HASH（`HMGET`）维护封禁、全端/设备水位与单 `jti` 撤销记录；
 - `RedisCacheRegion` 内置进程内 single-flight 防并发击穿与 ±10% 随机 TTL 抖动防雪崩；
 - `RedisConfigurationConditions.ClusterModeWithoutRedis` 仅认显式远端连接地址（忽略默认 `database=0`），确保集群模式漏配 Redis 启动即失败；

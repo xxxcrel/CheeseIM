@@ -3,13 +3,14 @@ package com.cheeseocean.im.postdesk.facade;
 import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.User;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
-import com.cheeseocean.im.common.api.conversation.ConversationControlEventQueryService;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
+import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.message.Message;
+import com.cheeseocean.im.common.api.dto.message.PendingSendStatusItem;
 import com.cheeseocean.im.common.api.enums.SessionStatus;
 import com.cheeseocean.im.common.api.group.GroupMembershipQueryService;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
@@ -17,10 +18,13 @@ import com.cheeseocean.im.common.api.message.MessageMutationService;
 import com.cheeseocean.im.common.api.session.SessionPrincipal;
 import com.cheeseocean.im.common.api.user.UserInfoService;
 import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
+import com.cheeseocean.im.postdesk.model.request.PendingSendStatusRequest;
 import com.cheeseocean.im.postdesk.model.request.PullMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.SeqRangeItemRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
+import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusResponse;
 import com.cheeseocean.im.postdesk.model.response.PullMessagesResponse;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
@@ -153,7 +157,6 @@ class ConversationFacadeTest {
                 mock(ConversationSyncService.class),
                 mock(ReadStateService.class),
                 mock(MessageHistoryQueryService.class),
-                mock(ConversationControlEventQueryService.class),
                 mock(UserInfoService.class),
                 groupQueryService,
                 mock(MessageMutationService.class));
@@ -195,7 +198,6 @@ class ConversationFacadeTest {
                 syncService,
                 mock(ReadStateService.class),
                 mock(MessageHistoryQueryService.class),
-                mock(ConversationControlEventQueryService.class),
                 userInfoService,
                 mock(GroupMembershipQueryService.class),
                 mock(MessageMutationService.class));
@@ -213,6 +215,66 @@ class ConversationFacadeTest {
         assertEquals("小王", response.getConversations().get(0).getMessages().get(0).getSenderNickName());
     }
 
+    @Test
+    void getConversationReadSnapshotsShouldMapPeerReadSeq() {
+        ConversationSyncService syncService = mock(ConversationSyncService.class);
+        ConversationReadSnapshot snap = new ConversationReadSnapshot();
+        snap.setConversationId("s:u100:u200");
+        snap.setReadSeq(5L);
+        snap.setMaxSeq(12L);
+        snap.setUnreadCount(3L);
+        snap.setPeerDeliveredSeq(11L);
+        snap.setPeerReadSeq(9L);
+        when(syncService.getConversationReadSnapshots("u100", List.of("s:u100:u200")))
+                .thenReturn(Map.of("s:u100:u200", snap));
+
+        ConversationFacade facade = new ConversationFacade(
+                mock(ConversationService.class),
+                syncService,
+                mock(ReadStateService.class),
+                mock(MessageHistoryQueryService.class),
+                mock(UserInfoService.class),
+                mock(GroupMembershipQueryService.class),
+                mock(MessageMutationService.class));
+
+        List<ConversationReadSnapshotResponse> responses =
+                facade.getConversationReadSnapshots(session("u100"), List.of("s:u100:u200"));
+        assertEquals(1, responses.size());
+        assertEquals(11L, responses.get(0).getPeerDeliveredSeq());
+        assertEquals(9L, responses.get(0).getPeerReadSeq());
+    }
+
+    @Test
+    void checkPendingSendStatusShouldDelegateToHistoryQueryService() {
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        PendingSendStatusItem item = new PendingSendStatusItem();
+        item.setClientMsgId("c-1");
+        item.setStatus("COMMITTED");
+        item.setServerMsgId("s-1");
+        item.setSeq(42L);
+        when(historyQueryService.checkPendingSendStatus("u100", "g:crew", List.of("c-1")))
+                .thenReturn(List.of(item));
+
+        ConversationFacade facade = new ConversationFacade(
+                mock(ConversationService.class),
+                mock(ConversationSyncService.class),
+                mock(ReadStateService.class),
+                historyQueryService,
+                mock(UserInfoService.class),
+                mock(GroupMembershipQueryService.class),
+                mock(MessageMutationService.class));
+
+        PendingSendStatusRequest request = new PendingSendStatusRequest();
+        request.setClientMsgIds(List.of("c-1"));
+
+        PendingSendStatusResponse response = facade.checkPendingSendStatus(session("u100"), "g:crew", request);
+        assertEquals("g:crew", response.getConversationId());
+        assertEquals(1, response.getItems().size());
+        assertEquals("COMMITTED", response.getItems().get(0).getStatus());
+        assertEquals(42L, response.getItems().get(0).getSeq());
+        verify(historyQueryService).checkPendingSendStatus("u100", "g:crew", List.of("c-1"));
+    }
+
     private static ConversationFacade createFacade(
             ConversationService conversationService,
             UserInfoService userInfoService) {
@@ -221,7 +283,6 @@ class ConversationFacadeTest {
                 mock(ConversationSyncService.class),
                 mock(ReadStateService.class),
                 mock(MessageHistoryQueryService.class),
-                mock(ConversationControlEventQueryService.class),
                 userInfoService,
                 mock(GroupMembershipQueryService.class),
                 mock(MessageMutationService.class));

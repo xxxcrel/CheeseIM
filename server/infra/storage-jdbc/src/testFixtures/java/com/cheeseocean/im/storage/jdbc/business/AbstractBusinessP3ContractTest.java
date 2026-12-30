@@ -1,25 +1,20 @@
 package com.cheeseocean.im.storage.jdbc.business;
 
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
-import com.cheeseocean.im.common.api.enums.ControlEventDeliveryStateEnum;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.enums.ConversationVersionOperation;
 import com.cheeseocean.im.common.api.enums.GroupMemberRoleEnum;
 import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.core.business.repository.ConversationDeliveryPreferenceRepository;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
-import com.cheeseocean.im.common.core.business.repository.DeviceConversationDeliveryRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.GroupMemberRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
 import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactionExecutor;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.storage.jdbc.transaction.JdbcPersistenceTransactionExecutor;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
@@ -28,7 +23,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -39,8 +33,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static com.cheeseocean.im.storage.jdbc.jooq.tables.ImDeviceConversationDelivery.IM_DEVICE_CONVERSATION_DELIVERY;
-import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -54,117 +46,6 @@ public abstract class AbstractBusinessP3ContractTest {
     protected abstract DSLContext dsl();
 
     protected abstract TransactionTemplate transactionTemplate();
-
-    @Test
-    void viewRepairPagesShouldSeekRawKeysAcrossBoundariesAndRevisitInsertedKeys() {
-        UserConversationSyncPointRepository repo =
-                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
-        for (int size : List.of(199, 200, 201, 601)) {
-            String user = "repair_page_" + size;
-            List<UserConversationSyncPointRepository.MaxSeqUpdate> entries = new ArrayList<>();
-            for (int i = 0; i < size; i++) {
-                entries.add(new UserConversationSyncPointRepository.MaxSeqUpdate(user, "g:" + String.format("%04d", i), 10L));
-            }
-            repo.updateMaxSeqBatch(entries);
-            String after = null;
-            List<String> scanned = new ArrayList<>();
-            while (true) {
-                List<UserConversationSyncPoint> page = repo.findViewRepairPage(user, after, 200);
-                assertThat(page).hasSizeLessThanOrEqualTo(200);
-                if (page.isEmpty()) {
-                    break;
-                }
-                scanned.addAll(page.stream().map(UserConversationSyncPoint::getConversationId).toList());
-                after = page.getLast().getConversationId();
-            }
-            assertThat(scanned).hasSize(size).doesNotHaveDuplicates().isSorted();
-            assertThat(repo.findViewRepairPage(user, "g:0199", 200)).hasSize(Math.min(200, Math.max(0, size - 200)));
-        }
-        repo.updateDeletedSeq("repair_special", "g:deleted", 10L);
-        repo.updateMaxSeq("repair_special", "g:deleted", 10L);
-        repo.updateMaxSeq("repair_special", "s:present", 10L);
-        UserConversationRepository views = new JdbcUserConversationRepository(dsl());
-        views.createIfAbsent(conversation("repair_special", "s:present", 1, "present", ReceiveOption.RECEIVE.getCode(), 1L));
-        assertThat(repo.findViewRepairPage("repair_special", null, 200))
-                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("g:deleted", "s:present");
-        repo.updateMaxSeq("repair_special", "a:inserted_before", 11L);
-        repo.updateMaxSeq("repair_special", "z:inserted_after", 11L);
-        assertThat(repo.findViewRepairPage("repair_special", "s:present", 200))
-                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("z:inserted_after");
-        assertThat(repo.findViewRepairPage("repair_special", null, 200))
-                .extracting(UserConversationSyncPoint::getConversationId)
-                .containsExactly("a:inserted_before", "g:deleted", "s:present", "z:inserted_after");
-        assertThat(repo.findViewRepairPage("repair_empty", null, 200)).isEmpty();
-        assertThat(repo.findViewRepairCheckpoint("repair_empty"))
-                .isEqualTo(new UserConversationSyncPointRepository.ViewRepairCheckpoint(0L, null, 0L));
-        assertThat(dsl().fetchCount(IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT,
-                IM_CONVERSATION_VIEW_REPAIR_CHECKPOINT.USER_ID.eq("repair_empty")))
-                .isZero();
-    }
-
-    @Test
-    void viewRepairShouldAdvanceAcrossEntirePagesWithExistingViews() {
-        UserConversationSyncPointRepository repo =
-                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
-        UserConversationRepository views = new JdbcUserConversationRepository(dsl());
-        List<UserConversation> present = new ArrayList<>();
-        List<UserConversationSyncPointRepository.MaxSeqUpdate> points = new ArrayList<>();
-        for (int i = 0; i < 201; i++) {
-            String id = "g:" + String.format("%04d", i);
-            points.add(new UserConversationSyncPointRepository.MaxSeqUpdate("repair_all_views", id, 10L));
-            present.add(conversation("repair_all_views", id, 2, "present", ReceiveOption.RECEIVE.getCode(), 1L));
-        }
-        repo.updateMaxSeqBatch(points);
-        views.createIfAbsentBatch(present);
-        var first = repo.findViewRepairPage("repair_all_views", null, 200);
-        assertThat(first).hasSize(200);
-        assertThat(views.findByIds("repair_all_views", first.stream()
-                .map(UserConversationSyncPoint::getConversationId).toList())).hasSize(200);
-        var initial = repo.findViewRepairCheckpoint("repair_all_views");
-        assertThat(repo.compareAndSetViewRepairCheckpoint(
-                "repair_all_views", initial, first.getLast().getConversationId(), false)).isTrue();
-        var checkpoint = repo.findViewRepairCheckpoint("repair_all_views");
-        assertThat(repo.findViewRepairPage("repair_all_views", checkpoint.afterConversationId(), 200))
-                .extracting(UserConversationSyncPoint::getConversationId).containsExactly("g:0200");
-    }
-
-    @Test
-    void viewRepairCheckpointShouldRejectStaleWritersAcrossWrapAndRollbackAtomically() throws Exception {
-        UserConversationSyncPointRepository first =
-                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
-        UserConversationSyncPointRepository second =
-                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
-        var initial = first.findViewRepairCheckpoint("repair_cas");
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
-            var results = pool.invokeAll(List.<Callable<Boolean>>of(
-                    () -> first.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:1", false),
-                    () -> second.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:2", false)));
-            assertThat(List.of(results.get(0).get(), results.get(1).get())).containsExactlyInAnyOrder(true, false);
-        } finally {
-            pool.shutdownNow();
-        }
-        var advanced = first.findViewRepairCheckpoint("repair_cas");
-        assertThat(advanced.revision()).isEqualTo(1L);
-        assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", advanced, null, true)).isTrue();
-        var wrapped = first.findViewRepairCheckpoint("repair_cas");
-        assertThat(wrapped).isEqualTo(new UserConversationSyncPointRepository.ViewRepairCheckpoint(1L, null, 2L));
-        assertThat(second.compareAndSetViewRepairCheckpoint("repair_cas", initial, "g:stale", false)).isFalse();
-        assertThat(second.compareAndSetViewRepairCheckpoint("repair_cas", advanced, "g:stale", false)).isFalse();
-        assertThatThrownBy(() -> transactionTemplate().executeWithoutResult(status -> {
-            assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", wrapped, "g:rollback", false)).isTrue();
-            first.updateMaxSeq("repair_cas", "g:rollback", 12L);
-            throw new IllegalStateException("rollback");
-        })).isInstanceOf(IllegalStateException.class);
-        assertThat(first.findViewRepairCheckpoint("repair_cas")).isEqualTo(wrapped);
-        assertThat(first.findViewRepairPage("repair_cas", null, 200)).isEmpty();
-        assertThatThrownBy(() -> transactionTemplate().executeWithoutResult(status -> {
-            assertThat(first.compareAndSetViewRepairCheckpoint("repair_initial_rollback", initial, "g:1", false)).isTrue();
-            throw new IllegalStateException("rollback");
-        })).isInstanceOf(IllegalStateException.class);
-        assertThat(first.findViewRepairCheckpoint("repair_initial_rollback")).isEqualTo(initial);
-        assertThat(first.compareAndSetViewRepairCheckpoint("repair_cas", wrapped, "g:replay", false)).isTrue();
-    }
 
     @Test
     void groupMemberEpochsShouldLoadAllIntervalsForUserAndRequestedGroups() {
@@ -352,7 +233,12 @@ public abstract class AbstractBusinessP3ContractTest {
                 new UserConversationRepository.ConversationKey("u2", "s:u1:u2"));
 
         syncRepo.updateMaxSeq("u1", "s:u1:u2", 15L);
+        assertThat(syncRepo.getDeletedSeq("u1", "s:u1:u2")).isEqualTo(-1L);
+        assertThat(syncRepo.getDeletedSeq("u_missing", "s:u_missing:u2")).isEqualTo(-1L);
         syncRepo.updateMinSeq("u2", "s:u1:u2", 8L);
+        assertThat(syncRepo.getDeletedSeq("u2", "s:u1:u2")).isEqualTo(-1L);
+        syncRepo.updateDeletedSeq("u2", "s:u1:u2", 0L);
+        assertThat(syncRepo.getDeletedSeq("u2", "s:u1:u2")).isEqualTo(0L);
         syncRepo.updateDeletedSeq("u2", "s:u1:u2", 12L);
         syncRepo.updateDeletedSeq("u2", "s:u1:u2", 9L);
         syncRepo.updateMaxSeq("u2", "s:u1:u2", 20L);
@@ -413,11 +299,9 @@ public abstract class AbstractBusinessP3ContractTest {
     }
 
     @Test
-    void syncPointAndDeviceDeliveryShouldEnforceMonotonicMaxUnderConcurrency() throws Exception {
+    void syncPointShouldEnforceMonotonicMaxUnderConcurrency() throws Exception {
         UserConversationSyncPointRepository syncRepo =
                 new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
-        DeviceConversationDeliveryRepository deviceRepo =
-                new JdbcDeviceConversationDeliveryRepository(dsl(), transactionTemplate());
 
         // 乱序批写应保留每条主键最大值且永不回退。
         syncRepo.updateMaxSeqBatch(List.of(
@@ -444,7 +328,7 @@ public abstract class AbstractBusinessP3ContractTest {
         assertThat(syncRepo.findByIds("u1", List.of("s:u1:u2", "missing"))).hasSize(1);
         assertThat(syncRepo.findByUserId("u1")).hasSize(2);
 
-        // 并发竞态写入同一同步位点与设备送达水位，验证不抛唯一键异常且收敛至最大值。
+        // 并发竞态写入同一同步位点与会话级送达水位，验证不抛唯一键异常且收敛至最大值。
         ExecutorService pool = Executors.newFixedThreadPool(4);
         try {
             List<Callable<Void>> tasks = new ArrayList<>();
@@ -455,11 +339,9 @@ public abstract class AbstractBusinessP3ContractTest {
                         long seq = worker * 100L + i;
                         syncRepo.updateMaxSeq("u_race", "s:race", seq);
                         syncRepo.updateReadSeq("u_race", "s:race", seq - 10L);
-                        deviceRepo.updateDeliveredSeqBatch(List.of(
-                                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate(
-                                        "u_race", "dev-1", "s:race", seq),
-                                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate(
-                                        "u_race", "dev-1", "s:race", seq - 5L)
+                        syncRepo.updateDeliveredSeqBatch(List.of(
+                                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u_race", "s:race", seq),
+                                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u_race", "s:race", seq - 5L)
                         ));
                     }
                     return null;
@@ -474,45 +356,38 @@ public abstract class AbstractBusinessP3ContractTest {
 
         assertThat(syncRepo.getMaxSeq("u_race", "s:race")).isEqualTo(415L);
         assertThat(syncRepo.getReadSeq("u_race", "s:race")).isEqualTo(405L);
-        Long deliveredSeq = dsl().select(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ)
-                .from(IM_DEVICE_CONVERSATION_DELIVERY)
-                .where(IM_DEVICE_CONVERSATION_DELIVERY.USER_ID.eq("u_race"))
-                .and(IM_DEVICE_CONVERSATION_DELIVERY.DEVICE_ID.eq("dev-1"))
-                .and(IM_DEVICE_CONVERSATION_DELIVERY.CONVERSATION_ID.eq("s:race"))
-                .fetchOne(IM_DEVICE_CONVERSATION_DELIVERY.DELIVERED_SEQ);
-        assertThat(deliveredSeq).isEqualTo(415L);
+        assertThat(syncRepo.getDeliveredSeq("u_race", "s:race")).isEqualTo(415L);
     }
 
     @Test
-    void findMaxDeliveredSeqByUserConversationsShouldAggregateDevicesAndIsolateUsersAndConversations() {
-        DeviceConversationDeliveryRepository deviceRepo =
-                new JdbcDeviceConversationDeliveryRepository(dsl(), transactionTemplate());
+    void getDeliveredSeqMapShouldIsolateUsersAndConversations() {
+        UserConversationSyncPointRepository syncRepo =
+                new JdbcUserConversationSyncPointRepository(dsl(), transactionTemplate());
 
-        deviceRepo.updateDeliveredSeqBatch(List.of(
-                // 对端 u2 在单聊 s:u1:u2 多设备送达：ios=15, android=9 -> 聚合 15
-                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "ios", "s:u1:u2", 15L),
-                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "android", "s:u1:u2", 9L),
+        syncRepo.updateDeliveredSeqBatch(List.of(
+                // 对端 u2 在单聊 s:u1:u2 乱序写入 15 与 9 -> 收敛为 15
+                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u2", "s:u1:u2", 15L),
+                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u2", "s:u1:u2", 9L),
                 // 同一会话中本端 u1 的送达水位更高（99），查询对端 u2 时必须严格按 userId 隔离不能混入
-                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u1", "ios", "s:u1:u2", 99L),
+                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u1", "s:u1:u2", 99L),
                 // 对端 u2 在另一会话 s:u2:u9 的送达水位（88），不得串入 s:u1:u2
-                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u2", "ios", "s:u2:u9", 88L),
-                // 另一对端 u3 在 s:u1:u3 的单设备送达水位（7）
-                new DeviceConversationDeliveryRepository.DeliveredSeqUpdate("u3", "web", "s:u1:u3", 7L)));
+                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u2", "s:u2:u9", 88L),
+                // 另一对端 u3 在 s:u1:u3 的送达水位（7）
+                new UserConversationSyncPointRepository.DeliveredSeqUpdate("u3", "s:u1:u3", 7L)));
 
-        assertThat(deviceRepo.findDeliveredSeq("u2", "ios", "s:u1:u2")).isEqualTo(15L);
-        assertThat(deviceRepo.findDeliveredSeq("u2", "android", "s:u1:u2")).isEqualTo(9L);
-        assertThat(deviceRepo.findDeliveredSeq("u2", "web", "s:u1:u2")).isZero();
+        assertThat(syncRepo.getDeliveredSeq("u2", "s:u1:u2")).isEqualTo(15L);
+        assertThat(syncRepo.getDeliveredSeq("u2", "s:missing")).isZero();
 
-        List<DeviceConversationDeliveryRepository.UserConversationQuery> queries = new ArrayList<>();
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u2", "s:u1:u2"));
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u2", "s:u1:u2"));
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u3", "s:u1:u3"));
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u4", "s:u1:u4"));
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery(" ", "s:u1:u5"));
-        queries.add(new DeviceConversationDeliveryRepository.UserConversationQuery("u5", ""));
-        queries.add(null);
+        List<UserConversationRepository.ConversationKey> keys = new ArrayList<>();
+        keys.add(new UserConversationRepository.ConversationKey("u2", "s:u1:u2"));
+        keys.add(new UserConversationRepository.ConversationKey("u2", "s:u1:u2"));
+        keys.add(new UserConversationRepository.ConversationKey("u3", "s:u1:u3"));
+        keys.add(new UserConversationRepository.ConversationKey("u4", "s:u1:u4"));
+        keys.add(new UserConversationRepository.ConversationKey(" ", "s:u1:u5"));
+        keys.add(new UserConversationRepository.ConversationKey("u5", ""));
+        keys.add(null);
 
-        Map<String, Long> maxDelivered = deviceRepo.findMaxDeliveredSeqByUserConversations(queries);
+        Map<String, Long> maxDelivered = syncRepo.getDeliveredSeqMap(keys);
         assertThat(maxDelivered)
                 .containsOnly(
                         Map.entry("s:u1:u2", 15L),
@@ -520,53 +395,8 @@ public abstract class AbstractBusinessP3ContractTest {
                 .doesNotContainKey("s:u1:u4")
                 .doesNotContainKey("s:u2:u9");
 
-        assertThat(deviceRepo.findMaxDeliveredSeqByUserConversations(List.of())).isEmpty();
-        assertThat(deviceRepo.findMaxDeliveredSeqByUserConversations(null)).isEmpty();
-    }
-
-    @Test
-    void groupFanoutJobStoreShouldEnforceLeaseGenerationFencingAndCleanup() {
-        JdbcGroupFanoutJobStore store = new JdbcGroupFanoutJobStore(
-                dsl(), transactionTemplate(), 604_800L);
-
-        // 首次领取成功，generation = 1。
-        GroupFanoutJobStore.Claim c1 = store.claim("job-1", 10L, "owner-A", 1_000L, 5_000L);
-        assertThat(c1.status()).isEqualTo(GroupFanoutJobStore.ClaimStatus.ACQUIRED);
-        assertThat(c1.generation()).isEqualTo(1L);
-        assertThat(c1.membershipVersion()).isEqualTo(10L);
-
-        // 租约未过期时其他 owner 领取返回 BUSY。
-        GroupFanoutJobStore.Claim busy = store.claim("job-1", 10L, "owner-B", 2_000L, 5_000L);
-        assertThat(busy.status()).isEqualTo(GroupFanoutJobStore.ClaimStatus.BUSY);
-
-        // checkpoint 仅接受匹配 owner + generation。
-        assertThat(store.checkpoint("job-1", "owner-A", 1L, 1L, "u2", "e2", 8_000L)).isTrue();
-        assertThat(store.checkpoint("job-1", "owner-A", 99L, 1L, "u3", "e3", 9_000L)).isFalse();
-
-        // 租约过期后 owner-B 接管，generation 递增为 2，且继承上次 checkpoint 游标。
-        GroupFanoutJobStore.Claim takeover = store.claim("job-1", 10L, "owner-B", 9_000L, 5_000L);
-        assertThat(takeover.status()).isEqualTo(GroupFanoutJobStore.ClaimStatus.ACQUIRED);
-        assertThat(takeover.generation()).isEqualTo(2L);
-        assertThat(takeover.userId()).isEqualTo("u2");
-        assertThat(takeover.epochId()).isEqualTo("e2");
-
-        // 旧 owner-A 无法 complete 或 release。
-        assertThat(store.complete("job-1", "owner-A", 1L, 10_000L)).isFalse();
-        store.release("job-1", "owner-A", 1L);
-
-        // 新 owner-B release 后可被 owner-C 立即领取。
-        store.release("job-1", "owner-B", 2L);
-        GroupFanoutJobStore.Claim c3 = store.claim("job-1", 10L, "owner-C", 9_500L, 5_000L);
-        assertThat(c3.status()).isEqualTo(GroupFanoutJobStore.ClaimStatus.ACQUIRED);
-        assertThat(c3.generation()).isEqualTo(3L);
-
-        // 完成后返回 COMPLETED，且过期清理按 expire_at 生效。
-        assertThat(store.complete("job-1", "owner-C", 3L, 10_000L)).isTrue();
-        GroupFanoutJobStore.Claim done = store.claim("job-1", 10L, "owner-D", 11_000L, 5_000L);
-        assertThat(done.status()).isEqualTo(GroupFanoutJobStore.ClaimStatus.COMPLETED);
-
-        assertThat(store.deleteExpiredCompleted(10_000L + 1_000L)).isZero();
-        assertThat(store.deleteExpiredCompleted(10_000L + 604_800_000L + 1L)).isEqualTo(1);
+        assertThat(syncRepo.getDeliveredSeqMap(List.of())).isEmpty();
+        assertThat(syncRepo.getDeliveredSeqMap(null)).isEmpty();
     }
 
     @Test
@@ -611,125 +441,6 @@ public abstract class AbstractBusinessP3ContractTest {
     }
 
     @Test
-    void conversationControlEventShouldSupportPartitioningShardClaimDeliveryAndCleaner() {
-        JdbcConversationControlEventRepository repo =
-                new JdbcConversationControlEventRepository(dsl(), transactionTemplate(), 4);
-        JdbcGroupFanoutJobStore fanoutStore =
-                new JdbcGroupFanoutJobStore(dsl(), transactionTemplate(), 604_800L);
-        JdbcConversationVersionLogRepository versionRepo =
-                new JdbcConversationVersionLogRepository(dsl(), transactionTemplate());
-        JdbcStorageRetentionCleaner cleaner =
-                new JdbcStorageRetentionCleaner(fanoutStore, versionRepo, repo);
-
-        long now = System.currentTimeMillis();
-        long future = now + 600_000L;
-
-        // 1. appendPartitioned 自动按 64 分片拆分并支持幂等重入。
-        ConversationControlEvent multiTarget = controlEvent(
-                "evt-part", "g:g1", List.of("u1", "u2", "u3", "u4", "u5"), future);
-        List<ConversationControlEvent> firstParts = repo.appendPartitioned(multiTarget);
-        List<ConversationControlEvent> secondParts = repo.appendPartitioned(multiTarget);
-        assertThat(firstParts).isNotEmpty();
-        assertThat(secondParts).hasSize(firstParts.size());
-        assertThat(secondParts).extracting(ConversationControlEvent::getEventId)
-                .containsExactlyElementsOf(firstParts.stream().map(ConversationControlEvent::getEventId).toList());
-
-        // 按目标用户游标增量拉取，且游标严格递增。
-        List<ConversationControlEvent> u1Events = repo.findAfter("u1", 0L, 10);
-        assertThat(u1Events).hasSize(1);
-        assertThat(u1Events.get(0).getCursor()).isPositive();
-        assertThat(repo.findAfter("u1", u1Events.get(0).getCursor(), 10)).isEmpty();
-
-        // 2. appendBatch + markDeliveredDirectlyBatch 快路径确认。
-        ConversationControlEvent single1 = controlEvent("evt-b1", "s:u1:u2", List.of("u1"), future);
-        ConversationControlEvent single2 = controlEvent("evt-b2", "s:u1:u2", List.of("u1"), future);
-        List<ConversationControlEvent> batchSaved = repo.appendBatch(List.of(single1, single2));
-        assertThat(batchSaved).hasSize(2);
-        assertThat(batchSaved.get(1).getCursor()).isGreaterThan(batchSaved.get(0).getCursor());
-
-        long directCount = repo.markDeliveredDirectlyBatch(List.of("evt-b1", "evt-b2"));
-        assertThat(directCount).isEqualTo(2L);
-        // 再次确认应返回 0，防止重复确认。
-        assertThat(repo.markDeliveredDirectly("evt-b1")).isFalse();
-
-        // 3. 分片桶扫描 + claim 租约竞争 + markDelivered token 校验。
-        List<ConversationControlEvent> claimable = repo.findClaimableInShardRange(0, repo.cursorShardCount(), 50);
-        assertThat(claimable).isNotEmpty();
-        Set<String> claimableIds = new HashSet<>(claimable.stream().map(ConversationControlEvent::getEventId).toList());
-        assertThat(claimableIds).doesNotContain("evt-b1", "evt-b2");
-
-        String targetEventId = firstParts.get(0).getEventId();
-        Optional<ConversationControlEvent> claimed = repo.claim(targetEventId, 60_000L);
-        assertThat(claimed).isPresent();
-        assertThat(claimed.get().getDeliveryState()).isEqualTo(ControlEventDeliveryStateEnum.CLAIMED);
-        assertThat(claimed.get().getClaimToken()).isNotBlank();
-
-        // 租约内不可被重复 claim，错误 token 无法 markDelivered，正确 token 可确认。
-        assertThat(repo.claim(targetEventId, 60_000L)).isEmpty();
-        assertThat(repo.markDelivered(targetEventId, "wrong-token")).isFalse();
-        assertThat(repo.markDelivered(targetEventId, claimed.get().getClaimToken())).isTrue();
-        assertThat(repo.markDelivered(targetEventId, claimed.get().getClaimToken())).isFalse();
-
-        // 4. 过期清理器一次性清理过期控制事件（含子表目标行）。
-        ConversationControlEvent shortLived = controlEvent("evt-short", "s:u1:u2", List.of("u1"), now + 5_000L);
-        assertThat(repo.append(shortLived)).isNotNull();
-        JdbcStorageRetentionCleaner.CleanupSummary summary = cleaner.cleanOnce(now + 10_000L, 60_000L);
-        assertThat(summary.deletedControlEvents()).isEqualTo(1);
-    }
-
-    @Test
-    void controlEventBatchDeliveryShouldLockInDeterministicOrderUnderContention() throws Exception {
-        JdbcConversationControlEventRepository repo =
-                new JdbcConversationControlEventRepository(dsl(), transactionTemplate(), 16);
-        long future = System.currentTimeMillis() + 600_000L;
-
-        // 1. 多 token 乱序 markDeliveredBatch 仅确认 token 匹配项，忽略陈旧 token 且不漏掉有效项。
-        List<ConversationControlEvent> batchA = repo.appendBatch(List.of(
-                controlEvent("evt-mt-c", "s:u1:u2", List.of("u1"), future),
-                controlEvent("evt-mt-a", "s:u1:u2", List.of("u1"), future)));
-        List<ConversationControlEvent> batchB = repo.appendBatch(List.of(
-                controlEvent("evt-mt-d", "s:u1:u2", List.of("u1"), future),
-                controlEvent("evt-mt-b", "s:u1:u2", List.of("u1"), future)));
-        List<ConversationControlEvent> claimedA = repo.claimBatch(batchA, 60_000L);
-        List<ConversationControlEvent> claimedB = repo.claimBatch(batchB, 60_000L);
-        assertThat(claimedA).hasSize(2);
-        assertThat(claimedB).hasSize(2);
-
-        ConversationControlEvent staleCopy = new ConversationControlEvent();
-        staleCopy.setEventId(claimedA.get(0).getEventId());
-        staleCopy.setClaimToken("stale-token");
-        long marked = repo.markDeliveredBatch(List.of(
-                claimedB.get(1), staleCopy, claimedA.get(0), claimedB.get(0), claimedA.get(1)));
-        assertThat(marked).isEqualTo(4L);
-        assertThat(repo.markDeliveredBatch(claimedA)).isZero();
-
-        // 2. 并发反序争用 claimBatch 与 markDeliveredDirectlyBatch，同一批事件只能被其一推进至终态且零死锁。
-        List<ConversationControlEvent> raceEvents = new ArrayList<>();
-        List<String> reverseIds = new ArrayList<>();
-        for (int i = 0; i < 40; i++) {
-            String id = String.format("evt-race-%02d", i);
-            raceEvents.add(controlEvent(id, "s:u1:u2", List.of("u1"), future));
-        }
-        List<ConversationControlEvent> saved = repo.appendBatch(raceEvents);
-        for (int i = saved.size() - 1; i >= 0; i--) {
-            reverseIds.add(saved.get(i).getEventId());
-        }
-
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
-            Future<List<ConversationControlEvent>> claimFuture = pool.submit(() -> repo.claimBatch(saved, 60_000L));
-            Future<Long> directFuture = pool.submit(() -> repo.markDeliveredDirectlyBatch(reverseIds));
-            List<ConversationControlEvent> wonClaim = claimFuture.get();
-            long wonDirect = directFuture.get();
-            long markedAfterClaim = repo.markDeliveredBatch(wonClaim);
-            assertThat(wonClaim).hasSize((int) markedAfterClaim);
-            assertThat(wonDirect + markedAfterClaim).isEqualTo(40L);
-        } finally {
-            pool.shutdownNow();
-        }
-    }
-
-    @Test
     void syncPointLockFindMissingAndFullTransactionDeadlockRetryContract() throws Exception {
         UserConversationRepository convRepo = new JdbcUserConversationRepository(dsl());
         UserConversationSyncPointRepository syncRepo =
@@ -749,22 +460,8 @@ public abstract class AbstractBusinessP3ContractTest {
         syncRepo.updateReadSeq("u_heal", "s:u_heal:missing_active", 90L);
 
         assertThat(syncRepo.getDeletedSeq("u_heal", "s:u_heal:missing_active")).isEqualTo(101L);
-        List<UserConversationSyncPoint> candidates = syncRepo.findViewRepairPage("u_heal", null, 10);
-        assertThat(candidates)
-                .extracting(UserConversationSyncPoint::getConversationId)
-                .containsExactly("s:u_heal:missing_active", "s:u_heal:missing_deleted", "s:u_heal:present");
 
-        // 2. lockByKeys 在事务内自动初始化缺失同步位点并按升序锁定。
-        tx.execute(() -> {
-            List<UserConversationSyncPoint> locked = syncRepo.lockByKeys(List.of(
-                    new UserConversationRepository.ConversationKey("u_lock_z", "s:u_lock_a:u_lock_z"),
-                    new UserConversationRepository.ConversationKey("u_lock_a", "s:u_lock_a:u_lock_z")));
-            assertThat(locked)
-                    .extracting(UserConversationSyncPoint::getUserId)
-                    .containsExactly("u_lock_a", "u_lock_z");
-        });
-
-        // 3. 顶层死锁（PG 40P01 / MySQL 1213）整事务重跑恢复，嵌套事务中严禁在 rollback-only 事务内局部重试。
+        // 2. 顶层死锁（PG 40P01 / MySQL 1213）整事务重跑恢复，嵌套事务中严禁在 rollback-only 事务内局部重试。
         AtomicInteger topAttempts = new AtomicInteger();
         tx.execute(() -> {
             convRepo.createIfAbsent(conversation("u_retry", "s:u_retry:p1", 1, "p1", ReceiveOption.RECEIVE.getCode(), 1_000L));
@@ -868,20 +565,5 @@ public abstract class AbstractBusinessP3ContractTest {
         c.setCreatedAt(createdAt);
         c.setUpdatedAt(createdAt);
         return c;
-    }
-
-    private static ConversationControlEvent controlEvent(
-            String eventId,
-            String conversationId,
-            List<String> targetUserIds,
-            long expiresAt) {
-        ConversationControlEvent e = new ConversationControlEvent();
-        e.setEventId(eventId);
-        e.setConversationId(conversationId);
-        e.setType(ControlEventTypeEnum.READ_ADVANCED);
-        e.setTargetUserIds(targetUserIds);
-        e.setPayload("{\"seq\":1}");
-        e.setExpiresAt(expiresAt);
-        return e;
     }
 }

@@ -109,17 +109,6 @@ class HistoryQueryGapRepairTest {
         assertEquals(2, page.getScannedBlocks());
     }
 
-    @Test
-    void countUnreadMessagesShouldShortCircuitWhenCaughtUpAndDelegateOtherwise() {
-        MessageHistoryRepository repository = mock(MessageHistoryRepository.class);
-        when(repository.countUnreadMessages("g:crew", "u1", 5L, 20L)).thenReturn(4L);
-        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repository, mock(MessagePreviewResolver.class));
-
-        assertEquals(0L, service.countUnreadMessages("g:crew", "u1", 20L, 20L));
-        verify(repository, never()).countUnreadMessages("g:crew", "u1", 20L, 20L);
-        assertEquals(4L, service.countUnreadMessages("g:crew", "u1", 5L, 20L));
-    }
-
     private static MessageSlot slot(long seq) {
         MessageSlot slot = new MessageSlot();
         slot.setSeq(seq);

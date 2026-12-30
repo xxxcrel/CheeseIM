@@ -6,7 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
 /**
- * postoffice 内部直连推流服务端配置（接收 postman 在线投递与对等网关跨节点踢线帧）。
+ * postoffice 内部直连推流服务端配置（接收 postmaster 在线投递与对等网关跨节点踢线帧）。
  *
  * @author xxxcrel
  */

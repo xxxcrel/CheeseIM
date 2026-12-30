@@ -1,8 +1,7 @@
 package com.cheeseocean.im.postman.ops;
 
-import com.cheeseocean.im.common.api.dto.route.RouteSnapshot;
 import com.cheeseocean.im.common.core.ops.OpsDiagnosticsProvider;
-import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
+import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
@@ -12,38 +11,46 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * {@code postman} 只读在线路由快照诊断提供者。
+ * {@code postman} 只读离线推送设备 Token 诊断提供者（Token 一律脱敏掩码展示）。
  *
  * @author xxxcrel
  */
 @Component
 public class PostManDiagnosticsProvider implements OpsDiagnosticsProvider {
 
-    private final OnlineRouteService onlineRouteService;
+    private final DeviceTokenServiceImpl deviceTokenService;
 
-    public PostManDiagnosticsProvider(ObjectProvider<OnlineRouteService> onlineRouteServiceProvider) {
-        this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
+    public PostManDiagnosticsProvider(ObjectProvider<DeviceTokenServiceImpl> deviceTokenServiceProvider) {
+        this.deviceTokenService = deviceTokenServiceProvider.getIfAvailable();
     }
 
     @Override
     public Map<String, Object> diagnoseUser(String userId) {
-        if (onlineRouteService == null) {
+        if (deviceTokenService == null) {
             return Map.of();
         }
-        List<RouteSnapshot> routes = onlineRouteService.findByUser(userId);
-        List<Map<String, Object>> views = new ArrayList<>(routes.size());
-        for (RouteSnapshot route : routes) {
+        List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userId);
+        List<Map<String, Object>> views = new ArrayList<>(entries.size());
+        for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
             Map<String, Object> item = new LinkedHashMap<>();
-            item.put("gatewayNode", route.getGatewayNode());
-            item.put("connectionId", route.getConnectionId());
-            item.put("deviceId", route.getDeviceId());
-            item.put("platformId", route.getPlatformId());
-            item.put("heartbeatAt", route.getHeartbeatAt());
+            item.put("platformId", entry.platformId());
+            item.put("vendor", entry.vendor());
+            item.put("maskedToken", maskToken(entry.deviceToken()));
             views.add(item);
         }
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("onlineRouteCount", views.size());
-        out.put("onlineRoutes", views);
+        out.put("pushDeviceCount", views.size());
+        out.put("pushDevices", views);
         return out;
+    }
+
+    private static String maskToken(String token) {
+        if (token == null || token.isBlank()) {
+            return "";
+        }
+        if (token.length() <= 8) {
+            return "****";
+        }
+        return token.substring(0, 4) + "***" + token.substring(token.length() - 4);
     }
 }

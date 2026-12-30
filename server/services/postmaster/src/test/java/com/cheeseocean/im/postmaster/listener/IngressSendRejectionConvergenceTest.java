@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postmaster.listener;
 
-import com.cheeseocean.im.common.api.business.domain.ConversationControlEvent;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dispatch.ControlNotificationDispatcher;
 import com.cheeseocean.im.common.api.dto.dispatch.ControlNotificationReq;
@@ -10,14 +9,12 @@ import com.cheeseocean.im.common.api.dto.message.MessageOptions;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ContentType;
-import com.cheeseocean.im.common.api.enums.ControlEventTypeEnum;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupSendPermissionCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
-import com.cheeseocean.im.common.core.business.repository.ConversationControlEventRepository;
 import com.cheeseocean.im.common.core.constants.TopicNames;
 import com.cheeseocean.im.common.core.history.HistoryCommitInput;
 import com.cheeseocean.im.common.core.history.HistoryCommitResult;
@@ -29,11 +26,11 @@ import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -66,8 +63,7 @@ import static org.mockito.Mockito.when;
  * P0-2 群消息入站后权限拒绝收敛测试。
  *
  * <p>验证网关放行（已回 ACK）后在消费侧被权威权限拒绝且无持久历史映射的消息，
- * 能够持久化 {@link ControlEventTypeEnum#MESSAGE_SEND_REJECTED}、尽力推送在线通知、
- * 保护前序正常提交、不提前拒绝后序条目，且绝不误拒已提交重放。</p>
+ * 能够尽力推送在线拒绝通知、保护前序正常提交、不提前拒绝后序条目，且绝不误拒已提交重放。</p>
  *
  * @author xxxcrel
  */
@@ -76,7 +72,7 @@ class IngressSendRejectionConvergenceTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void postAckDeniedGroupSendWithoutMappingShouldPersistControlEventPushOnlineWriteNoHistoryAndThrowNonRetryable()
+    void postAckDeniedGroupSendWithoutMappingShouldPushOnlineWriteNoHistoryAndThrowNonRetryable()
             throws Exception {
         QueueAdapter queue = mock(QueueAdapter.class);
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
@@ -87,23 +83,13 @@ class IngressSendRejectionConvergenceTest {
                 GroupMessageSendPermissionDecision.of("u-kicked", GroupSendPermissionCode.NOT_MEMBER, 0L)));
         when(groupFacade.checkSendPermissions("crew", List.of("u-kicked"))).thenReturn(denied);
 
-        ConversationControlEventRepository controlEventRepo = mock(ConversationControlEventRepository.class);
-        when(controlEventRepo.appendPartitioned(any())).thenAnswer(inv -> {
-            ConversationControlEvent arg = inv.getArgument(0);
-            ConversationControlEvent saved = new ConversationControlEvent();
-            saved.setEventId(arg.getEventId());
-            saved.setConversationId(arg.getConversationId());
-            saved.setType(arg.getType());
-            saved.setTargetUserIds(arg.getTargetUserIds());
-            saved.setPayload(arg.getPayload());
-            saved.setExpiresAt(arg.getExpiresAt());
-            return List.of(saved);
-        });
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
         when(dispatcher.dispatch(any())).thenReturn(true);
+        com.cheeseocean.im.common.core.store.rejection.SendRejectionStore rejectionStore =
+                mock(com.cheeseocean.im.common.core.store.rejection.SendRejectionStore.class);
 
         IngressSendRejectionNotifier notifier =
-                new IngressSendRejectionNotifier(controlEventRepo, objectMapper, dispatcher);
+                new IngressSendRejectionNotifier(objectMapper, dispatcher, rejectionStore);
         IngressEventListener listener = createListener(queue, groupFacade, historyRepo, notifier);
 
         Message msg = groupMsg("srv-denied-1", "cli-denied-1", "u-kicked", "crew");
@@ -118,30 +104,13 @@ class IngressSendRejectionConvergenceTest {
         verify(historyRepo, never()).commitBatch(anyList());
         verify(queue, never()).send(anyString(), anyString(), any(byte[].class));
         verify(queue, never()).sendBatch(anyString(), anyList());
-
-        ArgumentCaptor<ConversationControlEvent> eventCaptor = ArgumentCaptor.forClass(ConversationControlEvent.class);
-        verify(controlEventRepo, times(1)).appendPartitioned(eventCaptor.capture());
-        ConversationControlEvent persisted = eventCaptor.getValue();
-        assertEquals("send-rejected:srv-denied-1", persisted.getEventId());
-        assertEquals("g:crew", persisted.getConversationId());
-        assertEquals(ControlEventTypeEnum.MESSAGE_SEND_REJECTED, persisted.getType());
-        assertEquals(List.of("u-kicked"), persisted.getTargetUserIds());
-        long sevenDaysMs = 7L * 24 * 60 * 60 * 1000;
-        assertTrue(persisted.getExpiresAt() >= beforeMs + sevenDaysMs
-                && persisted.getExpiresAt() <= afterMs + sevenDaysMs + 1000L);
-
-        Map<String, Object> payload = objectMapper.readValue(
-                persisted.getPayload(), new TypeReference<>() { });
-        assertEquals("g:crew", payload.get("conversationId"));
-        assertEquals("srv-denied-1", payload.get("serverMsgId"));
-        assertEquals("cli-denied-1", payload.get("clientMsgId"));
-        assertEquals("u-kicked", payload.get("senderId"));
-        assertEquals(ErrorCode.GROUP_NOT_MEMBER.getCode(), ((Number) payload.get("code")).intValue());
-        assertEquals("NOT_MEMBER", payload.get("permission"));
-        assertNotNull(payload.get("reason"));
-        assertFalse(payload.get("reason").toString().isBlank());
-        long rejectedAt = ((Number) payload.get("rejectedAt")).longValue();
-        assertTrue(rejectedAt >= beforeMs && rejectedAt <= afterMs);
+        verify(rejectionStore, times(1)).recordRejection(
+                org.mockito.ArgumentMatchers.eq("u-kicked"),
+                org.mockito.ArgumentMatchers.eq("g:crew"),
+                org.mockito.ArgumentMatchers.eq("cli-denied-1"),
+                org.mockito.ArgumentMatchers.eq("srv-denied-1"),
+                org.mockito.ArgumentMatchers.eq(ErrorCode.GROUP_NOT_MEMBER.getCode()),
+                org.mockito.ArgumentMatchers.anyLong());
 
         ArgumentCaptor<ControlNotificationReq> reqCaptor = ArgumentCaptor.forClass(ControlNotificationReq.class);
         verify(dispatcher, times(1)).dispatch(reqCaptor.capture());
@@ -159,7 +128,18 @@ class IngressSendRejectionConvergenceTest {
         assertEquals(ChatType.GROUP, pushed.getChatType());
         assertEquals("crew", pushed.getGroupId());
         assertEquals(ContentType.MESSAGE_SEND_REJECTED, pushed.getContentType());
-        assertEquals(persisted.getPayload(), new String(pushed.getContent(), StandardCharsets.UTF_8));
+        String payloadJson = new String(pushed.getContent(), StandardCharsets.UTF_8);
+        Map<String, Object> payload = objectMapper.readValue(payloadJson, new TypeReference<>() { });
+        assertEquals("g:crew", payload.get("conversationId"));
+        assertEquals("srv-denied-1", payload.get("serverMsgId"));
+        assertEquals("cli-denied-1", payload.get("clientMsgId"));
+        assertEquals("u-kicked", payload.get("senderId"));
+        assertEquals(ErrorCode.GROUP_NOT_MEMBER.getCode(), ((Number) payload.get("code")).intValue());
+        assertEquals("NOT_MEMBER", payload.get("permission"));
+        assertNotNull(payload.get("reason"));
+        assertFalse(payload.get("reason").toString().isBlank());
+        long rejectedAt = ((Number) payload.get("rejectedAt")).longValue();
+        assertTrue(rejectedAt >= beforeMs && rejectedAt <= afterMs);
         assertEquals(rejectedAt, pushed.getSendTime());
         assertEquals(rejectedAt, pushed.getCreateTime());
         assertFalse(pushed.getOptions().getNeedHistory());
@@ -167,12 +147,10 @@ class IngressSendRejectionConvergenceTest {
         assertTrue(pushed.getOptions().getNeedOnlinePush());
         assertFalse(pushed.getOptions().getNeedOfflinePush());
         assertTrue(pushed.getOptions().getNotification());
-
-        verify(controlEventRepo).markDeliveredDirectly("send-rejected:srv-denied-1");
     }
 
     @Test
-    void onlinePushFailureShouldBeSwallowedWhileStorageFailureShouldPropagateForRetry() {
+    void onlinePushFailureShouldBeSwallowedAndStillThrowNonRetryable() {
         QueueAdapter queue = mock(QueueAdapter.class);
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepo = mock(MessageHistoryRepository.class);
@@ -182,39 +160,18 @@ class IngressSendRejectionConvergenceTest {
                 GroupMessageSendPermissionDecision.of("u-muted", GroupSendPermissionCode.MEMBER_MUTED, 999999L)));
         when(groupFacade.checkSendPermissions("crew", List.of("u-muted"))).thenReturn(muted);
 
-        // 1. 在线直推异常被捕获，仍抛出不可重试的 BatchMessageProcessingException
-        ConversationControlEventRepository okRepo = mock(ConversationControlEventRepository.class);
-        when(okRepo.appendPartitioned(any())).thenAnswer(
-                inv -> List.of(inv.<ConversationControlEvent>getArgument(0)));
         ControlNotificationDispatcher failingDispatcher = mock(ControlNotificationDispatcher.class);
         when(failingDispatcher.dispatch(any())).thenThrow(new RuntimeException("gateway rpc timeout"));
 
         IngressEventListener onlineFailListener = createListener(
                 queue, groupFacade, historyRepo,
-                new IngressSendRejectionNotifier(okRepo, objectMapper, failingDispatcher));
+                new IngressSendRejectionNotifier(objectMapper, failingDispatcher));
         BatchMessageProcessingException nonRetryable = assertThrows(
                 BatchMessageProcessingException.class,
                 () -> onlineFailListener.onMessage(List.of(
                         groupMsg("srv-muted-1", "cli-muted-1", "u-muted", "crew"))));
         assertEquals(0, nonRetryable.getFailedIndex());
         assertTrue(nonRetryable.isNonRetryable());
-        verify(okRepo, times(1)).appendPartitioned(any());
-        verify(okRepo, never()).markDeliveredDirectly(anyString());
-
-        // 2. 控制事件持久化异常必须向上抛出（不可吞并成 DLT 跳过），驱动队列重试
-        ConversationControlEventRepository failingRepo = mock(ConversationControlEventRepository.class);
-        when(failingRepo.appendPartitioned(any())).thenThrow(new IllegalStateException("postgres unavailable"));
-        ControlNotificationDispatcher okDispatcher = mock(ControlNotificationDispatcher.class);
-
-        IngressEventListener storageFailListener = createListener(
-                queue, groupFacade, historyRepo,
-                new IngressSendRejectionNotifier(failingRepo, objectMapper, okDispatcher));
-        IllegalStateException retryable = assertThrows(
-                IllegalStateException.class,
-                () -> storageFailListener.onMessage(List.of(
-                        groupMsg("srv-muted-2", "cli-muted-2", "u-muted", "crew"))));
-        assertEquals("postgres unavailable", retryable.getMessage());
-        verify(okDispatcher, never()).dispatch(any());
     }
 
     @Test
@@ -237,14 +194,11 @@ class IngressSendRejectionConvergenceTest {
                 .thenReturn(mixed);
 
         MessageHistoryRepository historyRepo = stubSequentialRepo();
-        ConversationControlEventRepository controlEventRepo = mock(ConversationControlEventRepository.class);
-        when(controlEventRepo.appendPartitioned(any())).thenAnswer(
-                inv -> List.of(inv.<ConversationControlEvent>getArgument(0)));
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
         when(dispatcher.dispatch(any())).thenReturn(true);
 
         IngressSendRejectionNotifier notifier =
-                new IngressSendRejectionNotifier(controlEventRepo, objectMapper, dispatcher);
+                new IngressSendRejectionNotifier(objectMapper, dispatcher);
         IngressEventListener listener = createListener(queue, groupFacade, historyRepo, notifier);
 
         Message prefix = groupMsg("srv-ok-0", "cli-ok-0", "u-ok", "crew");
@@ -262,12 +216,11 @@ class IngressSendRejectionConvergenceTest {
         assertEquals(1, fanouts.size());
         assertEquals(List.of("srv-ok-0"), fanouts.get(0).getMessages().stream().map(Message::getServerMsgId).toList());
 
-        // 仅最早拒绝下标 1 发出拒绝事件，下标 2 不得提前通知
-        ArgumentCaptor<ConversationControlEvent> eventCaptor = ArgumentCaptor.forClass(ConversationControlEvent.class);
-        verify(controlEventRepo, times(1)).appendPartitioned(eventCaptor.capture());
-        assertEquals("send-rejected:srv-bad-1", eventCaptor.getValue().getEventId());
-        assertEquals(List.of("u-denied-1"), eventCaptor.getValue().getTargetUserIds());
-        verify(dispatcher, times(1)).dispatch(any());
+        // 仅最早拒绝下标 1 发出拒绝通知，下标 2 不得提前通知
+        ArgumentCaptor<ControlNotificationReq> reqCaptor = ArgumentCaptor.forClass(ControlNotificationReq.class);
+        verify(dispatcher, times(1)).dispatch(reqCaptor.capture());
+        assertEquals("send-rejected:srv-bad-1", reqCaptor.getValue().getDeliveryId());
+        assertEquals("u-denied-1", reqCaptor.getValue().getUserId());
     }
 
     @Test
@@ -314,17 +267,15 @@ class IngressSendRejectionConvergenceTest {
                     9L, 900_000L, 10L, fp, HistoryCommitStatus.REPLAYED_EXISTING, slot));
         });
 
-        ConversationControlEventRepository controlEventRepo = mock(ConversationControlEventRepository.class);
         ControlNotificationDispatcher dispatcher = mock(ControlNotificationDispatcher.class);
         IngressSendRejectionNotifier notifier =
-                new IngressSendRejectionNotifier(controlEventRepo, objectMapper, dispatcher);
+                new IngressSendRejectionNotifier(objectMapper, dispatcher);
         IngressEventListener listener = createListener(queue, groupFacade, historyRepo, notifier);
 
         listener.onMessage(List.of(replay));
 
         assertEquals(9L, replay.getSeq());
         assertEquals(10L, replay.getMembershipVersion());
-        verify(controlEventRepo, never()).appendPartitioned(any());
         verify(dispatcher, never()).dispatch(any());
     }
 
@@ -335,12 +286,11 @@ class IngressSendRejectionConvergenceTest {
             IngressSendRejectionNotifier notifier) {
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, objectMapper, 786432),
+                        new MessageProducer(queue, objectMapper, mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 mock(ConversationStateStore.class),
-                mock(UserMaxSeqPersistenceWriter.class),
                 historyRepo,
                 notifier,
                 false);

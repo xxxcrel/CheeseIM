@@ -25,12 +25,11 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -73,7 +72,6 @@ class P007GroupPermissionConvergenceTest {
         GroupMembershipFacade groupFacade = mock(GroupMembershipFacade.class);
         MessageHistoryRepository historyRepo = stubSequentialRepo();
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
 
         // 第一次请求：版本 10，发送者 A 允许
         GroupMessageSendPermissionResult v10 = new GroupMessageSendPermissionResult();
@@ -98,12 +96,11 @@ class P007GroupPermissionConvergenceTest {
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -129,12 +126,11 @@ class P007GroupPermissionConvergenceTest {
         MessageHistoryRepository historyRepo = stubSequentialRepo();
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 mock(ConversationStateStore.class),
-                mock(UserMaxSeqPersistenceWriter.class),
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -237,12 +233,11 @@ class P007GroupPermissionConvergenceTest {
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 state,
-                mock(UserMaxSeqPersistenceWriter.class),
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -317,12 +312,11 @@ class P007GroupPermissionConvergenceTest {
         ConversationStateStore state = mock(ConversationStateStore.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 groupFacade,
                 new DefaultMessagePolicyEngine(),
                 state,
-                mock(UserMaxSeqPersistenceWriter.class),
                 historyRepo,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -348,14 +342,30 @@ class P007GroupPermissionConvergenceTest {
     @SuppressWarnings("unchecked")
     void groupFanoutListenerMustIntersectOriginalMembershipVersionWithCurrentAuthorization() throws Exception {
         QueueAdapter queue = mock(QueueAdapter.class);
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         List<KeyedMessage<Message>> deliveries = new ArrayList<>();
         doAnswer(inv -> {
-            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
-            for (KeyedMessage<byte[]> item : batch) {
-                deliveries.add(new KeyedMessage<>(item.key(), QueueMessageMapper.parse(item.payload())));
+            List<Message> templates = inv.getArgument(0);
+            List<String> memberIds = inv.getArgument(1);
+            for (Message template : templates) {
+                for (String memberId : memberIds) {
+                    Message copy = new Message();
+                    copy.setServerMsgId(template.getServerMsgId());
+                    copy.setClientMsgId(template.getClientMsgId());
+                    copy.setSenderId(template.getSenderId());
+                    copy.setGroupId(template.getGroupId());
+                    copy.setConversationId(template.getConversationId());
+                    copy.setChatType(template.getChatType());
+                    copy.setContentType(template.getContentType());
+                    copy.setContent(template.getContent());
+                    copy.setSeq(template.getSeq());
+                    copy.setMembershipVersion(template.getMembershipVersion());
+                    copy.setReceiverId(memberId);
+                    deliveries.add(new KeyedMessage<>(copy.getConversationId() + ":" + memberId, copy));
+                }
             }
             return null;
-        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        }).when(deliveryDispatcher).deliverGroupBatch(anyList(), anyList());
 
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         // V10 快照包含 A, B, C（不包含 V11 后入群的 D）
@@ -370,10 +380,9 @@ class P007GroupPermissionConvergenceTest {
         when(membership.checkFanoutReceivePermissions("crew", 10L, List.of("A", "B", "C"))).thenReturn(v11Auth);
 
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue, new ObjectMapper(), 786432), state, writer, mock(GroupFanoutJobStore.class), 200, 60);
+                new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432), state, 200);
 
         Message msg = groupMsg("srv-v10", "A", "crew");
         msg.setSeq(5L);
@@ -398,14 +407,30 @@ class P007GroupPermissionConvergenceTest {
     @SuppressWarnings("unchecked")
     void groupFanoutListenerPassesEventMembershipVersionToReceiveFastPath() throws Exception {
         QueueAdapter queue = mock(QueueAdapter.class);
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         List<KeyedMessage<Message>> deliveries = new ArrayList<>();
         doAnswer(inv -> {
-            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
-            for (KeyedMessage<byte[]> item : batch) {
-                deliveries.add(new KeyedMessage<>(item.key(), QueueMessageMapper.parse(item.payload())));
+            List<Message> templates = inv.getArgument(0);
+            List<String> memberIds = inv.getArgument(1);
+            for (Message template : templates) {
+                for (String memberId : memberIds) {
+                    Message copy = new Message();
+                    copy.setServerMsgId(template.getServerMsgId());
+                    copy.setClientMsgId(template.getClientMsgId());
+                    copy.setSenderId(template.getSenderId());
+                    copy.setGroupId(template.getGroupId());
+                    copy.setConversationId(template.getConversationId());
+                    copy.setChatType(template.getChatType());
+                    copy.setContentType(template.getContentType());
+                    copy.setContent(template.getContent());
+                    copy.setSeq(template.getSeq());
+                    copy.setMembershipVersion(template.getMembershipVersion());
+                    copy.setReceiverId(memberId);
+                    deliveries.add(new KeyedMessage<>(copy.getConversationId() + ":" + memberId, copy));
+                }
             }
             return null;
-        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        }).when(deliveryDispatcher).deliverGroupBatch(anyList(), anyList());
 
         GroupMembershipFacade membership = mock(GroupMembershipFacade.class);
         GroupMemberPage v12Page = new GroupMemberPage();
@@ -420,9 +445,9 @@ class P007GroupPermissionConvergenceTest {
 
         GroupFanoutEventListener worker = new GroupFanoutEventListener(
                 new ObjectMapper(), membership, new GroupFanoutPlanner(200, 10, 524288),
-                new MessageProducer(queue, new ObjectMapper(), 786432),
-                mock(ConversationStateStore.class), mock(UserMaxSeqPersistenceWriter.class),
-                mock(GroupFanoutJobStore.class), 200, 60);
+                new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
+                mock(ConversationStateStore.class),
+                200);
 
         Message msg = groupMsg("srv-v12", "A", "crew");
         msg.setSeq(9L);

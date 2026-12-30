@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 离线推送事件的唯一规范构造入口，保证在线投递侧与离线信箱侧共享同一字段语义。
+ * 离线推送事件的唯一规范构造入口，保证在线投递侧与离线推送侧共享同一字段语义。
  *
  * @author xxxcrel
  */

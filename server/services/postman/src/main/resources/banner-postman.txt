@@ -4,4 +4,4 @@ ${AnsiColor.BRIGHT_YELLOW}
   ▀    ▀▀▀▀ ▀▀▀▀   ▀   ▀   ▀ ▀  ▀ ▀  ▀
 ${AnsiColor.BRIGHT_CYAN}                           CheeseIM™${AnsiColor.DEFAULT}
 
-  PostMan: Intranet Real-Time Delivery Service
+  PostMan: Multi-Vendor Offline Push Service

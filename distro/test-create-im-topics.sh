@@ -18,8 +18,7 @@ output="$(
 
 [[ "$output" == *"ingress"* ]]
 [[ "$output" != *"history"* ]]
-[[ "$output" == *"delivery"* ]]
-[[ "$output" != *"delivery-outcome"* ]]
+[[ "$output" != *"delivery"* ]]
 [[ "$output" == *"group-fanout"* ]]
 [[ "$output" == *"offlinepush"* ]]
 [[ "$output" == *"ingress.DLT"* ]]

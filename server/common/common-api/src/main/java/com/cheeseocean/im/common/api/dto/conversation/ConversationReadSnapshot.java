@@ -36,4 +36,6 @@ public class ConversationReadSnapshot implements Serializable {
     private boolean unreadPendingCalibration;
     /** 单聊对端跨设备最高已送达位点（群聊或无送达记录时为 0）。 */
     private long peerDeliveredSeq;
+    /** 单聊对端跨设备最高已读位点（群聊或无已读记录时为 0）。 */
+    private long peerReadSeq;
 }

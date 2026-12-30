@@ -1,0 +1,6 @@
+[languages.java]
+jdk = "/home/crel/.jdks/temurin-25.0.5.1"
+jdtlsJdk = "/home/crel/.jdks/temurin-25.0.5.1"
+
+[spelling]
+projectWords = ["cheeseim", "cheeseocean", "postbook", "postdepot", "postdesk", "postoffice", "xxxcrel"]

@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
             "spring.datasource.driver-class-name=org.h2.Driver",
             "spring.sql.init.mode=always",
             "spring.sql.init.schema-locations=file:../../../distro/postgres/schema-ops.sql",
+            "cheeseim.storage.enabled-domains=none",
             "cheeseim.ops.center.consul-enabled=false",
             "cheeseim.object-storage.enabled=true",
             "cheeseim.queue.type=chronicle"

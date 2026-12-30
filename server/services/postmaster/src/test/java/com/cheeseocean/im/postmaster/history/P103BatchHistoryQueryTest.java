@@ -1,16 +1,24 @@
 package com.cheeseocean.im.postmaster.history;
 
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
+import com.cheeseocean.im.common.api.dto.message.PendingSendStatusItem;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
+import com.cheeseocean.im.common.api.enums.ErrorCode;
+import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.history.MessageHistoryRepository;
+import com.cheeseocean.im.common.core.history.model.MessageIdMapping;
 import com.cheeseocean.im.common.core.history.model.MessageSlot;
+import com.cheeseocean.im.common.core.store.rejection.SendRejectionStore;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -23,7 +31,7 @@ import static org.mockito.Mockito.when;
 /**
  * P1-03 历史批量查询治理测试：
  * 1. pullMessagesPagesBatch 叠加字节预算，超预算截断并返回精确可续拉位点；
- * 2. countUnreadMessagesBatch 委托仓储单次批量范围聚合查询，消除逐会话串行往返。
+ * 2. 批量查询在单次仓储调用内完成聚合，消除逐会话串行往返。
  */
 class P103BatchHistoryQueryTest {
 
@@ -129,23 +137,72 @@ class P103BatchHistoryQueryTest {
     }
 
     @Test
-    void countUnreadMessagesBatchShouldDelegateToSingleRepositoryBatchQuery() {
+    void findMaxPersistedSeqBatchShouldChunkWithoutSilentTruncationAndRejectOverCap() {
         MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
-        when(repo.countUnreadMessagesBatch(eq("u1"), anyList()))
-                .thenReturn(Map.of("s:u1:c1", 3L, "s:u1:c2", 0L));
+        when(repo.findMaxPersistedSeqBatch(anyList())).thenAnswer(inv -> {
+            List<SeqRangeRequest> chunk = inv.getArgument(0);
+            Map<String, Long> result = new LinkedHashMap<>();
+            for (SeqRangeRequest req : chunk) {
+                result.put(req.getConversationId(), 42L);
+            }
+            return result;
+        });
 
         MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(repo, mock(MessagePreviewResolver.class));
 
-        SeqRangeRequest r1 = range("s:u1:c1", 2L, 10L);
-        SeqRangeRequest r2 = range("s:u1:c2", 5L, 8L);
-        SeqRangeRequest rEmpty = range("s:u1:c3", 10L, 10L);
-        Map<String, Long> result = service.countUnreadMessagesBatch("u1", List.of(r1, r2, rEmpty));
+        List<SeqRangeRequest> sixty = new ArrayList<>();
+        for (int i = 0; i < 60; i++) {
+            sixty.add(range("s:u1:c" + i, 1L, 100L));
+        }
+        Map<String, Long> merged = service.findMaxPersistedSeqBatch(sixty);
+        assertEquals(60, merged.size());
+        assertEquals(42L, merged.get("s:u1:c59"));
+        verify(repo, times(2)).findMaxPersistedSeqBatch(anyList());
 
-        assertEquals(3L, result.get("s:u1:c1"));
-        assertEquals(0L, result.get("s:u1:c2"));
-        assertEquals(0L, result.get("s:u1:c3"));
-        verify(repo, times(1)).countUnreadMessagesBatch(eq("u1"), anyList());
-        verify(repo, never()).countUnreadMessages(eq("s:u1:c1"), eq("u1"), eq(2L), eq(10L));
+        List<SeqRangeRequest> tooMany = new ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            tooMany.add(range("s:u1:x" + i, 1L, 100L));
+        }
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.findMaxPersistedSeqBatch(tooMany));
+        assertEquals(ErrorCode.INVALID_PARAM, ex.getErrorCode());
+    }
+
+    @Test
+    void checkPendingSendStatusShouldReturnCommittedRejectedAndPending() {
+        MessageHistoryRepository repo = mock(MessageHistoryRepository.class);
+        SendRejectionStore rejectionStore = mock(SendRejectionStore.class);
+
+        MessageIdMapping committed = new MessageIdMapping();
+        committed.setConversationId("g:crew");
+        committed.setSenderId("u1");
+        committed.setClientMsgId("c-ok");
+        committed.setServerMsgId("s-ok");
+        committed.setSeq(15L);
+        MessageHistoryRepository.ClientMessageIdentity okId =
+                new MessageHistoryRepository.ClientMessageIdentity("g:crew", "u1", "c-ok");
+        when(repo.findMappingsByClientIdentities(anyList())).thenReturn(Map.of(okId, committed));
+
+        when(rejectionStore.findRejections(eq("u1"), eq("g:crew"), eq(List.of("c-rej", "c-pend"))))
+                .thenReturn(Map.of(
+                        "c-rej",
+                        new SendRejectionStore.RejectionRecord("s-rej", ErrorCode.GROUP_NOT_MEMBER.getCode(), 999L)));
+
+        MessageHistoryQueryServiceImpl service = new MessageHistoryQueryServiceImpl(
+                repo, mock(MessagePreviewResolver.class), rejectionStore);
+        List<PendingSendStatusItem> items = service.checkPendingSendStatus(
+                "u1", "g:crew", List.of("c-ok", "c-rej", "c-pend"));
+
+        assertEquals(3, items.size());
+        assertEquals(PendingSendStatusItem.STATUS_COMMITTED, items.get(0).getStatus());
+        assertEquals("s-ok", items.get(0).getServerMsgId());
+        assertEquals(15L, items.get(0).getSeq());
+
+        assertEquals(PendingSendStatusItem.STATUS_REJECTED, items.get(1).getStatus());
+        assertEquals("s-rej", items.get(1).getServerMsgId());
+        assertEquals(ErrorCode.GROUP_NOT_MEMBER.getCode(), items.get(1).getErrorCode());
+        assertEquals(999L, items.get(1).getRejectedAt());
+
+        assertEquals(PendingSendStatusItem.STATUS_PENDING, items.get(2).getStatus());
     }
 
     private static SeqRangeRequest range(String cid, long begin, long end) {

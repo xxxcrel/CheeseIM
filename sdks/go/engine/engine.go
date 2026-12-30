@@ -20,6 +20,14 @@ type maxSeqRefresher interface {
 	GetConversationMaxSeqs(ctx context.Context) ([]sdktypes.ReadSnapshot, error)
 }
 
+type mutationSyncClient interface {
+	SyncConversationMutations(ctx context.Context, conversationID string, cursor sdktypes.MessageMutationSyncCursor, limit int) (sdktypes.MessageMutationSyncResult, error)
+}
+
+type sendStatusClient interface {
+	CheckPendingSendStatus(ctx context.Context, conversationID string, clientMsgIDs []string) (sdktypes.PendingSendStatusResponse, error)
+}
+
 type extendedControlClient interface {
 	SetConversationSettings(ctx context.Context, req sdktypes.ConversationSettingsUpdate) error
 	ListBlacklist(ctx context.Context) ([]string, error)
@@ -108,6 +116,7 @@ type Engine struct {
 	roster            RosterSnapshot
 	typing            map[string]TypingIndicator
 	lastTypingStartAt map[string]time.Time
+	mutationCursors   map[string]sdktypes.MessageMutationSyncCursor
 	activeConvID      string
 	loopStop          chan struct{}
 
@@ -162,6 +171,7 @@ func New(sdk SDKClient, cfg Config) *Engine {
 		state:                ConnectionLoggedOut,
 		typing:               make(map[string]TypingIndicator),
 		lastTypingStartAt:    make(map[string]time.Time),
+		mutationCursors:      make(map[string]sdktypes.MessageMutationSyncCursor),
 		events:               make(chan Event, bufSize),
 		maxReliablePending:   defaultEngineMaxReliablePending,
 		typingPending:        make(map[string]Event),
@@ -355,6 +365,8 @@ func (e *Engine) OpenConversation(ctx context.Context, conversationID string, li
 			return nil, err
 		}
 	}
+	// 即使会话 maxSeq 未变化，打开会话时也主动同步增量 mutations 以收敛离线撤回。
+	_ = e.syncConversationMutations(ctx, st, conversationID)
 	msgs, err := st.ListMessages(conversationID, 0, limit)
 	if err != nil {
 		return nil, err
@@ -691,6 +703,8 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 		e.setState(ConnectionDisconnected)
 		return e.Session(), err
 	}
+	e.syncAllConversationMutations(ctx, st)
+	e.reconcilePendingSendStatus(ctx, st)
 	e.replayPendingDeliveryAcks(st)
 	e.startLoops()
 	e.setState(ConnectionConnected)
@@ -735,6 +749,7 @@ func (e *Engine) ensureUserStore(userID string) error {
 	e.userID = userID
 	e.typing = make(map[string]TypingIndicator)
 	e.lastTypingStartAt = make(map[string]time.Time)
+	e.mutationCursors = make(map[string]sdktypes.MessageMutationSyncCursor)
 	e.mu.Unlock()
 
 	if prevStore != nil {
@@ -818,6 +833,10 @@ func (e *Engine) mergeWatermarkConversations(
 		convID string
 		seq    int64
 	}
+	var peerReadUpdates []struct {
+		convID string
+		seq    int64
+	}
 	for _, convID := range convIDs {
 		snap, hasSnap := readSnapshots[convID]
 		targetMax := maxSeqs[convID]
@@ -829,6 +848,12 @@ func (e *Engine) mergeWatermarkConversations(
 				convID string
 				seq    int64
 			}{convID: convID, seq: snap.PeerDeliveredSeq})
+		}
+		if hasSnap && snap.PeerReadSeq > 0 {
+			peerReadUpdates = append(peerReadUpdates, struct {
+				convID string
+				seq    int64
+			}{convID: convID, seq: snap.PeerReadSeq})
 		}
 		existing, exists, err := st.GetConversation(convID)
 		if err != nil {
@@ -843,6 +868,7 @@ func (e *Engine) mergeWatermarkConversations(
 				ServerMaxSeq:     targetMax,
 				UnreadCount:      int(snap.UnreadCount),
 				PeerDeliveredSeq: snap.PeerDeliveredSeq,
+				PeerReadSeq:      snap.PeerReadSeq,
 			}
 			upserts = append(upserts, existing)
 			continue
@@ -860,6 +886,10 @@ func (e *Engine) mergeWatermarkConversations(
 			existing.PeerDeliveredSeq = snap.PeerDeliveredSeq
 			changed = true
 		}
+		if hasSnap && snap.PeerReadSeq > existing.PeerReadSeq {
+			existing.PeerReadSeq = snap.PeerReadSeq
+			changed = true
+		}
 		if changed {
 			upserts = append(upserts, existing)
 		}
@@ -871,6 +901,11 @@ func (e *Engine) mergeWatermarkConversations(
 	}
 	for _, upd := range peerDeliveredUpdates {
 		if err := st.UpdatePeerDelivered(upd.convID, upd.seq); err != nil {
+			return err
+		}
+	}
+	for _, upd := range peerReadUpdates {
+		if err := st.UpdatePeerRead(upd.convID, upd.seq); err != nil {
 			return err
 		}
 	}
@@ -990,6 +1025,180 @@ func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
 			return nil
 		}
 		cursor = nextCursor
+	}
+}
+
+func (e *Engine) getMutationCursor(st Store, conversationID string) sdktypes.MessageMutationSyncCursor {
+	if mcs, ok := st.(MutationCursorStore); ok {
+		if cursor, err := mcs.GetMutationCursor(conversationID); err == nil {
+			return cursor
+		}
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.mutationCursors[conversationID]
+}
+
+func (e *Engine) setMutationCursor(st Store, conversationID string, cursor sdktypes.MessageMutationSyncCursor) {
+	if mcs, ok := st.(MutationCursorStore); ok {
+		_ = mcs.SetMutationCursor(conversationID, cursor)
+	}
+	e.mu.Lock()
+	e.mutationCursors[conversationID] = cursor
+	e.mu.Unlock()
+}
+
+func (e *Engine) syncAllConversationMutations(ctx context.Context, st Store) {
+	if _, ok := e.sdk.(mutationSyncClient); !ok || st == nil {
+		return
+	}
+	convs, err := st.ListConversations()
+	if err != nil {
+		return
+	}
+	for _, conv := range convs {
+		if conv.ConversationID == "" {
+			continue
+		}
+		if err := e.syncConversationMutations(ctx, st, conv.ConversationID); err != nil {
+			e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
+		}
+	}
+}
+
+func (e *Engine) syncConversationMutations(ctx context.Context, st Store, conversationID string) error {
+	mc, ok := e.sdk.(mutationSyncClient)
+	if !ok || st == nil || conversationID == "" {
+		return nil
+	}
+	cursor := e.getMutationCursor(st, conversationID)
+	for guard := 0; guard < 20; guard++ {
+		page, err := mc.SyncConversationMutations(ctx, conversationID, cursor, e.controlEventPageSize)
+		if err != nil {
+			return err
+		}
+		for _, m := range page.Mutations {
+			if m.ServerMsgID == "" {
+				continue
+			}
+			convID := firstNonEmpty(m.ConversationID, conversationID)
+			tombstone := RevokeTombstone{
+				ConversationID:  convID,
+				ServerMsgID:     m.ServerMsgID,
+				MutationVersion: m.MutationVersion,
+				RevokedBy:       firstNonEmpty(m.OperatorName, m.OperatorUserID),
+				RevokedAt:       m.RevokedAt,
+			}
+			msg, updated, applyErr := st.ApplyRevoke(tombstone)
+			if applyErr != nil {
+				return applyErr
+			}
+			if updated {
+				e.emit(Event{Kind: EventMessagesUpserted, ConversationID: convID, Messages: []MessageRecord{msg}})
+			}
+			rev := sdktypes.RevokeUpdate{
+				ConversationID:   convID,
+				ServerMsgID:      m.ServerMsgID,
+				OperatorUserID:   m.OperatorUserID,
+				OperatorName:     m.OperatorName,
+				TargetSenderID:   m.TargetSenderID,
+				TargetSenderName: m.TargetSenderName,
+				RevokedAt:        m.RevokedAt,
+				MutationVersion:  m.MutationVersion,
+			}
+			e.emit(Event{Kind: EventRevokeUpdated, ConversationID: convID, Revoke: &rev})
+		}
+		nextCursor := sdktypes.MessageMutationSyncCursor{
+			AfterCreatedAt:  page.NextCreatedAt,
+			AfterMutationID: page.NextMutationID,
+		}
+		advanced := nextCursor.AfterCreatedAt > cursor.AfterCreatedAt ||
+			(nextCursor.AfterCreatedAt == cursor.AfterCreatedAt &&
+				nextCursor.AfterMutationID != "" &&
+				nextCursor.AfterMutationID != cursor.AfterMutationID)
+		if advanced {
+			cursor = nextCursor
+			e.setMutationCursor(st, conversationID, cursor)
+		}
+		if !page.HasMore || !advanced {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (e *Engine) reconcilePendingSendStatus(ctx context.Context, st Store) {
+	ssc, ok := e.sdk.(sendStatusClient)
+	if !ok || st == nil {
+		return
+	}
+	convs, err := st.ListConversations()
+	if err != nil {
+		return
+	}
+	userID := e.Session().UserID
+	for _, conv := range convs {
+		if conv.ConversationID == "" {
+			continue
+		}
+		msgs, err := st.ListMessages(conv.ConversationID, 0, 200)
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+		pendingByClientID := make(map[string]MessageRecord)
+		clientIDs := make([]string, 0)
+		for _, m := range msgs {
+			if m.Self && m.DeliveryState == string(sdktypes.MessageDeliveryBrokerAccepted) && m.ClientMsgID != "" {
+				if _, exists := pendingByClientID[m.ClientMsgID]; !exists {
+					pendingByClientID[m.ClientMsgID] = m
+					clientIDs = append(clientIDs, m.ClientMsgID)
+				}
+			}
+		}
+		if len(clientIDs) == 0 {
+			continue
+		}
+		resp, err := ssc.CheckPendingSendStatus(ctx, conv.ConversationID, clientIDs)
+		if err != nil {
+			e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
+			continue
+		}
+		for _, item := range resp.Items {
+			local, found := pendingByClientID[item.ClientMsgID]
+			if !found {
+				continue
+			}
+			switch item.Status {
+			case sdktypes.PendingSendStatusCommitted:
+				if item.ServerMsgID != "" {
+					local.ServerMsgID = item.ServerMsgID
+				}
+				if item.Seq > local.Sequence {
+					local.Sequence = item.Seq
+				}
+				local.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
+				local.Status = sdktypes.MessageStatusDelivered
+				saved, uerr := st.UpsertMessages(conv.ConversationID, []MessageRecord{local})
+				if uerr == nil && len(saved) > 0 {
+					if saved[0].Sequence > 0 {
+						_, _ = recordCoveredSeq(st, conv.ConversationID, saved[0].Sequence)
+						e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, saved[0].Sequence)
+					}
+					e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: saved})
+				}
+			case sdktypes.PendingSendStatusRejected:
+				_ = e.applyMessageSendRejected(st, sdktypes.MessageSendRejectedUpdate{
+					ConversationID: conv.ConversationID,
+					ServerMsgID:    firstNonEmpty(item.ServerMsgID, local.ServerMsgID),
+					ClientMsgID:    item.ClientMsgID,
+					SenderID:       userID,
+					Code:           item.ErrorCode,
+					RejectedAt:     item.RejectedAt,
+				})
+			case sdktypes.PendingSendStatusPending:
+				// 继续保留等待。
+			}
+		}
 	}
 }
 
@@ -1261,6 +1470,7 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
 		e.emit(Event{Kind: EventError, Err: err})
 	}
+	e.syncAllConversationMutations(ctx, st)
 	e.replayPendingDeliveryAcks(st)
 	e.emit(Event{Kind: EventResyncRequired})
 }
@@ -1776,6 +1986,7 @@ func (e *Engine) resetMemorySession(nextState ConnectionState) error {
 	e.roster = RosterSnapshot{}
 	e.typing = make(map[string]TypingIndicator)
 	e.lastTypingStartAt = make(map[string]time.Time)
+	e.mutationCursors = make(map[string]sdktypes.MessageMutationSyncCursor)
 	changed := e.state != nextState
 	e.state = nextState
 	e.mu.Unlock()
@@ -2148,6 +2359,7 @@ func (e *Engine) toConversationRecord(conv sdktypes.Conversation, serverMaxSeq i
 		UnreadCount:        unread,
 		ServerMaxSeq:       maxSeq,
 		PeerDeliveredSeq:   readSnapshot.PeerDeliveredSeq,
+		PeerReadSeq:        readSnapshot.PeerReadSeq,
 		Pinned:             conv.Pinned,
 		NotNotify:          conv.ReceiveOpt != 0,
 		ReceiveOpt:         conv.ReceiveOpt,

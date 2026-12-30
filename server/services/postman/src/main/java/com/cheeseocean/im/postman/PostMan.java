@@ -3,19 +3,21 @@ package com.cheeseocean.im.postman;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubbo;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.util.Map;
 
 /**
- * CheeseIM PostMan 在线投递服务启动类。
+ * CheeseIM PostMan 离线推送（邮递员）服务启动类。
  *
- * <p>专职纯内网在线实时直推（{@code DELIVERY} → {@code GatewayPushServer}）与在线控制通知补偿；
- * 离线时发布 {@code OFFLINE_PUSH} 交由独立 {@code postbox} 服务执行厂商推送。</p>
+ * <p>消费 {@code OFFLINE_PUSH} 队列，维护离线推送租约状态机、日配额、设备 Token 清理及五厂商推送通道，
+ * 与内网消息服务 {@code postmaster} 的在线直推链路故障域隔离。</p>
  *
  * @author xxxcrel
  */
 @SpringBootApplication(scanBasePackages = {"com.cheeseocean.im.postman", "com.cheeseocean.im.common"})
 @EnableDubbo
+@EnableScheduling
 public class PostMan {
 
     public static void main(String[] args) {

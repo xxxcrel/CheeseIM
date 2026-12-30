@@ -36,7 +36,7 @@ CONNECTIONS=20 node server/perf/k6/verify-summary.mjs \
 | postoffice 重启 | `POSTOFFICE_RESTART_CMD` / `POSTOFFICE_HEAL_CMD` | 重连、stale route、processing reclaim、重复投递 |
 | Redis 短断 | `REDIS_OUTAGE_CMD` / `REDIS_HEAL_CMD` | 路由/seq/read/delivery fail-fast，恢复后无水位回退 |
 | Kafka broker 不可用 | `KAFKA_OUTAGE_CMD` / `KAFKA_HEAL_CMD` | 未 broker ACK 的请求明确失败，已 ACK 消息最终落历史并投递 |
-| Mongo 主从切换 | `MONGO_STEPDOWN_CMD` / `MONGO_HEAL_CMD` | writer retry/backpressure/failure、history retry、cursor/read/delivery 单调 |
+
 
 示例只用于说明，资源名必须替换为实际拓扑：
 
@@ -47,7 +47,7 @@ POSTOFFICE_HEAL_CMD='kubectl -n cheeseim rollout status statefulset/postoffice -
 server/perf/chaos/run-chaos.sh postoffice-restart
 ```
 
-每次执行保存：k6 summary、Prometheus 故障前/中/后快照、各模块日志、Kafka consumer lag、Mongo replica 状态和脚本时间戳。Prometheus 至少核对：`cheeseim_queue_publish_total{result="failure"}`、`cheeseim_node_queue_depth{state=~"ready|processing|dead"}`、`cheeseim_node_queue_retry_total`、`cheeseim_delivery_dedup_claim_total`、`cheeseim_writer_operation_total{result=~"drop|sync_failed|retry_exhausted_backpressure"}`、`cheeseim_online_route_lookup_total{result="stale"}`。
+每次执行保存：k6 summary、Prometheus 故障前/中/后快照、各模块日志、Kafka consumer lag、PostgreSQL 实例状态和脚本时间戳。Prometheus 至少核对：`cheeseim_queue_publish_total{result="failure"}`、`cheeseim_node_queue_depth{state=~"ready|processing|dead"}`、`cheeseim_node_queue_retry_total`、`cheeseim_delivery_dedup_claim_total`、`cheeseim_writer_operation_total{result=~"drop|sync_failed|retry_exhausted_backpressure"}`、`cheeseim_online_route_lookup_total{result="stale"}`。
 
 ## 3. Go 高并发 TCP 压测（5w～50w 阶梯规划）
 

@@ -38,7 +38,6 @@ public class KafkaQueueLagService {
     private static final Map<String, String> CONSUMER_GROUPS = Map.of(
             OpsConstants.GROUP_POSTMASTER_INGRESS, TopicNames.INGRESS,
             OpsConstants.GROUP_POSTMASTER_GROUP_FANOUT, TopicNames.GROUP_FANOUT,
-            OpsConstants.GROUP_PUSH_DELIVERY, TopicNames.DELIVERY,
             OpsConstants.GROUP_PUSH_OFFLINE, TopicNames.OFFLINE_PUSH);
 
     private final boolean kafkaMode;

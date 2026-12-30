@@ -8,7 +8,6 @@ cheeseim:
         partitions: ${KAFKA_TOPIC_PARTITIONS:12}
         topic-partitions:
           ingress: ${KAFKA_INGRESS_PARTITIONS:64}
-          delivery: ${KAFKA_DELIVERY_PARTITIONS:128}
           group-fanout: ${KAFKA_GROUP_FANOUT_PARTITIONS:64}
           offlinepush: ${KAFKA_OFFLINE_PUSH_PARTITIONS:64}
         replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:3}

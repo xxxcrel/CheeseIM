@@ -7,6 +7,7 @@ import com.cheeseocean.im.postdesk.exception.ApiExceptionHandler;
 import com.cheeseocean.im.postdesk.model.request.GetConversationRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationMessagesRequest;
 import com.cheeseocean.im.postdesk.model.request.ListConversationsRequest;
+import com.cheeseocean.im.postdesk.model.request.PendingSendStatusRequest;
 import com.cheeseocean.im.postdesk.model.request.SetConversationsRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsHashResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
@@ -15,6 +16,8 @@ import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageRe
 import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationResponse;
 import com.cheeseocean.im.postdesk.model.response.HistoryMessageResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusItemResponse;
+import com.cheeseocean.im.postdesk.model.response.PendingSendStatusResponse;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.api.enums.ConversationKind;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
@@ -280,6 +283,7 @@ class ConversationControllerTest {
         snap.setUnreadCount(3L);
         snap.setUnreadPendingCalibration(false);
         snap.setPeerDeliveredSeq(11L);
+        snap.setPeerReadSeq(9L);
         when(facade.getConversationReadSnapshots(any(SessionPrincipal.class), any()))
                 .thenReturn(List.of(snap));
 
@@ -297,7 +301,8 @@ class ConversationControllerTest {
                         .header("Authorization", "Bearer token"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].conversationId").value("s:u100:u200"))
-                .andExpect(jsonPath("$[0].peerDeliveredSeq").value(11));
+                .andExpect(jsonPath("$[0].peerDeliveredSeq").value(11))
+                .andExpect(jsonPath("$[0].peerReadSeq").value(9));
 
         mockMvc.perform(get("/api/im/conversations/read-snapshots/page")
                         .param("limit", "20")
@@ -305,7 +310,44 @@ class ConversationControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].conversationId").value("s:u100:u200"))
                 .andExpect(jsonPath("$.items[0].peerDeliveredSeq").value(11))
+                .andExpect(jsonPath("$.items[0].peerReadSeq").value(9))
                 .andExpect(jsonPath("$.hasMore").value(true));
+    }
+
+    @Test
+    void checkPendingSendStatusShouldReturnStatusesAndValidateSize() throws Exception {
+        ConversationFacade facade = mock(ConversationFacade.class);
+        PendingSendStatusItemResponse item = new PendingSendStatusItemResponse();
+        item.setClientMsgId("c-1");
+        item.setStatus("REJECTED");
+        item.setServerMsgId("s-1");
+        item.setErrorCode(1401);
+        item.setRejectedAt(1742382300000L);
+        PendingSendStatusResponse response = new PendingSendStatusResponse();
+        response.setConversationId("g:crew");
+        response.setItems(List.of(item));
+        when(facade.checkPendingSendStatus(any(SessionPrincipal.class), any(String.class), any(PendingSendStatusRequest.class)))
+                .thenReturn(response);
+
+        MockMvc mockMvc = mockMvc(facade);
+
+        mockMvc.perform(post("/api/im/conversations/g:crew/send-status")
+                        .contentType("application/json")
+                        .content("{\"clientMsgIds\":[\"c-1\"]}")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.conversationId").value("g:crew"))
+                .andExpect(jsonPath("$.items[0].clientMsgId").value("c-1"))
+                .andExpect(jsonPath("$.items[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.items[0].serverMsgId").value("s-1"))
+                .andExpect(jsonPath("$.items[0].errorCode").value(1401))
+                .andExpect(jsonPath("$.items[0].rejectedAt").value(1742382300000L));
+
+        mockMvc.perform(post("/api/im/conversations/g:crew/send-status")
+                        .contentType("application/json")
+                        .content("{\"clientMsgIds\":[]}")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isBadRequest());
     }
 
     private static MockMvc mockMvc(ConversationFacade conversationFacade) {

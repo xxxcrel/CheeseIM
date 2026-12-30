@@ -13,7 +13,6 @@ public final class OpsConstants {
     // --- DrainParticipant 名称 ---
     public static final String DRAIN_POSTOFFICE_CONNECTIONS = "postoffice-connections";
     public static final String DRAIN_POST_COMMIT_CACHE_INVALIDATOR = "post-commit-cache-invalidator";
-    public static final String DRAIN_USER_MAX_SEQ_WRITER = "user-max-seq-writer";
     public static final String DRAIN_READ_SEQ_WRITER = "read-seq-writer";
     public static final String DRAIN_DELIVERY_SEQ_WRITER = "delivery-seq-writer";
 

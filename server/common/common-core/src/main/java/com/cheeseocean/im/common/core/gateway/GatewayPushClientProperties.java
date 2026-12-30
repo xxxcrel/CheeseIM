@@ -6,7 +6,7 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 网关直连推流客户端配置，供 postman 在线投递与 postoffice 跨节点踢线共用。
+ * 网关直连推流客户端配置，供 postmaster 在线投递与 postoffice 跨节点踢线共用。
  *
  * @author xxxcrel
  */

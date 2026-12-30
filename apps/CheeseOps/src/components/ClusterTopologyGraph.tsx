@@ -30,13 +30,13 @@ interface NodePortEntry {
 
 const MODULE_SPECS: ModuleSpec[] = [
   { key: "postdesk", label: "postdesk", role: "HTTP 入口 / 鉴权", x: 200, y: 38, w: 210, h: 86 },
-  { key: "postbook", label: "postbook", role: "名录 / 群 / 会话", x: 476, y: 34, w: 210, h: 64 },
+  { key: "postbook", label: "postbook", role: "名录 / 群 / 会话收件箱", x: 476, y: 34, w: 210, h: 64 },
   { key: "postdepot", label: "postdepot", role: "富媒体 / 对象存储", x: 476, y: 108, w: 210, h: 64 },
   { key: "postoffice", label: "postoffice", role: "TCP / WS 长连接网关", x: 200, y: 194, w: 210, h: 106 },
   {
     key: "postmaster",
     label: "postmaster",
-    role: "定序 / 持久化 / 扩散",
+    role: "定序 / 群扇出 / 在线直推",
     x: 476,
     y: 194,
     w: 210,
@@ -46,21 +46,11 @@ const MODULE_SPECS: ModuleSpec[] = [
   {
     key: "postman",
     label: "postman",
-    role: "路由解析 / 在线直推",
+    role: "离线推送 / 厂商通道",
     x: 748,
     y: 194,
     w: 196,
     h: 106,
-    listenerPrefix: "push-delivery",
-  },
-  {
-    key: "postbox",
-    label: "postbox",
-    role: "离线推送厂商舱壁",
-    x: 748,
-    y: 350,
-    w: 196,
-    h: 72,
     listenerPrefix: "push-offline",
   },
 ];
@@ -495,7 +485,7 @@ export function ClusterTopologyGraph({
             INGRESS
           </text>
 
-          {/* postmaster -> postman (DELIVERY 水平直线) */}
+          {/* postmaster -> postman (offlinepush 水平直线) */}
           <path
             d="M 686 246 H 748"
             fill="none"
@@ -506,7 +496,7 @@ export function ClusterTopologyGraph({
             markerEnd={flowActive("postmaster", "postman") ? "url(#arrow-blue)" : "url(#arrow-amber)"}
           />
           <text x="717" y="238" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
-            DELIVERY
+            offlinepush
           </text>
 
           {/* postmaster -> PG/Redis (HISTORY 垂直直线) */}
@@ -523,36 +513,22 @@ export function ClusterTopologyGraph({
             HISTORY
           </text>
 
-          {/* postman -> postbox (OFFLINE 垂直直线) */}
+          {/* postmaster -> postoffice (:5149 在线直推，正交直角 U 形回路) */}
           <path
-            d="M 846 300 V 350"
+            d="M 510 300 V 324 H 305 V 300"
             fill="none"
-            stroke={flowActive("postman", "postbox") ? "#58a6ff" : "#484f58"}
-            strokeWidth="1.6"
-            strokeDasharray="5 4"
-            className={flowActive("postman", "postbox") ? "ops-flow-line" : ""}
-            markerEnd={flowActive("postman", "postbox") ? "url(#arrow-blue)" : "url(#arrow-muted)"}
-          />
-          <text x="883" y="330" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
-            OFFLINE
-          </text>
-
-          {/* postman -> postoffice (:5149 在线直推，正交直角 U 形回路) */}
-          <path
-            d="M 792 300 V 324 H 305 V 300"
-            fill="none"
-            stroke={flowActive("postman", "postoffice") ? "#3fb950" : "#484f58"}
+            stroke={flowActive("postmaster", "postoffice") ? "#3fb950" : "#484f58"}
             strokeWidth="1.7"
             strokeDasharray="5 4"
             strokeLinejoin="miter"
-            className={flowActive("postman", "postoffice") ? "ops-flow-line" : ""}
-            markerEnd={flowActive("postman", "postoffice") ? "url(#arrow-green)" : "url(#arrow-muted)"}
+            className={flowActive("postmaster", "postoffice") ? "ops-flow-line" : ""}
+            markerEnd={flowActive("postmaster", "postoffice") ? "url(#arrow-green)" : "url(#arrow-muted)"}
           />
           <text x="386" y="340" textAnchor="middle" fill="#3fb950" fontSize="9.5" fontFamily="monospace">
             {directPushLabel}
           </text>
 
-          {/* ==================== 7 个服务模块卡片 ==================== */}
+          {/* ==================== 6 个服务模块卡片 ==================== */}
           {MODULE_SPECS.map((spec) => {
             const st = moduleState[spec.key];
             const total = st?.instances.length ?? 0;

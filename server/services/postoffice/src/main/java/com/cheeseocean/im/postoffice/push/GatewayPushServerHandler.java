@@ -224,7 +224,7 @@ public class GatewayPushServerHandler extends SimpleChannelInboundHandler<ByteBu
         if (status == GatewayPushStatus.NO_CONN
                 && lifecycleStateProvider != null
                 && lifecycleStateProvider.isDrainingOrStopping()) {
-            // 排空期间目标连接可能已迁往新网关，返回可重试 REJECTED 引导 postman 重查最新路由。
+            // 排空期间目标连接可能已迁往新网关，返回可重试 REJECTED 引导 postmaster 重查最新路由。
             return GatewayPushStatus.REJECTED;
         }
         return status;

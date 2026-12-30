@@ -1,6 +1,5 @@
 package com.cheeseocean.im.postmaster.listener;
 
-import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.event.GroupFanoutEvent;
 import com.cheeseocean.im.common.api.group.GroupFanoutReceivePermissionResult;
@@ -14,22 +13,20 @@ import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
-import com.cheeseocean.im.common.core.store.fanout.GroupFanoutJobStore;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 
 /**
  * 普通群写扩散 worker，隔离成员枚举与 O(成员数) 投递对 ingress consumer 的阻塞。
@@ -47,17 +44,10 @@ public class GroupFanoutEventListener {
     private final GroupFanoutPlanner planner;
     private final MessageProducer messageProducer;
     private final ConversationStateStore conversationStateStore;
-    private final ConversationViewReadyCoordinator viewReadyCoordinator;
-    private final UserMaxSeqPersistenceWriter persistenceWriter;
-    private final GroupFanoutJobStore fanoutJobStore;
     private final int memberPageSize;
-    private final long jobLeaseMillis;
     // (groupId, membershipVersion, cursor, pageSize) 对应不可变成员快照，进程内短 TTL 缓存无脏读风险。
     private final BoundedLocalCache<String, GroupMemberPage> memberPageCache =
             new BoundedLocalCache<>(MEMBER_PAGE_CACHE_MAX_ENTRIES);
-
-    @DubboReference(check = false, retries = 0)
-    private ConversationService conversationService;
 
     /**
      * Spring 主注入构造器。
@@ -69,49 +59,14 @@ public class GroupFanoutEventListener {
             GroupFanoutPlanner planner,
             MessageProducer messageProducer,
             ConversationStateStore conversationStateStore,
-            ConversationViewReadyCoordinator viewReadyCoordinator,
-            UserMaxSeqPersistenceWriter persistenceWriter,
-            GroupFanoutJobStore fanoutJobStore,
             @Value("${cheeseim.delivery.group-fanout.member-page-size:500}")
-            int memberPageSize,
-            @Value("${cheeseim.delivery.group-fanout.job-lease-seconds:60}")
-            long jobLeaseSeconds) {
+            int memberPageSize) {
         this.objectMapper = objectMapper;
         this.groupMembershipFacade = groupMembershipFacade;
         this.planner = planner;
         this.messageProducer = messageProducer;
         this.conversationStateStore = conversationStateStore;
-        this.viewReadyCoordinator = viewReadyCoordinator;
-        this.persistenceWriter = persistenceWriter;
-        this.fanoutJobStore = fanoutJobStore;
         this.memberPageSize = Math.min(2_000, Math.max(planner.batchSize(), memberPageSize));
-        this.jobLeaseMillis = Math.min(60L, Math.max(10L, jobLeaseSeconds)) * 1_000L;
-    }
-
-    /**
-     * 兼容未显式装配 {@link ConversationViewReadyCoordinator} 的测试构造器。
-     */
-    public GroupFanoutEventListener(
-            ObjectMapper objectMapper,
-            GroupMembershipFacade groupMembershipFacade,
-            GroupFanoutPlanner planner,
-            MessageProducer messageProducer,
-            ConversationStateStore conversationStateStore,
-            UserMaxSeqPersistenceWriter persistenceWriter,
-            GroupFanoutJobStore fanoutJobStore,
-            int memberPageSize,
-            long jobLeaseSeconds) {
-        this(
-                objectMapper,
-                groupMembershipFacade,
-                planner,
-                messageProducer,
-                conversationStateStore,
-                new ConversationViewReadyCoordinator(conversationStateStore),
-                persistenceWriter,
-                fanoutJobStore,
-                memberPageSize,
-                jobLeaseSeconds);
     }
 
     @QueueListener(
@@ -119,19 +74,40 @@ public class GroupFanoutEventListener {
             group = "postmaster-group-fanout",
             batch = true,
             batchSize = 32,
-            batchIntervalMs = 5,
+            batchIntervalMs = 15,
             groupByKey = false)
     public void onBatch(List<byte[]> payloads) {
         if (payloads == null || payloads.isEmpty()) {
             return;
         }
+        Map<FanoutMergeKey, MergedGroupBatch> mergedByGroup = new LinkedHashMap<>();
         for (int i = 0; i < payloads.size(); i++) {
+            GroupFanoutEvent event;
             try {
-                onMessage(payloads.get(i));
+                event = objectMapper.readValue(payloads.get(i), GroupFanoutEvent.class);
+                validateEvent(event);
+            } catch (BatchMessageProcessingException exception) {
+                throw exception;
+            } catch (Exception exception) {
+                throw new BatchMessageProcessingException(i, SafeLogSanitizer.exceptionSummary(exception), exception);
+            }
+            FanoutMergeKey key = new FanoutMergeKey(
+                    event.getGroupId(), event.getConversationId(), event.getMembershipVersion());
+            int index = i;
+            MergedGroupBatch batch = mergedByGroup.computeIfAbsent(
+                    key, ignored -> new MergedGroupBatch(index, event));
+            batch.addMessages(event.getMessages());
+        }
+        for (MergedGroupBatch batch : mergedByGroup.values()) {
+            long startedAt = ImMetrics.startTimer();
+            try {
+                handle(batch.toEvent());
+                ImMetrics.messageStageLatency(OpsConstants.STAGE_GROUP_FANOUT, System.nanoTime() - startedAt);
             } catch (BatchMessageProcessingException exception) {
                 throw exception;
             } catch (RuntimeException exception) {
-                throw new BatchMessageProcessingException(i, SafeLogSanitizer.exceptionSummary(exception), exception);
+                throw new BatchMessageProcessingException(
+                        batch.firstIndex, SafeLogSanitizer.exceptionSummary(exception), exception);
             }
         }
     }
@@ -148,147 +124,88 @@ public class GroupFanoutEventListener {
         }
     }
 
-    void handle(GroupFanoutEvent event) {
+    private void validateEvent(GroupFanoutEvent event) {
         List<Message> messages = event == null ? List.of() : event.getMessages();
         if (event == null || event.getJobId() == null || event.getJobId().isBlank()
                 || event.getGroupId() == null || event.getGroupId().isBlank() || messages.isEmpty()) {
             throw new IllegalArgumentException("Group fanout identity and messages are required");
         }
-        long minSeq = messages.stream().mapToLong(Message::getSeq).min().orElseThrow();
-        long maxSeq = messages.stream().mapToLong(Message::getSeq).max().orElseThrow();
         if (event.getMembershipVersion() <= 0L) {
             throw new IllegalStateException(
                     "Group membership version is required: jobId=" + event.getJobId());
         }
-        String targetViewReadyValue = ConversationStateStore.groupViewReadyValue(event.getMembershipVersion());
-        ConversationViewReadyCoordinator.ProbeClaimResult expectedViewReadyClaim = event.isCreateConversation()
-                ? viewReadyCoordinator.resolveGroupExpectedReadyToken(event.getConversationId())
-                : null;
-        GroupMemberPage firstPage = loadMemberPageCached(
-                event.getGroupId(),
-                event.getMembershipVersion(),
-                Long.MIN_VALUE,
-                "",
-                "",
-                memberPageSize);
-        if (firstPage == null || !firstPage.isHasMore()) {
-            boolean pageReady = processPage(event, messages, minSeq, maxSeq, event.getMembershipVersion(), firstPage);
-            if (event.isCreateConversation() && pageReady) {
-                viewReadyCoordinator.markGroupViewReadySafely(
-                        event.getConversationId(), expectedViewReadyClaim, targetViewReadyValue);
-            }
-            return;
-        }
-        processMultiPageJob(event, messages, minSeq, maxSeq, firstPage, expectedViewReadyClaim);
     }
 
-    /**
-     * 多页普通群写扩散持久化作业循环：租约认领 → 游标分页推进与检查点 → 全部完成后标记就绪；
-     * 异常退出时仅释放当前 owner 持有且代次匹配的租约。
-     */
-    private void processMultiPageJob(
-            GroupFanoutEvent event,
-            List<Message> messages,
-            long minSeq,
-            long maxSeq,
-            GroupMemberPage firstPage,
-            ConversationViewReadyCoordinator.ProbeClaimResult expectedViewReadyClaim) {
-        String ownerToken = UUID.randomUUID().toString();
-        GroupFanoutJobStore.Claim claim =
-                claimWithWait(event.getJobId(), event.getMembershipVersion(), ownerToken);
-        if (claim.status() == GroupFanoutJobStore.ClaimStatus.COMPLETED) {
-            return;
+    private record FanoutMergeKey(String groupId, String conversationId, long membershipVersion) {
+    }
+
+    private static final class MergedGroupBatch {
+        private final int firstIndex;
+        private final GroupFanoutEvent firstEvent;
+        private final List<Message> messages = new ArrayList<>();
+        private int eventCount;
+
+        private MergedGroupBatch(int firstIndex, GroupFanoutEvent firstEvent) {
+            this.firstIndex = firstIndex;
+            this.firstEvent = firstEvent;
         }
-        if (claim.status() != GroupFanoutJobStore.ClaimStatus.ACQUIRED) {
-            throw new IllegalStateException("Group fanout job lease is busy: " + event.getJobId());
+
+        private void addMessages(List<Message> batchMessages) {
+            this.messages.addAll(batchMessages);
+            this.eventCount++;
         }
-        if (claim.membershipVersion() <= 0L) {
-            throw new IllegalStateException(
-                    "Group fanout job has no persisted membership version: " + event.getJobId());
-        }
-        String claimReadyValue = ConversationStateStore.groupViewReadyValue(claim.membershipVersion());
-        try {
-            long afterJoinedVersion = claim.joinedVersion();
-            String afterUserId = claim.userId();
-            String afterEpochId = claim.epochId();
-            GroupMemberPage prefetchedPage =
-                    claim.membershipVersion() == event.getMembershipVersion()
-                            && afterJoinedVersion == Long.MIN_VALUE
-                            && nullSafe(afterUserId).isEmpty()
-                            && nullSafe(afterEpochId).isEmpty()
-                            ? firstPage
-                            : null;
-            boolean startedFromBeginning = prefetchedPage != null;
-            boolean allPagesReady = true;
-            while (true) {
-                GroupMemberPage page = prefetchedPage;
-                prefetchedPage = null;
-                if (page == null) {
-                    page = loadMemberPageCached(
-                            event.getGroupId(),
-                            claim.membershipVersion(),
-                            afterJoinedVersion,
-                            afterUserId,
-                            afterEpochId,
-                            memberPageSize);
-                }
-                List<String> members = page == null ? List.of() : page.getUserIds();
-                if (members.isEmpty()) {
-                    if (page != null && page.isHasMore()) {
-                        throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
-                    }
-                    requireCompleted(event.getJobId(), ownerToken, claim.generation());
-                    if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
-                        viewReadyCoordinator.markGroupViewReadySafely(
-                                event.getConversationId(), expectedViewReadyClaim, claimReadyValue);
-                    }
-                    return;
-                }
-                allPagesReady &= processPage(event, messages, minSeq, maxSeq, claim.membershipVersion(), page);
-                if (!page.isHasMore()) {
-                    requireCompleted(event.getJobId(), ownerToken, claim.generation());
-                    if (event.isCreateConversation() && startedFromBeginning && allPagesReady) {
-                        viewReadyCoordinator.markGroupViewReadySafely(
-                                event.getConversationId(), expectedViewReadyClaim, claimReadyValue);
-                    }
-                    return;
-                }
-                if (!cursorAdvanced(
-                        afterJoinedVersion,
-                        afterUserId,
-                        afterEpochId,
-                        page.getNextJoinedVersion(),
-                        page.getNextUserId(),
-                        page.getNextEpochId())) {
-                    throw new IllegalStateException("Group member cursor did not advance");
-                }
-                boolean checkpointed = fanoutJobStore.checkpoint(
-                        event.getJobId(),
-                        ownerToken,
-                        claim.generation(),
-                        page.getNextJoinedVersion(),
-                        page.getNextUserId(),
-                        page.getNextEpochId(),
-                        System.currentTimeMillis() + jobLeaseMillis);
-                if (!checkpointed) {
-                    throw new IllegalStateException(
-                            "Group fanout job lost lease before checkpoint: " + event.getJobId());
-                }
-                afterJoinedVersion = page.getNextJoinedVersion();
-                afterUserId = page.getNextUserId();
-                afterEpochId = page.getNextEpochId();
+
+        private GroupFanoutEvent toEvent() {
+            if (eventCount == 1) {
+                return firstEvent;
             }
-        } catch (RuntimeException exception) {
-            fanoutJobStore.release(event.getJobId(), ownerToken, claim.generation());
-            throw exception;
+            GroupFanoutEvent merged = new GroupFanoutEvent();
+            merged.setJobId(firstEvent.getJobId());
+            merged.setGroupId(firstEvent.getGroupId());
+            merged.setConversationId(firstEvent.getConversationId());
+            merged.setMembershipVersion(firstEvent.getMembershipVersion());
+            merged.setMessages(messages);
+            return merged;
         }
     }
 
-    private boolean processPage(
+    void handle(GroupFanoutEvent event) {
+        validateEvent(event);
+        List<Message> messages = event.getMessages();
+        long afterJoinedVersion = Long.MIN_VALUE;
+        String afterUserId = "";
+        String afterEpochId = "";
+        // 普通群成员上限 500 人且默认 memberPageSize=500，单次消费内按内存游标顺序拉齐全部页；失败直接抛异常由 Kafka 容器重试。
+        while (true) {
+            GroupMemberPage page = loadMemberPageCached(
+                    event.getGroupId(),
+                    event.getMembershipVersion(),
+                    afterJoinedVersion,
+                    afterUserId,
+                    afterEpochId,
+                    memberPageSize);
+            processPage(event, messages, event.getMembershipVersion(), page);
+            if (page == null || !page.isHasMore()) {
+                return;
+            }
+            if (!cursorAdvanced(
+                    afterJoinedVersion,
+                    afterUserId,
+                    afterEpochId,
+                    page.getNextJoinedVersion(),
+                    page.getNextUserId(),
+                    page.getNextEpochId())) {
+                throw new IllegalStateException("Group member cursor did not advance");
+            }
+            afterJoinedVersion = page.getNextJoinedVersion();
+            afterUserId = page.getNextUserId();
+            afterEpochId = page.getNextEpochId();
+        }
+    }
+
+    private void processPage(
             GroupFanoutEvent event,
             List<Message> messages,
-            long minSeq,
-            long maxSeq,
             long pageMembershipVersion,
             GroupMemberPage page) {
         List<String> members = page == null ? List.of() : page.getUserIds();
@@ -296,7 +213,7 @@ public class GroupFanoutEventListener {
             if (page != null && page.isHasMore()) {
                 throw new IllegalStateException("Group member page cannot be empty when hasMore=true");
             }
-            return false;
+            return;
         }
         // 取消息原成员版本页与当前群成员授权的交集：剔除已退群/解散成员，严禁扩大到后续新入群成员。
         GroupFanoutReceivePermissionResult permissionResult =
@@ -307,7 +224,7 @@ public class GroupFanoutEventListener {
                     "Group authorization provider returned incomplete result: groupId=" + event.getGroupId());
         }
         if (permissionResult.getCurrentMembershipVersion() <= 0L) {
-            return false;
+            return;
         }
         Set<String> authorizedIds = new HashSet<>(permissionResult.getAuthorizedMemberIds());
         List<String> authorizedMembers = members.stream()
@@ -315,84 +232,22 @@ public class GroupFanoutEventListener {
                 .filter(authorizedIds::contains)
                 .toList();
         if (authorizedMembers.isEmpty()) {
-            return false;
-        }
-        boolean pageReady = true;
-        if (event.isCreateConversation()) {
-            if (conversationService == null) {
-                throw new IllegalStateException("ConversationService is unavailable for group conversation creation");
-            }
-            pageReady = conversationService.ensureGroupChatConversations(
-                    event.getGroupId(), event.getConversationId(), authorizedMembers, maxSeq);
+            return;
         }
         for (List<String> batch : planner.partition(authorizedMembers)) {
-            fanoutBatch(event, messages, minSeq, maxSeq, batch);
-        }
-        return pageReady
-                && permissionResult.getCurrentMembershipVersion() == pageMembershipVersion
-                && authorizedMembers.size() == members.size();
-    }
-
-    private GroupFanoutJobStore.Claim claimWithWait(
-            String jobId,
-            long membershipVersion,
-            String ownerToken) {
-        // 单次消费线程内等待租约上限收敛至 3s，避免批量内多条 BUSY 任务串联阻塞超过 max.poll.interval.ms。
-        long waitDeadline = System.currentTimeMillis() + Math.min(jobLeaseMillis, 3_000L);
-        while (true) {
-            long now = System.currentTimeMillis();
-            GroupFanoutJobStore.Claim claim =
-                    fanoutJobStore.claim(
-                            jobId, membershipVersion, ownerToken, now, jobLeaseMillis);
-            if (claim.status() != GroupFanoutJobStore.ClaimStatus.BUSY) {
-                return claim;
-            }
-            long remaining = Math.min(waitDeadline, claim.leaseUntil()) - now;
-            if (remaining <= 0L) {
-                return claim;
-            }
-            try {
-                Thread.sleep(Math.min(500L, remaining));
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting for fanout job lease", exception);
-            }
-        }
-    }
-
-    private void requireCompleted(String jobId, String ownerToken, long generation) {
-        if (!fanoutJobStore.complete(jobId, ownerToken, generation, System.currentTimeMillis())) {
-            throw new IllegalStateException("Group fanout job lost lease before completion: " + jobId);
+            fanoutBatch(event, messages, batch);
         }
     }
 
     private void fanoutBatch(
             GroupFanoutEvent event,
             List<Message> messages,
-            long minSeq,
-            long maxSeq,
             List<String> batch) {
         List<KeyedMessage<String>> targets = new ArrayList<>(batch.size());
-        List<ConversationStateStore.UserMaxSeqAdvance> advances = new ArrayList<>(batch.size());
         for (String memberId : batch) {
             targets.add(new KeyedMessage<>(planner.deliveryKey(event.getGroupId(), memberId), memberId));
-            List<Long> unreadSeqs = messages.stream()
-                    .filter(message -> message != null
-                            && !memberId.equals(message.getSenderId())
-                            && (message.getOptions() == null
-                            || !Boolean.FALSE.equals(message.getOptions().getNeedUnreadCount())))
-                    .map(Message::getSeq)
-                    .sorted()
-                    .toList();
-            advances.add(new ConversationStateStore.UserMaxSeqAdvance(
-                    memberId, event.getConversationId(), maxSeq, minSeq, unreadSeqs));
         }
-        // 先整批推进成员热 maxSeq 与未读增量，再发布 DELIVERY，避免极快投递下客户端回执跑赢 uc:max 更新。
-        conversationStateStore.advanceUserMaxSeqBatch(advances);
         messageProducer.publishForTargets(messages, targets);
-        for (String memberId : batch) {
-            persistenceWriter.enqueue(memberId, event.getConversationId(), maxSeq);
-        }
     }
 
     private boolean cursorAdvanced(

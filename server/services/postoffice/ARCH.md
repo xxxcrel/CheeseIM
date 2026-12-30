@@ -33,17 +33,16 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | `ConnectionManager` / `LocalConnectionRegistry` | `connection/ConnectionManager.java`<br>`connection/LocalConnectionRegistry.java` | `LocalConnectionRegistry` 持纯内存连接索引、节点连接配额与分片锁；`ConnectionManager` 编排连接认证提升、全局登录租约与跨节点异步驱逐、在线路由同步及下行写入 |
 | `OnlineRouteService` / `RedisOnlineRouteService` | `common-core` port + `infra-state` (`route/RedisOnlineRouteService.java`) | 在线路由注册/批量刷新/踢下线（**Lua 原子脚本** + `RedisClusterSafeBatchExecutor` 集群安全 `EVALSHA` 批刷） |
 | `OnlineDispatcherImpl` | `delivery/OnlineDispatcherImpl.java` | Dubbo/本地投递入口，仅执行本节点本地 dispatch；配合 `LocalDeliveryDedupStore` 执行进程内有界原子投递去重（零 Redis 访问） |
-| `DeliveryWriteFinalizer` | `delivery/DeliveryWriteFinalizer.java` | 所有延迟写入回执的去重终态 commit/abort 统一在有界专用线程池收口，禁止阻塞公网 Netty EventLoop |
 | `LocalKickoffExecutor` | `kickoff/LocalKickoffExecutor.java` | 本节点踢线唯一执行器（精确 connectionId + generation 围栏、device/session/user 范围匹配与强制下线通知） |
 | `KickoffCommandServiceImpl` | `kickoff/KickoffCommandServiceImpl.java` | Dubbo 踢下线接口，本节点走 `LocalKickoffExecutor`，跨节点经 `NodeCommandPublisher` 通过 `GatewayPushTransport.pushKickoff` 直推目标网关 |
 | `HeartbeatMessageHandler` | `handler/HeartbeatMessageHandler.java` | 心跳处理 |
 | `ChatReadMessageHandler` | `handler/ChatReadMessageHandler.java` | 唯一已读命令入口：认证、payload 校验、调用共享 readSeq 状态服务并返回 typed ACK |
-| `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 设备送达高水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
+| `ChatDeliveryMessageHandler` | `handler/ChatDeliveryMessageHandler.java` | 单聊账号送达水位入口：校验当前 device、调用 `DeliveryStateService`，不接受网关 write 结果冒充 ACK |
 | `ChatTypingMessageHandler` | `handler/ChatTypingMessageHandler.java` | 输入中命令入口：认证、payload 校验、调用短 TTL `TypingStateService`；不进入普通消息链路 |
 | `BusinessMessageExecutor` | `server/BusinessMessageExecutor.java` | 强序命令（AUTH/CHAT_SEND/CHAT_REVOKE）走 connection hash 单线程分片队列保序；送达/已读/输入态走独立 `statusExecutor` 并发池隔离同步状态 RPC，满载均返回 `ErrorCode.SERVICE_UNAVAILABLE(1902)` |
 | `AuthAdmissionLimiter` | `connection/AuthAdmissionLimiter.java` | 单节点 AUTH 令牌桶准入限流器（cluster 默认 5000/s），重连风暴下先于 `ImTokenAuthenticator.authenticate` 返回 `ErrorCode.RATE_LIMITED(1006)` 并关闭连接 |
 | `ChatRevokeMessageHandler` | `handler/ChatRevokeMessageHandler.java` | typed 撤回入口：认证、调用 `MessageMutationService`、返回 ACK 并触发在线通知 |
-| `ControlNotificationDispatcher` | **在 postman** | 已读、撤回与输入中均经共享控制通知契约按 `gatewayNode` 跨节点投递；可靠补偿由 postman outbox scheduler 执行 |
+| `ControlNotificationDispatcher` | `postmaster` | 按 `gatewayNode` 尽力直推在线控制通知，已读和撤回可从快照与变更接口恢复 |
 | `TcpEnvelopeEncoder` / `Decoder` | `codec/` | Protobuf wire 编解码 |
 
 ## 3. 路由表契约
@@ -63,7 +62,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
 - 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、`cleanup-queue-capacity=50000`（cluster 默认 `120000`）
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均采用 Murmur3 确定性抖动并按 500 条分片批量刷写 Redis，集群默认配置 4 线程 `spring.task.scheduling.pool.size` 避免单线程互相阻塞
-- `OnlineDispatcherImpl` 只做本地连接查找；跨节点命中由 postman 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
+- `OnlineDispatcherImpl` 只做本地连接查找；跨节点命中由 postmaster 按 `gatewayNode` 分组经 `NettyGatewayPushTransport` 直连目标 `GatewayPushServer` 保证
 
 ## 4. 多端登录策略
 
@@ -113,7 +112,7 @@ RENEW/RELEASE 必须携带 connectionId + generation。节点每 60 秒主动批
 
 本模块确定性验证：`ConnectionBindServiceTest` 使用真实管理器锁与 mock route/lease，覆盖 RPC 晚返回、
 同 ID 替换实例、非活跃状态、提升先于移除及重复 AUTH；`CommandSessionValidationTest` 使用真实守卫覆盖
-五类无心跳命令的租约复用、到期 invalid/RPC 失败、跨命令单飞及心跳回归，无真实 Redis/Mongo 连接。
+五类无心跳命令的租约复用、到期 invalid/RPC 失败、跨命令单飞及心跳回归，无真实 Redis/PostgreSQL 连接。
 
 边界：生命周期锁将本地提升与移除串行化，不构成 route/全局 lease/kickoff 的分布式事务。若提升先通过
 活跃检查并取得全局 lease，之后才断线，已有全局替换决策仍沿用现有策略；中间件故障下的释放依赖既有
@@ -129,12 +128,12 @@ fencing/TTL。租约内仍存在最长一个复核间隔的撤销窗口，主动
   - 租约 TTL 默认 30 秒（`cheeseim.delivery.dedup.claim-ttl-seconds`），送达终态 TTL 默认 600 秒（`cheeseim.delivery.dedup.ttl-seconds`）
 - `ConnectionManager.writeMessageToConnection` 返回真实 `ChannelFuture`；只有 future 成功后才能 commit，失败必须 abort
 - 单次 dispatch 的全部连接共用一个总等待期限（默认 100ms），不会按设备数线性放大超时
-- 超时返回 `WRITE_PENDING`，由 `DeliveryWriteFinalizer` 在 Netty EventLoop 之外异步提交/释放；线程数和队列均有界，过载时依赖 claim TTL 恢复
+- 超时返回 `WRITE_PENDING`，并在 `ChannelFutureListener` 回调内直接提交/释放内存态 `LocalDeliveryDedupStore`；`AtomicBoolean` 保障超时与回调互斥，过载或进程崩溃依赖 claim TTL 恢复
 - 测试环境不注入 `DeliveryDedupStore` 时走 NO-OP 放行，由测试用例自行断言期望的推送次数
 
 ## 7. 改动评估 checklist
 
 - [ ] 改 `ConnectionManager` 数据结构会同时影响 dispatch / heartbeat / kick 三条链路
-- [ ] 改路由表结构需同步 postman 的 `OnlineDispatcher` 调用
+- [ ] 改路由表结构需同步 postmaster 的 `OnlineDispatcher` 调用
 - [ ] 改 Protobuf envelope 需评估 sdks/go + CheeseBox 客户端
-- [ ] 新增投递结果必须进入 `DispatchResultCode`，禁止在 postoffice/postman 复制字符串分类
+- [ ] 新增投递结果必须进入 `DispatchResultCode`，禁止在 postoffice/postmaster 复制字符串分类

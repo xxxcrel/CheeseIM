@@ -20,7 +20,6 @@ public class GroupFanoutEvent implements Serializable {
     private String jobId;
     private String groupId;
     private String conversationId;
-    private boolean createConversation;
     /**
      * 权限校验阶段读取到的成员关系版本；worker 按此版本读取不可变 epoch 快照。
      */

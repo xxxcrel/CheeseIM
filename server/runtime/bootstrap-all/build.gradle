@@ -10,7 +10,6 @@ dependencies {
     implementation project(':postdepot')
     implementation project(':postoffice')
     implementation project(':postman')
-    implementation project(':postbox')
     implementation project(':postmaster')
     runtimeOnly project(':ops-agent')
     implementation 'org.springframework.boot:spring-boot-starter'

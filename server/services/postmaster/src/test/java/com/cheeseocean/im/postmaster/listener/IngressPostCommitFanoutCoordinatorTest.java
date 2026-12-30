@@ -45,9 +45,9 @@ class IngressPostCommitFanoutCoordinatorTest {
         List<KeyedMessage<GroupFanoutEvent>> target = new ArrayList<>();
         Message msg = groupMessage("srv-1", "crew", 10L);
         coordinator.collectGroupFanoutJobs(target, null, "g:crew", List.of(msg),
-                GroupTypeEnum.NORMAL_GROUP, 1L, true);
+                GroupTypeEnum.NORMAL_GROUP, 1L);
         coordinator.collectGroupFanoutJobs(target, "   ", "g:crew", List.of(msg),
-                GroupTypeEnum.SUPER_GROUP, 1L, false);
+                GroupTypeEnum.SUPER_GROUP, 1L);
 
         assertTrue(target.isEmpty());
         verifyNoInteractions(planner, nudgeService, producer);
@@ -63,7 +63,7 @@ class IngressPostCommitFanoutCoordinatorTest {
         List<KeyedMessage<GroupFanoutEvent>> target = new ArrayList<>();
 
         assertThrows(IllegalStateException.class, () -> coordinator.collectGroupFanoutJobs(
-                target, "crew", "g:crew", List.of(msg), GroupTypeEnum.NORMAL_GROUP, 0L, false));
+                target, "crew", "g:crew", List.of(msg), GroupTypeEnum.NORMAL_GROUP, 0L));
         assertTrue(target.isEmpty());
     }
 
@@ -80,13 +80,12 @@ class IngressPostCommitFanoutCoordinatorTest {
 
         List<KeyedMessage<GroupFanoutEvent>> target = new ArrayList<>();
         coordinator.collectGroupFanoutJobs(
-                target, "crew", "g:crew", List.of(m1, m2, m3), GroupTypeEnum.NORMAL_GROUP, 7L, true);
+                target, "crew", "g:crew", List.of(m1, m2, m3), GroupTypeEnum.NORMAL_GROUP, 7L);
 
         assertEquals(2, target.size());
         assertEquals("g:crew", target.get(0).key());
         assertEquals("g:crew", target.get(1).key());
         assertEquals(7L, target.get(0).payload().getMembershipVersion());
-        assertTrue(target.get(0).payload().isCreateConversation());
         assertEquals(2, target.get(0).payload().getMessages().size());
         assertEquals(1, target.get(1).payload().getMessages().size());
 
@@ -113,7 +112,7 @@ class IngressPostCommitFanoutCoordinatorTest {
         Message m3 = groupMessage("srv-3", "super", null);
 
         coordinator.collectGroupFanoutJobs(
-                target, "super", "g:super", List.of(m1, m2, m3), GroupTypeEnum.SUPER_GROUP, 9L, false);
+                target, "super", "g:super", List.of(m1, m2, m3), GroupTypeEnum.SUPER_GROUP, 9L);
 
         assertTrue(target.isEmpty());
         verify(nudgeService).nudgeIfDue("super", "g:super", 25L, 9L);

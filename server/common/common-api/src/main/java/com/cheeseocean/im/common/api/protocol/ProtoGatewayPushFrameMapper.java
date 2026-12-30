@@ -18,7 +18,7 @@ import java.util.List;
 /**
  * 服务端内部直连推流帧 {@link GatewayPushFrame} 与二进制 Protobuf 模型之间的无损编解码器。
  *
- * <p>仅用于 {@code postman} / {@code postoffice} 间 {@code :5149} 内部通道，消除热路径 JSON 序列化开销。</p>
+ * <p>仅用于 {@code postmaster} / {@code postoffice} 间 {@code :5149} 内部通道，消除热路径 JSON 序列化开销。</p>
  *
  * @author xxxcrel
  */

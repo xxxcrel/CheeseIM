@@ -8,16 +8,15 @@
 
 `QueueAdapter` 屏蔽底层传输差异，通过 `cheeseim.queue.type` 切换：
 - **`chronicle`（默认，仅单机 `all-in-one`）**：本地 8 分片文件队列，经 `HashMix.shardIndex` 按 key 路由 + `LockSupport` 唤醒，零外部依赖，禁止生产使用。
-- **`kafka`（集群生产）**：统一声明 4 个业务主主题与 4 个 `.DLT` 死信主题（共 8 个 topic），`profiles/cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
+- **`kafka`（集群生产）**：统一声明 3 个业务主主题与 3 个 `.DLT` 死信主题（共 6 个 topic），`profiles/cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
 
 | 主主题 | 集群默认分区 | 分区 Key 策略 | 载荷格式 | 消费组 / 批大小 / 集群并发 |
 | --- | ---: | --- | --- | --- |
 | `ingress` | 64 | `buildIngressPartitionKey` 按规范会话 ID 分区，瞬时消息缺少规范键时回退 `buildQueueKey` | Protobuf | `postmaster-ingress` / 500 / 8 |
 | `group-fanout` | 64 | `g:{groupId}` | JSON（上限 768 KiB） | `postmaster-group-fanout` / 32 / 8 |
-| `delivery` | 128 | 单聊会话键；群聊 `g:{groupId}:{memberId}` | Protobuf | `push-delivery` / 200 / 8 |
 | `offlinepush` | 64 | `userId` | Protobuf | `push-offline` / 100 / 8 |
 
-- **副本与分区对齐**：单副本消费线程为 `concurrency=8`，因此 `postmaster`/`postbox` 在 64 分区下 HPA 上限对齐为 `8` Pod，`postman` 在 128 分区下对齐为 `16` Pod；进一步水平扩容前需先同步扩 Kafka 分区。
+- **副本与分区对齐**：单副本消费线程为 `concurrency=8`，因此 `postmaster`/`postman` 在 64 分区下 HPA 上限对齐为 `8` Pod；进一步水平扩容前需先同步扩 Kafka 分区。
 - **`ops-cli` 对齐**：`application-ops.yml` 显式同步 `64/128` 主题分区覆盖，确保生产集群运行 DLT 查询/redrive 时通过启动契约校验。
 
 ### 分区扩容约束（`INGRESS` 禁止在线直接扩分区）

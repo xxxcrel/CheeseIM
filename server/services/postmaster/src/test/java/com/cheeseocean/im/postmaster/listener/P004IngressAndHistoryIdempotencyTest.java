@@ -18,11 +18,11 @@ import com.cheeseocean.im.common.core.queue.KeyedMessage;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.MessageSendFingerprint;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.postmaster.delivery.OnlineDeliveryDispatcher;
 import com.cheeseocean.im.postmaster.sender.MessageProducer;
 import com.cheeseocean.im.postmaster.service.DefaultMessagePolicyEngine;
 import com.cheeseocean.im.postmaster.service.GroupFanoutPlanner;
 import com.cheeseocean.im.postmaster.service.GroupMembershipFacade;
-import com.cheeseocean.im.postmaster.service.UserMaxSeqPersistenceWriter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -57,7 +57,6 @@ class P004IngressAndHistoryIdempotencyTest {
     void freshSendTimeReplayAfterRedisLossShouldRecoverPersistedSeqWithoutAllocatingSecondSeq() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
 
         String serverMsgId = "msg_stable_901";
@@ -66,12 +65,11 @@ class P004IngressAndHistoryIdempotencyTest {
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -92,17 +90,15 @@ class P004IngressAndHistoryIdempotencyTest {
     void sameContentRetryWithNewerSendTimeAndChangedOfflinePushShouldNotTriggerFalseConflict() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -127,17 +123,15 @@ class P004IngressAndHistoryIdempotencyTest {
     @Test
     void conflictingContentAfterRedisExpiryShouldRollbackBatchFinishHealthyPrefixAndIsolateConflict() {
         QueueAdapter queue = mock(QueueAdapter.class);
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         List<Message> delivered = new ArrayList<>();
         doAnswer(inv -> {
-            List<KeyedMessage<byte[]>> batch = inv.getArgument(1);
-            for (KeyedMessage<byte[]> item : batch) {
-                delivered.add(QueueMessageMapper.parse(item.payload()));
-            }
+            List<Message> batch = inv.getArgument(0);
+            delivered.addAll(batch);
             return null;
-        }).when(queue).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        }).when(deliveryDispatcher).deliverBatchAsync(anyList());
 
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
 
         String conflictId = "msg_conflict_after_ttl";
@@ -146,12 +140,11 @@ class P004IngressAndHistoryIdempotencyTest {
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 true);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -186,14 +179,14 @@ class P004IngressAndHistoryIdempotencyTest {
                 .thenThrow(new HistoryIntegrityException(0, "s:OK:0", "cli-ok-0", "corrupt slot/mapping"))
                 .thenThrow(new IllegalStateException("database connection pool exhausted"));
 
+        OnlineDeliveryDispatcher deliveryDispatcher = mock(OnlineDeliveryDispatcher.class);
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), deliveryDispatcher, 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 mock(ConversationStateStore.class),
-                mock(UserMaxSeqPersistenceWriter.class),
                 historyRepo,
                 true);
 
@@ -208,14 +201,13 @@ class P004IngressAndHistoryIdempotencyTest {
                 () -> listener.onMessage(List.of(ok0)));
         assertNull(BatchMessageProcessingException.unwrap(dbEx));
         assertEquals("database connection pool exhausted", dbEx.getMessage());
-        verify(queue, never()).sendBatch(eq(TopicNames.DELIVERY), anyList());
+        verify(deliveryDispatcher, never()).deliverBatchAsync(anyList());
     }
 
     @Test
     void adminRedriveWithDifferentServerMsgIdButSameBusinessIdentityShouldRecoverOriginalIdentityAndSeq() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
 
         historyRepo.seedPersisted("s:A:B", 77L,
@@ -223,12 +215,11 @@ class P004IngressAndHistoryIdempotencyTest {
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));
@@ -247,17 +238,15 @@ class P004IngressAndHistoryIdempotencyTest {
     void retryingSamePersistentMessage100TimesShouldProduceSingleHistoryRecordSingleSeqAndSingleMapping() {
         QueueAdapter queue = mock(QueueAdapter.class);
         ConversationStateStore state = mock(ConversationStateStore.class);
-        UserMaxSeqPersistenceWriter writer = mock(UserMaxSeqPersistenceWriter.class);
         InMemoryHistoryCommitRepo historyRepo = new InMemoryHistoryCommitRepo();
 
         IngressEventListener listener = new IngressEventListener(
                 new IngressPostCommitFanoutCoordinator(
-                        new MessageProducer(queue, new ObjectMapper(), 786432),
+                        new MessageProducer(queue, new ObjectMapper(), mock(OnlineDeliveryDispatcher.class), 786432),
                         new GroupFanoutPlanner(200, 10, 524288)),
                 mock(GroupMembershipFacade.class),
                 new DefaultMessagePolicyEngine(),
                 state,
-                writer,
                 historyRepo,
                 false);
         ReflectionTestUtils.setField(listener, "conversationService", mock(ConversationService.class));

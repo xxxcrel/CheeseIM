@@ -165,7 +165,7 @@ class ChronicleQueueAdapterTest {
         Map<String, List<Integer>> receivedByKey = new ConcurrentHashMap<>();
         AtomicInteger totalReceived = new AtomicInteger();
 
-        Subscription sub = adapter.subscribe("delivery", "push-delivery", 4, OrderedPayload.class, payload -> {
+        Subscription sub = adapter.subscribe("offlinepush", "push-offline", 4, OrderedPayload.class, payload -> {
             receivedByKey.computeIfAbsent(payload.key(), ignored -> new CopyOnWriteArrayList<>())
                     .add(payload.seq());
             totalReceived.incrementAndGet();
@@ -175,7 +175,7 @@ class ChronicleQueueAdapterTest {
             for (int seq = 1; seq <= 8; seq++) {
                 for (int k = 0; k < 8; k++) {
                     String key = "s:a" + k + ":b" + k;
-                    adapter.send("delivery", key, objectMapper.writeValueAsBytes(new OrderedPayload(key, seq)));
+                    adapter.send("offlinepush", key, objectMapper.writeValueAsBytes(new OrderedPayload(key, seq)));
                 }
             }
 

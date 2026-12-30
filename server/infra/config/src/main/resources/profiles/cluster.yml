@@ -49,13 +49,10 @@ cheeseim:
         batch-size: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_SIZE:${KAFKA_INGRESS_BATCH_SIZE:500}}
         batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_INGRESS_BATCH_INTERVAL_MILLIS:${KAFKA_INGRESS_BATCH_INTERVAL_MS:10}}
       postmaster-group-fanout:
+        # 群扇出单批成员页单次查路由复用，集群可按网关节点数水平扩展并发度。
         concurrency: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_CONCURRENCY:${KAFKA_GROUP_FANOUT_CONCURRENCY:8}}
         batch-size: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_BATCH_SIZE:${KAFKA_GROUP_FANOUT_BATCH_SIZE:32}}
         batch-interval-millis: ${CHEESEIM_QUEUE_POSTMASTER_GROUP_FANOUT_BATCH_INTERVAL_MILLIS:${KAFKA_GROUP_FANOUT_BATCH_INTERVAL_MS:10}}
-      push-delivery:
-        concurrency: ${CHEESEIM_QUEUE_PUSH_DELIVERY_CONCURRENCY:${KAFKA_DELIVERY_CONCURRENCY:8}}
-        batch-size: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_SIZE:${KAFKA_DELIVERY_BATCH_SIZE:200}}
-        batch-interval-millis: ${CHEESEIM_QUEUE_PUSH_DELIVERY_BATCH_INTERVAL_MILLIS:${KAFKA_DELIVERY_BATCH_INTERVAL_MS:10}}
       push-offline:
         concurrency: ${CHEESEIM_QUEUE_PUSH_OFFLINE_CONCURRENCY:${KAFKA_OFFLINE_PUSH_CONCURRENCY:8}}
         batch-size: ${CHEESEIM_QUEUE_PUSH_OFFLINE_BATCH_SIZE:${KAFKA_OFFLINE_PUSH_BATCH_SIZE:100}}
@@ -65,11 +62,6 @@ cheeseim:
         max-query-records: ${CHEESEIM_DLT_MAX_QUERY_RECORDS:100}
         poll-timeout-millis: ${CHEESEIM_DLT_POLL_TIMEOUT_MILLIS:3000}
         lease-millis: ${CHEESEIM_DLT_OPERATION_LEASE_MILLIS:60000}
-  control-event:
-    delivery:
-      poll-buckets: ${CHEESEIM_CONTROL_EVENT_POLL_BUCKETS:16}
-      batch-size: ${CHEESEIM_CONTROL_EVENT_BATCH_SIZE:200}
-      poll-interval-ms: ${CHEESEIM_CONTROL_EVENT_POLL_INTERVAL_MS:500}
   # 集群高吞吐默认缩短按消息粒度的推送状态与投递去重 TTL，远期唯一性由存储层唯一索引兜底。
   push-state:
     ttl-seconds: ${CHEESEIM_PUSH_STATE_TTL_SECONDS:300}
@@ -81,11 +73,11 @@ cheeseim:
       member-page-size: ${CHEESEIM_DELIVERY_GROUP_FANOUT_MEMBER_PAGE_SIZE:500}
     super-group:
       nudge-threads: ${CHEESEIM_DELIVERY_SUPER_GROUP_NUDGE_THREADS:16}
-  delivery-state:
-    redis-ttl-seconds: ${CHEESEIM_DELIVERY_STATE_REDIS_TTL_SECONDS:604800}
-  state:
-    conversation:
-      view-ready-ttl-seconds: ${CHEESEIM_STATE_CONVERSATION_VIEW_READY_TTL_SECONDS:600}
+  postmaster:
+    online-delivery:
+      core-threads: ${CHEESEIM_POSTMASTER_ONLINE_DELIVERY_CORE_THREADS:16}
+      max-threads: ${CHEESEIM_POSTMASTER_ONLINE_DELIVERY_MAX_THREADS:64}
+      queue-capacity: ${CHEESEIM_POSTMASTER_ONLINE_DELIVERY_QUEUE_CAPACITY:2048}
   storage:
     postgres:
       rewrite-batched-inserts: ${POSTGRES_REWRITE_BATCHED_INSERTS:true}

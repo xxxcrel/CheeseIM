@@ -368,7 +368,8 @@ CREATE TABLE IF NOT EXISTS im_user_conversation_sync_point (
     read_seq        BIGINT       NOT NULL DEFAULT 0,
     max_seq         BIGINT       NOT NULL DEFAULT 0,
     min_seq         BIGINT       NOT NULL DEFAULT 0,
-    deleted_seq     BIGINT       NOT NULL DEFAULT 0,
+    deleted_seq     BIGINT       NOT NULL DEFAULT -1,
+    delivered_seq   BIGINT       NOT NULL DEFAULT 0,
     PRIMARY KEY (user_id, conversation_id)
 );
 
@@ -379,67 +380,7 @@ COMMENT ON COLUMN im_user_conversation_sync_point.read_seq IS '已读至此序�
 COMMENT ON COLUMN im_user_conversation_sync_point.max_seq IS '用户已知最高消息序号';
 COMMENT ON COLUMN im_user_conversation_sync_point.min_seq IS '历史清空至此序号（含）';
 COMMENT ON COLUMN im_user_conversation_sync_point.deleted_seq IS '删除会话时的个人消息序号';
-
-CREATE TABLE IF NOT EXISTS im_conversation_view_repair_checkpoint (
-    user_id               VARCHAR(128) NOT NULL,
-    generation            BIGINT NOT NULL DEFAULT 0,
-    after_conversation_id VARCHAR(128),
-    revision              BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_id)
-);
-COMMENT ON TABLE im_conversation_view_repair_checkpoint IS '用户会话视图修复扫描检查点';
-COMMENT ON COLUMN im_conversation_view_repair_checkpoint.user_id IS '用户ID';
-COMMENT ON COLUMN im_conversation_view_repair_checkpoint.generation IS '扫描回绕代次';
-COMMENT ON COLUMN im_conversation_view_repair_checkpoint.after_conversation_id IS '已处理的末条同步点会话ID';
-COMMENT ON COLUMN im_conversation_view_repair_checkpoint.revision IS '检查点并发修订号';
-
-CREATE TABLE IF NOT EXISTS im_device_conversation_delivery (
-    user_id         VARCHAR(128) NOT NULL,
-    device_id       VARCHAR(128) NOT NULL,
-    conversation_id VARCHAR(128) NOT NULL,
-    delivered_seq   BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_id, device_id, conversation_id)
-);
-
-COMMENT ON TABLE im_device_conversation_delivery IS '设备会话送达进度';
-COMMENT ON COLUMN im_device_conversation_delivery.user_id IS '用户ID';
-COMMENT ON COLUMN im_device_conversation_delivery.device_id IS '设备ID';
-COMMENT ON COLUMN im_device_conversation_delivery.conversation_id IS '会话ID';
-COMMENT ON COLUMN im_device_conversation_delivery.delivered_seq IS '设备已确认送达的最高序号';
-
-CREATE TABLE IF NOT EXISTS im_group_fanout_job (
-    job_id             VARCHAR(256) NOT NULL,
-    status             INTEGER      NOT NULL,
-    owner_token        VARCHAR(128),
-    generation         BIGINT       NOT NULL DEFAULT 0,
-    lease_until        BIGINT       NOT NULL DEFAULT 0,
-    membership_version BIGINT       NOT NULL DEFAULT 0,
-    joined_version     BIGINT       NOT NULL,
-    cursor_user_id     VARCHAR(128) NOT NULL DEFAULT '',
-    cursor_epoch_id    VARCHAR(256) NOT NULL DEFAULT '',
-    completed_at       BIGINT       NOT NULL DEFAULT 0,
-    expire_at          BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (job_id)
-);
-
-COMMENT ON TABLE im_group_fanout_job IS '群消息扇出任务与续传位置';
-COMMENT ON COLUMN im_group_fanout_job.job_id IS '任务ID';
-COMMENT ON COLUMN im_group_fanout_job.status IS '任务状态';
-COMMENT ON COLUMN im_group_fanout_job.owner_token IS '租约持有令牌';
-COMMENT ON COLUMN im_group_fanout_job.generation IS '租约代次';
-COMMENT ON COLUMN im_group_fanout_job.lease_until IS '租约到期时间';
-COMMENT ON COLUMN im_group_fanout_job.membership_version IS '扇出成员快照版本';
-COMMENT ON COLUMN im_group_fanout_job.joined_version IS '游标成员入群版本';
-COMMENT ON COLUMN im_group_fanout_job.cursor_user_id IS '游标成员ID';
-COMMENT ON COLUMN im_group_fanout_job.cursor_epoch_id IS '游标成员资格记录ID';
-COMMENT ON COLUMN im_group_fanout_job.completed_at IS '完成时间';
-COMMENT ON COLUMN im_group_fanout_job.expire_at IS '过期时间';
-
-CREATE INDEX IF NOT EXISTS idx_im_fanout_job_status_lease
-    ON im_group_fanout_job (status, lease_until);
-
-CREATE INDEX IF NOT EXISTS idx_im_fanout_job_status_expire
-    ON im_group_fanout_job (status, expire_at);
+COMMENT ON COLUMN im_user_conversation_sync_point.delivered_seq IS '会话级已确认送达的最高序号';
 
 CREATE TABLE IF NOT EXISTS im_conversation_version_cursor (
     owner_user_id VARCHAR(128) NOT NULL,
@@ -483,78 +424,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_im_conv_ver_log_owner_vid_ver
 
 CREATE INDEX IF NOT EXISTS idx_im_conv_ver_log_created
     ON im_conversation_version_log (created_at);
-
-CREATE TABLE IF NOT EXISTS im_control_event_cursor (
-    cursor_id  VARCHAR(64) NOT NULL,
-    cursor_val BIGINT      NOT NULL DEFAULT 0,
-    PRIMARY KEY (cursor_id)
-);
-
-COMMENT ON TABLE im_control_event_cursor IS '控制事件游标分配';
-COMMENT ON COLUMN im_control_event_cursor.cursor_id IS '游标ID';
-COMMENT ON COLUMN im_control_event_cursor.cursor_val IS '当前游标值';
-
-CREATE TABLE IF NOT EXISTS im_control_event (
-    event_id            VARCHAR(256) NOT NULL,
-    cursor_val          BIGINT       NOT NULL,
-    cursor_shard        INTEGER      NOT NULL,
-    conversation_id     VARCHAR(128) NOT NULL,
-    type_code           INTEGER      NOT NULL,
-    payload             TEXT,
-    delivery_state_code INTEGER      NOT NULL,
-    delivery_attempt    INTEGER      NOT NULL DEFAULT 0,
-    claim_token         VARCHAR(64),
-    created_at          BIGINT       NOT NULL DEFAULT 0,
-    expires_at          BIGINT       NOT NULL DEFAULT 0,
-    claim_expires_at    BIGINT       NOT NULL DEFAULT 0,
-    delivered_at        BIGINT       NOT NULL DEFAULT 0,
-    PRIMARY KEY (event_id)
-);
-
-COMMENT ON TABLE im_control_event IS '控制事件与投递状态';
-COMMENT ON COLUMN im_control_event.event_id IS '事件ID';
-COMMENT ON COLUMN im_control_event.cursor_val IS '事件游标';
-COMMENT ON COLUMN im_control_event.cursor_shard IS '游标分片';
-COMMENT ON COLUMN im_control_event.conversation_id IS '会话ID';
-COMMENT ON COLUMN im_control_event.type_code IS '事件类型码';
-COMMENT ON COLUMN im_control_event.payload IS '事件载荷';
-COMMENT ON COLUMN im_control_event.delivery_state_code IS '投递状态码';
-COMMENT ON COLUMN im_control_event.delivery_attempt IS '投递尝试次数';
-COMMENT ON COLUMN im_control_event.claim_token IS '领取令牌';
-COMMENT ON COLUMN im_control_event.created_at IS '创建时间';
-COMMENT ON COLUMN im_control_event.expires_at IS '事件过期时间';
-COMMENT ON COLUMN im_control_event.claim_expires_at IS '领取租约到期时间';
-COMMENT ON COLUMN im_control_event.delivered_at IS '投递完成时间';
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_pending_shard
-    ON im_control_event (cursor_shard, delivery_state_code, cursor_val ASC, expires_at);
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_state_shard_cursor
-    ON im_control_event (delivery_state_code, cursor_shard, cursor_val ASC, expires_at);
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_claim_exp_shard
-    ON im_control_event (cursor_shard, delivery_state_code, claim_expires_at, cursor_val ASC);
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_expires
-    ON im_control_event (expires_at);
-
-CREATE TABLE IF NOT EXISTS im_control_event_target (
-    target_user_id VARCHAR(128) NOT NULL,
-    cursor_val     BIGINT       NOT NULL,
-    event_id       VARCHAR(256) NOT NULL,
-    PRIMARY KEY (target_user_id, event_id)
-);
-
-COMMENT ON TABLE im_control_event_target IS '控制事件接收人索引';
-COMMENT ON COLUMN im_control_event_target.target_user_id IS '接收人ID';
-COMMENT ON COLUMN im_control_event_target.cursor_val IS '事件游标';
-COMMENT ON COLUMN im_control_event_target.event_id IS '事件ID';
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_cursor
-    ON im_control_event_target (target_user_id, cursor_val ASC, event_id);
-
-CREATE INDEX IF NOT EXISTS idx_im_ctrl_evt_target_event
-    ON im_control_event_target (event_id);
 
 CREATE TABLE IF NOT EXISTS im_media_object (
     media_id        VARCHAR(128) NOT NULL,
@@ -722,20 +591,8 @@ ALTER TABLE im_user_security_state
 ALTER TABLE im_user_conversation_sync_point
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
 
-ALTER TABLE im_device_conversation_delivery
-    SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
-
-ALTER TABLE im_control_event_cursor
-    SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02);
-
 ALTER TABLE im_conversation_version_cursor
     SET (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.01);
 
 ALTER TABLE im_conversation_version_log
-    SET (autovacuum_vacuum_scale_factor = 0.01);
-
-ALTER TABLE im_control_event
-    SET (fillfactor = 75, autovacuum_vacuum_scale_factor = 0.01);
-
-ALTER TABLE im_control_event_target
     SET (autovacuum_vacuum_scale_factor = 0.01);

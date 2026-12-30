@@ -129,14 +129,9 @@ public final class RedisKeys {
         return "conv:pubState:" + conversationId;
     }
 
-    /** 会话参与者视图就绪标记（{@code R} 表示已确认就绪，{@code D:<token>} 表示删除失效）。 */
-    public static String convViewReady(String conversationId) {
-        return "conv:view_ready:" + conversationId;
-    }
-
     /**
      * 用户会话热状态单 HASH key（字段约定：{@code r} = readSeq、{@code m} = maxSeq、{@code u} = unread、
-     * {@code d:<deviceId>} = 设备送达高水位 deliveredSeq）。
+     * {@code d} = 会话级送达高水位 deliveredSeq）。
      */
     public static String userConvState(String userId, String conversationId) {
         return "uc:s:" + userId + ":" + conversationId;

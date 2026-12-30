@@ -103,7 +103,7 @@ class StartupSummaryRunnerTest {
         QueueListenerControl control = mock(QueueListenerControl.class);
         when(control.list()).thenReturn(List.of(
                 new QueueListenerControl.ListenerSnapshot("l1", "ingress", "chronicle", true, false, 0),
-                new QueueListenerControl.ListenerSnapshot("l2", "delivery", "chronicle", true, false, 0)));
+                new QueueListenerControl.ListenerSnapshot("l2", "offlinepush", "chronicle", true, false, 0)));
 
         contextRunner
                 .withBean(QueueAdapter.class, () -> queueAdapter)
@@ -134,7 +134,7 @@ class StartupSummaryRunnerTest {
                             .contains(":5149")
                             .contains("injvm-only")
                             .contains("postgres (domains: business, history)")
-                            .contains("chronicle (topics: delivery, ingress)")
+                            .contains("chronicle (topics: ingress, offlinepush)")
                             .doesNotContain("Gateway")
                             .doesNotContain("Pipeline")
                             .doesNotContain("Protection")

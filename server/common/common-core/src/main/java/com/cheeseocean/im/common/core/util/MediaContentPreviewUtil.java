@@ -9,7 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 富媒体消息预览文案与附件 ID 解析辅助，供会话预览（{@code postmaster}）与离线推送（{@code postbox}/{@code postman}）共享统一口径。
+ * 富媒体消息预览文案与附件 ID 解析辅助，供会话预览（{@code postmaster}）与离线推送（{@code postman}）共享统一口径。
  *
  * @author xxxcrel
  */
