@@ -1,55 +1,39 @@
 ---
-title: Storage Configuration & Extensions
-description: Configure PostgreSQL primary storage, physical database splitting, PgBouncer tuning, and switching to MySQL 8.0+ or MongoDB.
+title: PostgreSQL Storage Configuration
+description: Configure the current PostgreSQL relational storage implementation, optional history database separation, and PgBouncer.
 ---
 
-# Storage Configuration & Extensions <StatusBadge status="validated" />
+# PostgreSQL Storage Configuration <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM switches storage engines globally via `CHEESEIM_STORAGE_TYPE`. **PostgreSQL** is recommended as the primary production store, with configuration support for physically splitting the high-write history database onto a dedicated instance.
+The current workspace uses PostgreSQL as its relational storage implementation (`storage-jdbc` + `storage-postgres`). MySQL and MongoDB adapters and deployment scripts have been removed from the current version. The business and message-history databases can share a PostgreSQL instance or be physically separated through `postmaster` configuration.
 </Intro>
 
-## PostgreSQL Primary Storage Configuration
-
-### Core & Split-Database Environment Variables
+## Connection Configuration
 
 ```bash
 export CHEESEIM_STORAGE_TYPE=postgres
 
-# Business database (25 tables)
-export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
+# Business database
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer:6432/cheese_im'
 export CHEESEIM_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_POSTGRES_PASSWORD='<secret>'
 
-# Optional separate history database. Apply all five history tables.
-export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
+# Optional message-history database connection for postmaster
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer:6432/cheese_im_history'
 export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 ```
 
-### PgBouncer & Timeout Safety Baselines
+Initialize both databases from the current scripts under `distro/postgres/`. `schema-business.sql` currently defines 19 business tables; `schema-history.sql` defines five message-history tables. When the history database is separated, configure its connection on `postmaster`; other services use the business database they require.
 
-`base/storage.yml` and `profiles/cluster.yml` ship with production-grade defaults:
+## PgBouncer and Timeouts
 
-- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
-- `cheeseim.storage.postgres.prepare-threshold: 0` (compatible with PgBouncer Transaction Pooling)
-- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
-- Retention cleanup runs in batches of `1000` rows with a `15s` cap per round, using separate locks for the business and history databases.
+`server/infra/config/src/main/resources/base/storage.yml` and the cluster profile configure PostgreSQL settings:
 
-## Switching to Extended Storage Engines
+- `rewrite-batched-inserts: true`
+- `prepare-threshold: 0` for PgBouncer Transaction Pooling
+- Query timeout `4s`, transaction timeout `5s`, and lock timeout `3000ms`
+- Retention cleanup runs in batches with separate limits for business and history database work
 
-### MySQL 8.0+
-
-1. Import `distro/mysql/schema-business.sql` and `distro/mysql/schema-history.sql` (use `schema-history-partitioned.sql` with 32-way KEY partitioning for high traffic);
-2. Set `CHEESEIM_STORAGE_TYPE=mysql` along with `CHEESEIM_MYSQL_URL` and credentials.
-
-### MongoDB
-
-History commits require multi-document transactions. Configure a single-node deployment as a replica set.
-
-1. Deploy a replica set or sharded cluster (run `distro/mongo/enable-im-sharding.js` for sharding);
-2. Set `CHEESEIM_STORAGE_TYPE=mongo` and `MONGODB_URI` (supports per-module overrides via `*_MONGODB_URI`).
-
-<Pitfall title="Runtime Storage Engine Consistency">
-All services in the same cluster must use the same `CHEESEIM_STORAGE_TYPE`. Mixing different database engines across services within a single runtime deployment is not supported.
-</Pitfall>
+For cluster deployments, start with `distro/postgres/pgbouncer.ini` and tune database pools against measured connection counts and workload.

@@ -1,6 +1,6 @@
 ---
 title: 集群部署与中间件初始化
-description: 集群 profile 必填环境变量、Kafka Topic 预创建脚本以及 Redis Cluster / Sentinel 接入要求。
+description: 六服务集群的 PostgreSQL、Kafka、Redis、Consul 与 Helm 配置要求。
 ---
 
 # 集群部署指南 <StatusBadge status="implemented" />
@@ -9,7 +9,7 @@ description: 集群 profile 必填环境变量、Kafka Topic 预创建脚本以�
 叠加 `cluster` profile（`--spring.profiles.active=cluster,redis-cluster` 或 `cluster,redis-sentinel`）后，系统彻底移除所有 `localhost` 默认值，所有中间件地址与密钥必须通过环境变量显式注入。
 </Intro>
 
-## 第一步：预创建 Kafka Topic（8 个主/DLT 主题）
+## 第一步：预创建 Kafka Topic（INGRESS、群扩散与离线推送）
 
 应用 Pod 默认不具备 Kafka DDL 权限且生产保持 `KAFKA_TOPICS_AUTO_CREATE_ENABLED=false`。首次部署前执行：
 
@@ -22,8 +22,8 @@ description: 集群 profile 必填环境变量、Kafka Topic 预创建脚本以�
 ```
 
 默认分区契约：
-- `ingress` / `group-fanout` / `offlinepush`：**64** 分区（`.DLT` 自动继承）
-- `delivery`：**128** 分区（`.DLT` 自动继承）
+- `ingress` / `group-fanout` / `offlinepush`：默认 **64** 分区（`.DLT` 自动继承）
+- 当前队列列表不含独立 `delivery` topic。在线投递由 `postmaster` 协调直推，离线推送通过 `offlinepush` 派发。
 
 应用启动时会强校验实际 Topic 与契约是否兼容，不会静默篡改分区或副本配置。
 
@@ -37,12 +37,12 @@ description: 集群 profile 必填环境变量、Kafka Topic 预创建脚本以�
 
 | 环境变量 | 适用范围 | 说明 |
 | --- | --- | --- |
-| `CHEESEIM_STORAGE_TYPE` | 含存储域服务 | `postgres`（主实现）或 `mysql` / `mongo` |
-| `CHEESEIM_POSTGRES_URL` / `USERNAME` / `PASSWORD` | `postbook` / `postdepot` / `postmaster` / `postman` | 业务库连接；`postmaster` 可选配 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库 |
+| `CHEESEIM_STORAGE_TYPE` | 含存储域服务 | `postgres`（当前唯一关系存储实现） |
+| `CHEESEIM_POSTGRES_URL` / `USERNAME` / `PASSWORD` | `postbook` / `postdepot` / `postmaster` | 业务库连接；`postmaster` 可选配 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库 |
 | `KAFKA_BOOTSTRAP_SERVERS` | 队列相关服务 | Kafka Broker 列表（集群默认 `KAFKA_TRANSACTIONAL_SEND=false`，幂等 Producer + `acks=all`） |
-| `CONSUL_SERVER_ADDR` | 全部 7 服务 | 服务注册与发现、Dubbo 元数据上报 |
-| `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_*` | 全部 7 服务 | 二选一匹配 `redis-cluster` / `redis-sentinel` profile（默认启用 Lettuce 自适应拓扑刷新） |
+| `CONSUL_SERVER_ADDR` | 全部六服务 | 服务注册与发现、Dubbo 元数据上报 |
+| `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_*` | 全部六服务 | 二选一匹配 `redis-cluster` / `redis-sentinel` profile（默认启用 Lettuce 自适应拓扑刷新） |
 | `CHEESEIM_TOKEN_SECRET` | 仅 `postdesk` / `postoffice` | ≥32 字节 IM Token HS256 主密钥 |
 | `CHEESEIM_SERVER_API_SECRET` | 仅 `postdesk` | ≥32 字节 `/api/server/**` S2S 密钥（未配置默认 fail-closed） |
 | `CHEESEIM_NODE_ID` | `postoffice` 必填 | 稳定节点 ID（StatefulSet 下使用 Pod 名称，重启不可变化） |
-| `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` | `postoffice` / `postman` | 内网直推通道鉴权令牌 |
+| `CHEESEIM_DIRECT_PUSH_AUTH_TOKEN` | `postoffice` / `postmaster` | 内网直推通道鉴权令牌 |

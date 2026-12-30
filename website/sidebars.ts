@@ -43,7 +43,7 @@ const sidebars: SidebarsConfig = {
         'server/overview',
         {
           type: 'category',
-          label: '七大邮局服务',
+          label: '六大邮局服务',
           collapsed: true,
           items: [
             'server/postdesk',
@@ -52,7 +52,6 @@ const sidebars: SidebarsConfig = {
             'server/postoffice',
             'server/postmaster',
             'server/postman',
-            'server/postbox',
           ],
         },
         {

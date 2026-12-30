@@ -93,13 +93,13 @@ function render(){
  const rows=[
  ['CHAT_SEND_ACK',t('网关 → 发送方','Gateway → sender'),t('队列已受理，返回消息 ID 映射。','The queue accepted the message. The sender gets the ID mapping.')],
  ['CHAT_RECV',t('网关 → 接收方','Gateway → recipient'),t('向在线设备下发消息，设备尚未确认。','The gateway pushes a message to an online device. Acknowledgment is pending.')],
- ['CHAT_DELIVERY',t('接收方 ↔ 服务端','Recipient ↔ server'),t('设备确认已连续写入本地的最高序号。','The device confirms the highest contiguous sequence stored locally.')],
+ ['CHAT_DELIVERY',t('接收方 ↔ 服务端','Recipient ↔ server'),t('单聊设备确认连续落盘的最高序号，服务端按账号合并。','Direct chats use a shared account watermark for contiguous local writes.')],
  ['CHAT_READ',t('阅读方 ↔ 服务端','Reader ↔ server'),t('用户已读至指定序号，服务端同步已读水位。','The server syncs the sequence through which the user has read.')]
  ]
  const phases=[
  [t('网关受理','Gateway acceptance'),t('postoffice 校验请求，将消息写入 INGRESS。队列确认后，网关回复发送方。','postoffice validates the request and submits it to INGRESS. It replies once the queue confirms acceptance.')],
  [t('历史提交','History commit'),t('postmaster 在同一事务内分配会话序号，写入消息历史与身份映射。','postmaster allocates a sequence and commits the message and its ID mapping in one transaction.')],
- [t('投递与补拉','Delivery and sync'),t('postman 按在线路由投递。设备可通过增量同步补齐遗漏的消息。','postman uses online routes for delivery. Incremental sync recovers missed messages.')]
+ [t('投递与补拉','Delivery and sync'),t('postmaster 按在线路由投递。设备可通过增量同步补齐遗漏的消息。','postmaster uses online routes for delivery. Incremental sync recovers missed messages.')]
  ]
  const lanes=[t('发送方','Sender'),'postoffice','INGRESS','postmaster',t('历史库','History')]
  const arrows=[[0,1,'CHAT_SEND'],[1,2,'sendAsync'],[2,1,'Broker ACK'],[1,0,'CHAT_SEND_ACK'],[2,3,t('异步消费','Consume')],[3,4,'commitBatch'],[4,3,t('提交完成','Committed')]]

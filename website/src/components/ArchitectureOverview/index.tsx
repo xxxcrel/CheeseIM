@@ -14,7 +14,7 @@ const SERVICES = [
   {
     name: 'postbook',
     descId: 'home.arch.service.postbook',
-    desc: '名录账簿：用户、好友、黑名单、群组、会话增量同步与零缓存实时权限校验',
+    desc: '名录账簿：用户、好友、黑名单、群组、会话增量同步与成员权限校验',
     to: '/docs/server/postbook',
   },
   {
@@ -32,20 +32,14 @@ const SERVICES = [
   {
     name: 'postmaster',
     descId: 'home.arch.service.postmaster',
-    desc: '邮局局长：INGRESS 批处理、历史事务定序与提交与群聊分级扩散',
+    desc: '邮局局长：事务定序与历史提交、群扇出、在线直推与离线推送分流',
     to: '/docs/server/postmaster',
   },
   {
     name: 'postman',
     descId: 'home.arch.service.postman',
-    desc: '邮递员：内网多通道合帧直推、AIMD 熔断、控制事件补偿与离线事件投递',
-    to: '/docs/server/postman',
-  },
-  {
-    name: 'postbox',
-    descId: 'home.arch.service.postbox',
     desc: '信箱：零 DB 离线推送服务、纯 Redis 租约状态机与 APNs / FCM / OEM 厂商路由',
-    to: '/docs/server/postbox',
+    to: '/docs/server/postman',
   },
 ];
 
@@ -62,11 +56,11 @@ export default function ArchitectureOverview(): React.JSX.Element {
       <div className="container">
         <div className="home-section__header">
           <h2 className="home-section__title">
-            <Translate id="home.arch.heading">邮局域七服务架构</Translate>
+            <Translate id="home.arch.heading">邮局域六服务架构</Translate>
           </h2>
           <p className="home-section__subtitle">
             <Translate id="home.arch.subheading">
-              前台柜台、名录账簿、包裹仓、接入大厅、定序落库、在线直推与离线信箱各司其职；以 PostgreSQL 为主存储并通过 SPI 扩展 MySQL / MongoDB 与对象存储。
+              postoffice 接入长连接，postmaster 将消息与序号一起提交到 PostgreSQL，再按 Redis 路由直推网关。离线推送由 postman 接手。
             </Translate>
           </p>
         </div>

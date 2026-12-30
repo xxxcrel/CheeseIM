@@ -1,6 +1,6 @@
 ---
 title: 消息发送管道设计
-description: 深入拆解无状态消息发送编排管线的幂等抢占、远期映射恢复、权限策略绑定与全异步线程卸载模型。
+description: 网关与服务端发送入口、确定性身份、权限检查、历史幂等和受理回执。
 ---
 
 # 消息发送管道设计 <StatusBadge status="implemented" />
@@ -10,16 +10,13 @@ description: 深入拆解无状态消息发送编排管线的幂等抢占、远�
 </Intro>
 
 <YouWillLearn>
-- `postoffice` 与 `postmaster` 如何共用同一套无状态发送管线
-- 确定性 `serverMsgId` + `payloadFingerprint` 与历史库 `im_message_idempotency` 唯一裁决模型
-- 零按消息 Redis 抢占：网关与 S2S 入口的分工边界（S2S `forDurableRecovery` 保留纯 DB 远期映射检查）
-- Broker ACK 后置 `accepted` 语义与内联策略绑定的 RTT 优化
-- 全链路异步三分段（Prepare / MQ IO / Completion）的线程隔离模型
+- 两个入口如何复用消息准备阶段
+- 同指纹重放、冲突和受理后拒收如何处理
 </YouWillLearn>
 
 ## 1. 定位与双入口复用
 
-`MessageSendPipeline` 只依赖 `common-core` 端口（`IngressMessagePublisher`、`MessageHistoryRepository`、`MessageContentFilter`、`OpsEmergencyGuard` 与权限服务 Supplier），不耦合任何具体存储引擎或队列实现，并通过具名静态工厂显式区分两类入口（隐藏多参构造器，预处理结果以 sealed `PreparedSend` = `ImmediateResult | ReadyToPublish` 表达）。**已移除 `MessageSendInboxStore`（`send-inbox` / `idem:message-send`）按消息 Redis 抢占**：网关与 S2S 统一通过确定性 `serverMsgId` + `payloadFingerprint` 由 `postmaster` 历史库 `im_message_idempotency` 唯一裁决幂等与冲突。
+`MessageSendPipeline` 负责身份、消息策略、内容过滤、权限检查和发布。两个入口在历史映射查询和执行方式上不同。
 
 | 调用入口 | 所属模块 | 工厂与调度模式 | `MessageHistoryRepository` | 适用场景 |
 | --- | --- | --- | --- | --- |
@@ -30,141 +27,71 @@ description: 深入拆解无状态消息发送编排管线的幂等抢占、远�
 
 ```mermaid
 flowchart TD
-    A["sendMessage / sendMessageAsync"] --> B["1. 基础校验与应急维护守卫"]
-    B --> C["2. 补全 gatewayRecvAtMs / 默认 MessageOptions"]
-    C --> D["3. 构建规范 conversationId 与 payloadFingerprint"]
-    D --> E["4. 生成确定性 serverMsgId (零按消息 Redis 抢占)"]
-    E --> I{"5. 持久映射恢复<br/>(仅 S2S forDurableRecovery 注入历史仓储时执行)"}
-
-    I -->|命中且指纹一致| J["恢复原 serverMsgId / sendTime 并补标 ACCEPTED"]
-    I -->|命中但指纹冲突| K["释放租约并拒绝: IDEMPOTENCY_CONFLICT"]
-    I -->|未命中或网关跳过| L{"6. 首次校验策略 (effectiveOfflinePush == null)"}
-
-    L -->|内容过滤/权限拒绝| M["释放租约并透传拒绝错误"]
-    L -->|通过| N["绑定有效离线推送策略 (inline 或 bindEffectiveOfflinePush)"]
-    L -->|租约恢复已有策略| N
-
-    N --> O["7. 发布到 INGRESS 队列"]
-    O -->|Broker ACK 成功| P["markAccepted 并返回 accepted=true"]
-    O -->|发布异常| Q["release 释放租约并透传异常"]
+    A["Gateway or server send"] --> B["Normalize fields and derive identity"]
+    B --> C{"Durable mapping lookup enabled?"}
+    C -->|Yes| D{"Existing mapping?"}
+    D -->|Match| E["Recover committed result"]
+    D -->|Conflict| F["IDEMPOTENCY_CONFLICT"]
+    D -->|Missing| G["Filter content and check permission"]
+    C -->|No| G
+    G -->|Denied| H["Return error"]
+    G -->|Allowed| I["Apply push policy and publish ingress"]
+    I --> J["Broker acceptance"]
+    I --> K["postmaster · commitBatch"]
 ```
 
 ## 3. 关键阶段设计细节
 
 ### 3.1 静态身份与防篡改指纹
 
-在进入 Redis 幂等抢占前，管线会先对消息执行标准化：
+发布前，发送管线规范化消息并计算身份。
 
 1. **清除服务端保留状态**：重置 `payloadFingerprint` 与 `membershipVersion`，防止上游透传污染。
 2. **应急只读拦截**：通过 `OpsEmergencyGuard` 检查全局维护只读状态（`isMaintenanceReadonly`）以及群聊禁发开关（`isGroupChatSendEnabled`）。
 3. **规范会话与指纹计算**：
    - 调用 `ConversationIdUtil.buildCanonicalConversationId(msg)` 生成唯一规范会话 ID（`s:` / `g:` / `n:` / `ng:`）。
-   - 调用 `MessageSendFingerprint.payload(msg)` 计算载荷指纹；`MessageSendFingerprint.identity(senderId, conversationId, clientMsgId)` 生成幂等键哈希 `RedisKeys.messageSendInbox(identityHash)`。
+   - `MessageSendFingerprint.payload(msg)` 计算载荷指纹，`deterministicServerMsgId(senderId, conversationId, clientMsgId)` 派生稳定消息 ID。
    - **静态选项与动态策略隔离**：仅归一化客户端静态选项参与指纹，权限校验阶段动态改写的 `needOfflinePush` 不改变重试身份。
 
-### 3.2 唯一幂等裁决与 `serverMsgId` 语义
+### 3.2 `serverMsgId` / `payloadFingerprint`
 
-发送管线不再维护按消息 Redis `send-inbox` 租约，幂等与冲突裁决完全收敛到确定性 ID 与历史库唯一索引：
+`im_message_id_mapping` 的主键为 `(conversation_id, sender_id, client_msg_id)`。相同身份使用确定性 `serverMsgId`。`payloadFingerprint` 用于检查是否重放了相同内容。
 
-| 概念 | 它是什么 | 解决什么问题 | 生命周期 |
-| --- | --- | --- | --- |
-| **`serverMsgId`** | 由 `senderId + conversationId + clientMsgId` 确定性生成的服务端全局唯一 ID | 标识这条消息本身，供多端去重与历史检索 | **永久**（写入历史库 `im_message_idempotency` / `MessageIdMapping` 长期保留） |
-| **`im_message_idempotency`** | 历史库中以 `(conversationId, senderId, clientMsgId)` 为唯一键的状态表（含 `payloadFingerprint`） | 唯一裁决“同 ID 同内容复用原 `seq`、同 ID 不同内容报 `CONFLICT`” | **永久**（随 `commitBatch` 事务原子提交） |
+### 3.3 网关与服务端重放
 
-### 3.3 远期重放恢复与两级兜底边界
+- `postoffice` 使用 `forGateway`，不读取历史库。重复请求可能再次进入 `ingress`。`postmaster` 在历史事务内复用已提交的映射，同一身份不会分配第二个序号。
+- `postmaster` 的 `forDurableRecovery` 允许发布前核对映射。同一身份、不同内容可能在此阶段直接返回 `IDEMPOTENCY_CONFLICT`。网关入口的冲突由消费者隔离。
 
-网关侧移除 `send-inbox` 后，**所有重放与冲突均按“入口可选 DB 拦截 + 下游历史事务唯一裁决”收口**：
+### 3.4 权限和发布
 
-1. **入口同步恢复（`postmaster` · `MessageSenderImpl`）**：
-   `postmaster` 同进程持有 `MessageHistoryRepository`，`claim` 返回 `CLAIMED` 后零额外网络跳数直接执行 `tryRecoverFromDurableMapping`：
-   - 按 `(conversationId, senderId, clientMsgId)` 查询已持久化的 `MessageIdMapping`，核对 `payloadFingerprint`（历史旧数据无指纹时回查 `MessageSlot` 比对载荷）。
-   - **指纹一致**：恢复原 `serverMsgId` 与 `sendTime`，回填 Redis `markAccepted` 并直接返回成功，不再重复写入 `INGRESS`。
-   - **指纹冲突**：释放当前 `ownerToken` 租约，入口同步返回 `IDEMPOTENCY_CONFLICT`。
-2. **网关零 DB 边界与下游最终兜底（`postoffice` · `GatewayMessageSender`）**：
-   `postoffice` 保持零数据库依赖，**固定传 `null` 跳过 `tryRecoverFromDurableMapping`**（`all-in-one` 同样传 `null`，确保本地联调与生产独立部署走同一条代码路径，不遮盖真实下游兜底链路）：
-   - **为何不在网关补查库 RPC**：禁止在发送热链路引入同步查历史映射的 Dubbo RPC，避免为极低频的远期重放让所有正常首发消息多付一次跨进程查库延迟。
-   - **如何保证最终一致性**：即使跳过入口查库，管线仍由 `MessageSendFingerprint.deterministicServerMsgId(senderId, canonicalConversationId, clientMsgId)` 确定性派生出相同的 `serverMsgId`；消息进入 `INGRESS` 后，下游 `postmaster` 的 `IngressEventListener` 在 `MessageHistoryRepository.commitBatch` 同一历史事务内按业务三元组与 `payloadFingerprint` 做权威裁决——
-     - **同内容重放**：直接复用已提交的 `seq`、`serverMsgId` 与 `sendTime`，**不重复分号、不产生重复可见消息**。
-     - **异内容篡改**：抛出 `HistoryIdentityConflictException`，由 `IngressEventListener` 缩批将该坏消息精准隔离至 `.DLT`，**不覆盖原消息，也不连坐同批正常消息**。
+1. `prepareExecutor` 执行前置处理，避免阻塞网关有序分片。内容和权限拒绝可直接结束请求。
+2. 单聊结合好友关系、黑名单和接收选项决定发送与离线推送策略。群聊使用发送者权限校验，扇出时另行校验接收成员。
+3. `QueueAdapter.sendAsync` 完成后，网关回写受理结果。客户端未收到回执时应复用原 `clientMsgId` 和原始内容。
+4. **受理后的群发送拒收**　消费侧复核未通过时，`IngressSendRejectionNotifier` 尝试缓存拒收结果并在线通知发件人。重连后按会话调用 `send-status`。查不到历史映射与拒收记录时保留 `PENDING`。
 
-| 远期重放场景（Redis inbox 过期后） | `GatewayMessageSender`（`postoffice`，`historyRepo = null`） | `MessageSenderImpl`（`postmaster`，注入 `historyRepo`） |
-| --- | --- | --- |
-| **同 `clientMsgId` + 同内容** | 网关返回相同确定性 `serverMsgId`（`acceptedAt` 为本次时间）并多发一次 `INGRESS`；下游 `postmaster` 事务去重，不重复分号 | 入口查库命中，直接返回原 `serverMsgId` 与原 `acceptedAt`，不重复入队 |
-| **同 `clientMsgId` + 改内容（异指纹）** | 网关先返回 `ACCEPTED`，下游 `postmaster` 历史事务检测指纹冲突后拦截并隔离至 `.DLT` | 入口查库检测指纹冲突，释放租约并同步返回 `IDEMPOTENCY_CONFLICT` |
-| **历史与序号最终一致性** | **一致**（由 `postmaster` `commitBatch` 历史事务唯一裁决） | **一致**（入口拦截 + 下游事务双重保证） |
-
-### 3.5 权限校验与内联离线推送优化（省去第二次 Redis RTT）
-
-若 `claim.effectiveOfflinePush()` 为空（首次执行，非租约恢复）：
-
-1. **内容过滤**：若装配了 `MessageContentFilter`，先执行内容评估；拦截则立即 `release` 租约并返回 `MSG_CONTENT_BLOCKED`。
-2. **权限聚合校验**：
-   - **群聊（`ChatType.GROUP`）**：调用 `GroupMessageSendPermissionService.check`，校验群存在性、状态（解散/封禁）、成员身份及禁言状态，失败则释放租约并映射为对应 `ErrorCode`。
-   - **单聊（`ChatType.PRIVATE`）**：非系统通知消息调用 `MessageSendPermissionService.check`，校验好友/黑名单/免打扰并可改写 `options.needOfflinePush`。
-3. **内联策略优化（`inlineOfflinePushSupported`）**：
-
-```mermaid
-flowchart TD
-    C["1. 首次 claimLua<br/>写入默认 defaultOfflinePush (通常为 true)<br/>置 offlinePushBound = 0，返回 null"] --> P["2. 执行内容过滤与权限校验<br/>(可能因接收方免打扰把 needOfflinePush 改为 false)"]
-    P --> CHK{"resolvedOfflinePush == defaultOfflinePush ?"}
-    CHK -->|"是 (绝大多数正常消息)"| FAST["免去第二次 Redis Lua!<br/>直接复用 resolvedOfflinePush<br/>Redis 中预设值已是正确策略"]
-    CHK -->|"否 (如免打扰改写为 false)"| BIND["发第二次 bindOfflinePushLua<br/>校验 ownerToken 围栏后<br/>覆写 offlinePush 并置 offlinePushBound = 1"]
-```
-
-**优化原理与约束边界**：
-- **消除常规路径的第二次 RTT**：若不在 `claim` 时预设默认值，每条消息在权限校验后都必须再执行一次 `bindEffectiveOfflinePush` Redis Lua 往返，高并发下 Redis QPS 与单条延迟直接翻倍。
-- **无需二次 Redis RTT**：移除 `send-inbox` 后，权限校验结果直接随内存对象进入 `INGRESS` 发布，常规路径零按消息 Redis 交互。
-- **`offlinePushBound` 状态位校验**：`claim` 预写默认值时尚未经过权限校验，因此置 `offlinePushBound = 0`。若请求在权限校验前崩溃、租约过期后被重试接管，`claimLua` 检测到 `offlinePushBound == 0` 仍返回 `null`，强制接管方重算权限，防止未校验的默认值生效；只有经 `bindOfflinePushLua` 显式改写并置 `offlinePushBound = 1` 后，租约恢复才直接复用。
-- **静动态字段正交拆分**：接收方可能在消息重试窗口内切换“免打扰”。将 `needOfflinePush` 从静态载荷指纹中剥离，可避免合法重试被误判为 `IDEMPOTENCY_CONFLICT`。
-
-### 3.6 全链路异步三分段与 Broker ACK 收口
-
-在 `postoffice` 网关侧，`GatewayMessageSender.sendMessageAsync` 调用 `MessageSendPipeline.sendMessageAsync(req, prepareExecutor)`，移除 `send-inbox` 后不再使用 `completionExecutor`，将一次发送收敛为两阶段异步管线：
-
-```mermaid
-flowchart LR
-    A["网关分片线程<br/>(BusinessMessageExecutor)"] -->|1. 卸载前置校验| B["Prepare 阶段<br/>(postoffice-send-prepare-*)<br/>Redis claim + 权限校验"]
-    B -->|2. 非阻塞写入| C["MQ IO 阶段<br/>(QueueAdapter.sendAsync)<br/>写入 INGRESS 等 Broker ACK"]
-    C -->|3. 零阻塞内联回调| D["通道 EventLoop<br/>直接构造并回写 ACK / ERROR"]
-    D -->|inEventLoop 切回| E["Netty EventLoop<br/>回写 CHAT_SEND_ACK / ERROR"]
-```
-
-**三段隔离的防阻塞边界**：
-1. **卸载 `Prepare` 至 `prepareExecutor`**：单个网关分片线程对应多个连接。若直接在分片线程同步等待 Redis `claim` 与 `postbook` 权限 RPC，下游短暂 50ms 抖动即可引发跨连接队头阻塞。
-2. **Broker ACK 零阻塞内联收口**：移除 `send-inbox` 后，`QueueAdapter.sendAsync` 回调不再执行任何 Redis `markAccepted` / `release` 阻塞 I/O，直接内联完成响应构造并切回通道 EventLoop 回写，彻底消除回调池 `AbortPolicy` 拒绝窗口。
-3. **Broker ACK 后置 `markAccepted`**：若抢占后或发送前提前标记 `accepted`，一旦 MQ 写入失败或网关宕机，客户端重发会直接命中 `ACCEPTED` 返回成功并导致消息静默丢失。因此必须收到 Broker ACK 后再 `markAccepted`；失败时通过 `releaseAfterFailure(inboxKey, ownerToken, failure)` 精确释放租约，并以 `addSuppressed` 保留原始故障。
-4. **Broker ACK 后群权限拒绝收敛**：网关对群发送放行允许短 TTL L1 缓存（集群默认 15s）。若发送者在缓存窗内被踢出群或禁言、消息已获 `CHAT_SEND_BROKER_ACCEPTED` 但未通过 `postmaster` 权威权限复核，`IngressEventListener` 经 `IngressSendRejectionNotifier` 持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)` 并尽力在线推送 `CHAT_RECV(content_type=7004)`，驱动发送端将消息状态由 `broker_accepted` 收敛为 `failed`（离线端通过 `/api/im/conversations/control-events` 补齐）；已提交历史映射的合法重放不会误触发拒收。
-
-### 3.7 租约异常场景与恢复流程图
+### 3.5 受理后断线
 
 ```mermaid
 sequenceDiagram
-    participant A as 请求 A (先到，拿 ownerToken=T1)
-    participant B as 请求 B (超时重试，拿 ownerToken=T2)
-    participant R as 零按消息 Redis 抢占
-    participant MQ as INGRESS Queue
-    participant DB as MessageHistoryRepository
-
-    A->>R: claim(inboxKey, T1)
-    R-->>A: CLAIMED (设定租约 TTL)
-    Note over A: 下游权限 RPC 卡顿超过租约 TTL
-    B->>R: claim(inboxKey, T2)
-    R-->>B: CLAIMED (租约已过期，T2 合法接管；若之前已绑定策略则带回 effectiveOfflinePush)
-    Note over A: A 突然醒来，发布或校验失败
-    A->>R: release(inboxKey, T1)
-    R-->>A: 拒绝释放 (ownerToken 不匹配 T2，Fencing 生效！)
-    B->>MQ: publishAsync
-    MQ-->>B: Broker ACK
-    B->>R: markAccepted(inboxKey, serverMsgId)
+    participant S as Sender
+    participant G as postoffice
+    participant M as postmaster
+    participant D as postdesk
+    S->>G: CHAT_SEND
+    G-->>S: CHAT_SEND_ACK
+    Note over S,G: Connection lost
+    alt History committed
+        M->>M: Store mapping and sequence
+    else Group permission denied
+        M->>M: Record rejection in sender hash
+    end
+    S->>D: POST send-status
+    D->>M: Check history and rejection records
+    M-->>D: COMMITTED / REJECTED / PENDING
+    D-->>S: Results by clientMsgId
 ```
 
-| 异常场景 | 发生原因 | 系统如何安全收口 |
-| --- | --- | --- |
-| **旧请求延迟醒来误删新请求租约** | 请求 A 在 RPC/GC 卡顿超过租约 TTL，请求 B 已接管生成 `ownerToken=T2` | `release` 与 `bindEffectiveOfflinePush` 均携带 `ownerToken` 围栏校验；T1 无法覆盖或释放 T2 的租约 |
-| **租约恢复时接收方切换了免打扰** | 请求 A 绑定 `effectiveOfflinePush=true` 后在 MQ 阶段失败，租约过期后请求 B 接管 | `claim` 返回非空的 `effectiveOfflinePush=true`，管线直接跳过过滤/权限重算与二次绑定，保证同一消息策略一致 |
-| **进程直接崩溃** | `postoffice` 进程被 `kill -9` 或掉电 | 无按消息 Redis 租约残留，客户端重试经确定性 `serverMsgId` 与历史库 `im_message_idempotency` 安全幂等 |
-| **MQ 发布失败且 Redis `release` 也失败** | MQ 与 Redis 同时发生网络抖动 | `releaseAfterFailure` 捕获释放异常并通过 `addSuppressed` 挂在原始异常上抛出，**避免基础设施清理异常掩盖真实业务/MQ 错误**；租约靠 TTL 自动过期 |
-| **Broker ACK 成功但 `markAccepted` 失败** | 消息已进队列，写 Redis 终态时连接断开 | 后续 `postmaster` 消费 `INGRESS` 会落盘 `MessageIdMapping`。客户端重试即使因 Redis 过期重新 `CLAIMED`：`postmaster` 入口会在 `tryRecoverFromDurableMapping` 直接恢复；`postoffice` 入口确定性生成相同 `serverMsgId` 并由下游 `postmaster` `commitBatch` 事务按三元组去重，均不会重复分号 |
+发送端只能把 `COMMITTED` 视为已提交。`PENDING` 可能来自仍在处理的请求，也可能来自过期或缺失的拒收记录。
 
 ## 相关文档
 

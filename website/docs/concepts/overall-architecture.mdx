@@ -1,144 +1,55 @@
 ---
-title: 总体架构与邮局域模型
-description: CheeseIM 控制面与数据面分离、邮局域七大服务分工、23 模块分层边界与三种运行模式。
+title: 整体架构
+description: CheeseIM 六个服务的边界、消息链路、存储和队列责任。
 ---
 
-# 总体架构与邮局域模型 <StatusBadge status="validated" />
+# 整体架构 <StatusBadge status="validated" />
 
-<Intro>
-CheeseIM 将即时通讯系统明确划分为**控制面（HTTP + RPC）**与**实时数据面（TCP/WS + 异步消息流水线）**，并用「邮局（Postal）」领域隐喻拆解为七个边界清晰的微服务，在 Gradle 的 23 个模块分层与 9 项构建期门禁下约束模块依赖、代码规范与错误契约。
-</Intro>
+CheeseIM 由六个服务构成：`postdesk` 提供 HTTP 控制面，`postbook` 管理用户、群组和会话，`postdepot` 管理媒体对象，`postoffice` 承载 TCP/WS 长连接，`postmaster` 负责消息历史与投递编排，`postman` 负责离线厂商推送。
 
-<YouWillLearn>
-- 控制面与实时数据面的正交职责切分
-- 邮局域七个微服务在分布式 IM 中的精确角色与零 DB 边缘设计
-- 23 个 Java 子模块的分层依赖约束与 9 项构建期门禁
-- `all-in-one`、`standalone` 与 `cluster` 三种运行形态
-</YouWillLearn>
-
-## 1. 两条正交链路：控制面与实时数据面
-
-| 维度 | 控制面（Control Plane） | 实时数据面（Data Plane） |
-| --- | --- | --- |
-| **协议** | HTTP/JSON + Dubbo RPC | TCP / WebSocket Binary Protobuf |
-| **入口服务** | `postdesk` → `postbook` / `postdepot` | `postoffice` → `postmaster` → `postman` → `postbox` |
-| **核心操作** | Token 签发、用户/好友/黑名单/群管理、会话增量同步、历史补拉、已读与撤回 HTTP 兜底 | 实时发消息、Broker ACK、实时推送下行、设备送达 ACK、输入中状态、强制下线 |
-| **扩展特征** | 无状态水平扩容，强调缓存命中与批查询聚合 | 有状态连接与分片队列并行处理，强调背压、合帧与故障隔离 |
+## 消息链路
 
 ```mermaid
 flowchart LR
-    subgraph Clients["多端客户端与 SDK"]
-        Web["CheeseWeb (React 19 / WS)"]
-        Desk["CheeseDesk (Go Core + Wails / TCP)"]
-        Box["CheeseBox (Go TUI / TCP)"]
-        SDK["Go / TS SDK"]
-    end
-
-    subgraph Control["控制面"]
-        API["postdesk (HTTP)"]
-        BIZ["postbook (Dubbo)"]
-        DEP["postdepot (Dubbo)"]
-    end
-
-    subgraph Realtime["实时数据面"]
-        PO["postoffice (TCP / WS)"]
-        Q["QueueAdapter (Kafka / Chronicle)"]
-        PM["postmaster (Seq / History / Fanout)"]
-        PN["postman (Direct Push)"]
-        PB["postbox (Offline Push)"]
-    end
-
-    subgraph Data["状态与存储层"]
-        Redis["Redis (Route / Dedup / RateLimit)"]
-        DB["PostgreSQL (主存储) / MySQL / MongoDB"]
-    end
-
-    Clients -->|HTTP JSON| API
-    API -->|Dubbo| BIZ
-    API -->|Dubbo| DEP
-    BIZ --> DB
-    BIZ --> Redis
-
-    Clients -->|Binary Protobuf| PO
-    PO -->|INGRESS| Q
-    Q --> PM
-    PM --> Redis
-    PM --> DB
-    PM -->|DELIVERY| Q
-    Q --> PN
-    PN -->|Direct Push| PO
-    PN -->|OFFLINE_PUSH| Q
-    Q --> PB
+    C["Client"] -->|TCP / WS| PO["postoffice"]
+    PO --> IN["ingress"] --> PM["postmaster"]
+    PM -->|commitBatch| TX[("PostgreSQL")]
+    PM -->|Direct push| PO
+    PM --> GF["group-fanout"] --> PM
+    PM --> OFF["offlinepush"] --> PB["postman"]
+    PO -->|CHAT_READ / CHAT_DELIVERY| BOOK["postbook"]
+    C -->|HTTP| DESK["postdesk"]
+    DESK --> BOOK
+    DESK --> PM
+    DESK --> DEPOT["postdepot"]
+    PM -->|Routes| R[("Redis")]
+    PB -->|Recheck| R
 ```
 
-## 2. 邮局域七服务模型
+`postoffice` 验证连接并将发送异步发布到 `INGRESS`。`postmaster` 在历史库事务内唯一裁决持久消息幂等和 seq；事务成功后异步直推在线网关。在线投递失败不会撤销已提交历史，授权客户端可通过正常同步补拉。符合投递策略的离线目标通过 `OFFLINE_PUSH` 交给 `postman`。
 
-| 邮局隐喻 | 服务模块 | 在 IM 中的职责 | 依赖存储 |
-| --- | --- | --- | --- |
-| **前台柜台** | `postdesk` | 统一 HTTP 控制面入口（C 端 `/api/im/**` + S2S `/api/server/**`）：无状态 HS256 验签、两级限流、幂等拦截与展示聚合 | Redis（**零 DB 依赖**） |
-| **名录账簿** | `postbook` | 维护通邮名录与账本：用户、好友、黑名单、群组、会话增量同步、送达/已读高水位与零缓存实时权限校验 | 业务存储 + Redis |
-| **包裹仓** | `postdepot` | 大件媒体与附件仓储加工中心：S3 / Local 对象存储预签名直传直下、Magic Bytes 校验、会话访问鉴权、异步缩略图与孤儿清理 | 业务存储 + 对象存储 + Redis |
-| **邮局大厅** | `postoffice` | 面对用户的长连接网关（TCP/WS）：受理鉴权、维护在线路由、接收寄件（`CHAT_SEND`）并投递到户（`CHAT_RECV`） | Redis（**零 DB 依赖**） |
-| **分拣与档案局** | `postmaster` | 消费 `INGRESS`，在历史事务内定序并持久化消息，提交后编排投递与群扩散 | 历史库、业务库与 Redis |
-| **内网邮差** | `postman` | 消费 `DELIVERY`：批量查询收件人所在网关（`RouteSnapshot.gatewayNode`），走内网合帧直推；联系不到时转交信箱 | Redis + 业务存储（控制事件补偿） |
-| **离线信箱** | `postbox` | 消费 `OFFLINE_PUSH`：对离线用户按多端设备与厂商（APNs / FCM / 华为 / 小米 / 极光）发离线提醒 | 纯 Redis（**零 DB 依赖**） |
+## 六服务职责
 
-### 拆分收益与职责隔离
-
-1. **故障隔离**：厂商推送网络抖动只影响 `postbox` 的单厂商并发舱壁；对象存储抖动仅限于 `postdepot`；绝不拖慢 `postoffice` 长连接或 `postmaster` 定序。
-2. **无 DB 边缘层**：`postdesk`、`postoffice`、`postbox` 均不持有数据库连接池，彻底消除边缘水平扩容导致数据库连接耗尽的风险。
-3. **独立扩缩容**：连接增长扩展 `postoffice`（StatefulSet），消息写吞吐增长扩展 `postmaster` 与 Kafka 分区，直推并发增长扩展 `postman`，离线推送高峰扩展 `postbox`。
-
-<Pitfall title="不要混淆 postman 与 postbox">
-- `postman` 负责**在线投递路由**（查 Redis 在线路由、内网直推 `postoffice`、控制事件补偿），并在收件人离线时产生 `OFFLINE_PUSH` 事件。
-- `postbox` 负责**真正调用第三方推送 SDK**（APNs / FCM / Huawei / Xiaomi / JPush）与设备 Token 生命周期管理。
-</Pitfall>
-
-## 3. 23 模块分层与构建期门禁
-
-![CheeseIM 服务端架构总览](/diagrams/cheeseim-architecture.svg)
-
-| 分层 | 模块列表 | 核心职责 |
+| 服务 | 职责 | 数据库 |
 | --- | --- | --- |
-| **共享契约层** | `common-api`、`common-core`、`ops-api` | 领域模型、运维契约、RPC 接口、Protobuf 协议源（`message_protocol.proto`）、存储/队列/状态端口 SPI 与序列分配核心 |
-| **配置与基础层** | `config`、`infra-queue`、`infra-state`、`ops-agent` | 运维代理、统一配置叠加、Kafka/Chronicle 队列适配与毒消息隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存 |
-| **可插拔存储层** | `storage-jdbc`、`storage-postgres`、`storage-mysql`、`storage-mongo`、`object-storage-local`、`object-storage-s3` | PostgreSQL 主实现（jOOQ + 32 路分区/Citus）、MySQL 8.0+ 与 MongoDB 扩展适配器、共享 TCK 与本地及 S3 对象存储 |
-| **七大邮局域服务** | `postdesk`、`postbook`、`postdepot`、`postoffice`、`postmaster`、`postman`、`postbox` | 控制面入口、业务域、媒体仓、网关、定序落库与群扩散、合帧直推、离线推送 |
-| **运行与运维入口** | `bootstrap-all`、`ops-cli`、`ops-center` | 单 JVM 全量开发联调入口、独立 DLT 运维工具、内网运维控制面 |
+| `postdesk` | HTTP API、认证入口、Facade 编排和 S2S 管理 API | 无 |
+| `postbook` | 用户、安全状态、好友、黑名单、群、会话、同步水位和权限 | PostgreSQL 业务库 |
+| `postdepot` | 媒体元数据、上传会话、对象存储签名、下载鉴权与异步加工 | PostgreSQL 业务库 |
+| `postoffice` | TCP/WS 网关、Token 验签、连接与在线路由、本地异步发送入口 | 无 |
+| `postmaster` | 历史事务定序、幂等映射、历史查询、群扇出、异步在线直推、撤回与拒收通知 | PostgreSQL 业务库和历史库 |
+| `postman` | 离线推送租约状态、设备 token 管理及 APNs/FCM/Huawei/Xiaomi/JPush 适配 | 无 |
 
-`server/build.gradle` 内置 9 项构建期验证门禁（7 项架构边界 + 代码规范 + 错误契约），确保代码演进不破坏分层与一致性：
+## 队列、路由与持久状态
 
-1. `verifyBusinessStorageArchitectureBoundary`：禁止领域与业务服务直接依赖 `org.jooq.*`、`org.springframework.jdbc.*` 或 `org.springframework.data.mongodb.*`。
-2. `verifyHistoryArchitectureBoundary`：隔离消息历史存储实现，防止历史写入耦合到业务服务。
-3. `verifyQueueArchitectureBoundary`：禁止业务代码绕过 `QueueAdapter` 直连 `KafkaTemplate`。
-4. `verifyStateArchitectureBoundary`：收敛 Redis 键空间与状态访问边界。
-5. `verifyModuleDependencyGraphBoundary`：防止服务间循环依赖与违规跨层引用。
-6. `verifyPackageOwnershipBoundary`：约束包归属与公共契约集中管理。
-7. `verifyObjectStorageArchitectureBoundary`：隔离对象存储实现与业务层。
-8. `verifyCodeConventions`：校验构造器注入、日志归口、缩进与代码风格红线。
-9. `verifyErrorHandlingGates`：校验跨语言公共错误码契约与边缘层错误映射。
+- 集群通过 Kafka 运行 `INGRESS`、`GROUP_FANOUT` 和 `OFFLINE_PUSH`；本地 all-in-one 使用 Chronicle。队列用于异步解耦，不是消息历史的最终真相源。
+- `postmaster` 直接读取 Redis 在线路由并按 gateway 合帧直推。连接级投递去重是 `postoffice` 进程内有界状态；不会为每条消息创建 Redis 幂等 key。
+- 普通群按成员页进行写扩散，不创建持久 fanout 作业状态。超级群采用读扩散与 `SEQ_NUDGE` 提示。
+- 未读由读路径结合会话发布水位和 readSeq 计算，不维护每用户 `userMaxSeq` 写扩散。
+- `CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 尽力在线直推，不使用控制事件 Outbox。读和送达水位、撤回变更及 pending 发送状态各自通过现有同步接口恢复。
+- 会话删除以 `deleted_seq` 逻辑隐藏；后续更大 seq 的消息可让会话重新显示。
 
-## 4. 三种运行模式与容量口径
+## 部署与存储
 
-通过单一配置键 `cheeseim.runtime.mode` 切换运行形态：
+六个服务可独立部署，也可由 `bootstrap-all` 在单 JVM 装配。生产关系存储为 PostgreSQL；业务库和历史库可分开配置。对象字节存放于 S3 兼容或本地对象存储，不经 HTTP API 代理大文件。
 
-1. **`all-in-one`**：通过 `:bootstrap-all:bootRun` 在单 JVM 内装配全部七服务，内部使用 Chronicle Queue 与 Dubbo `injvm`，适合本地联调与端到端回归测试。
-2. **`standalone`**：独立启动各服务模块，使用本地配置 + Consul/Dubbo 远程通信，便于单服务调试。
-3. **`cluster`**：叠加 `cluster` profile，切换至 Kafka、Redis Cluster/Sentinel、PgBouncer + PostgreSQL（或扩展引擎集群）以及内网多通道合帧直推。
-
-- **压测基线与测试计划**：Linux Epoll 下的 **5w / 10w** 实测基线以及覆盖 `bootstrap-all`、`standalone`、`cluster` 的 **5w → 10w → 20w → 30w → 50w** 阶梯与复杂业务混合测试计划见 [监控指标、压测基线与测试计划](/docs/guides/monitoring-benchmarks)。
-- **容量口径约束**：`bootstrap-all` 与 `standalone` 受单网关上限（10w 连接）与单实例中间件瓶颈约束，20w 及以上阶梯仅在独立多机 `cluster` 环境验证，**不以单机或受限形态数据线性外推集群容量**。
-
-## 5. 四条状态与链路治理铁律
-
-1. **四层状态归属模型（L0–L3）**：
-   - **L0 进程内瞬态**：仅存活于单进程/单连接生命周期的状态（如 `postoffice` `LocalDeliveryDedupStore`、连接会话撤销缓存）严禁写入 Redis。
-   - **L1 Redis 热态 / 跨节点协调**：在线路由、登录 Lease 与会话单槽单 HASH `uc:s:<userId>:<conversationId>`（合并 `r`/`m`/`u` 及单聊设备送达字段 `d:<deviceId>`，百万 DAU Redis 活跃内存约 **12–18 GB**，不含副本）。
-   - **L2 队列传输态**：`INGRESS` / `GROUP_FANOUT` / `DELIVERY` / `OFFLINE_PUSH` 仅承担异步解耦与削峰，不作为持久化真相源。
-   - **L3 数据库持久权威**：历史消息、`im_message_idempotency`、`im_user_conversation_delivery_state` 与 `conversation_control_event` 构成唯一最终裁决基准。
-2. **唯一幂等裁决点**：每条业务事实只保留一个权威幂等裁决点。消息发送与入站幂等统一由确定性 `serverMsgId` + `payloadFingerprint` 在 `postmaster` 历史事务 `commitBatch`（`im_message_idempotency`）内唯一裁决，禁止在网关（`send-inbox`）或消费端（`ingress-inbox`）叠加按消息 Redis 两阶段抢占租约；S2S `forDurableRecovery` 仅保留纯 DB 远期映射检查。
-3. **数据面与控制面语义三分法**：
-   - **强可靠数据面**：聊天消息经 `commitBatch` 原子提交后才推进水位与投递，不允许静默丢失。
-   - **强可靠控制面**：`MESSAGE_REVOKED`、`MESSAGE_SEND_REJECTED` 等不可丢状态跃迁，以及现阶段的 `READ_ADVANCED`（`CHAT_READ`）写入 `conversation_control_event` Outbox 并经分桶补偿收敛。
-   - **单调状态水位（满足四前提方可退出 Outbox）**：只有同时满足（1）最新水位已可靠持久化；（2）接收方具备主动查询最新水位的接口；（3）正常同步/重连流程会触发该读取；（4）接收方仅凭最新水位即可恢复完整业务语义时，才允许改为尽力在线直推。当前 `DELIVERY_ADVANCED`（已通过 `/read-snapshots` 返回 `peerDeliveredSeq`）、`SEQ_NUDGE`（通过重连同步/历史补拉）满足四前提并退出 Outbox；`CHAT_READ` 现阶段保留 Outbox 待核验离线多端/对端同步闭环后再评估。
-4. **性能回归预算基线（CI/压测防回退红线）**：消息发送 / 入站 / 在线投递主热路径禁止按消息新增临时 Redis Key（不混淆 HTTP 写接口幂等 `idem:api:*` 与 `postbox` 离线推送状态机 `push_state:*`）；单聊纯收发 Redis 命令预算 `≤ 14 cmds/msg`，含 `CHAT_DELIVERY` 预算 `≤ 20 cmds/msg`，`CHAT_DELIVERY` 写入 `im_control_event` 为 `0` 行，群会话写入 `im_device_conversation_delivery` 为 `0` 行。
+相关页面：[服务端总览](/docs/server/overview) · [消息生命周期](/docs/concepts/message-lifecycle) · [存储架构](/docs/concepts/storage-architecture)

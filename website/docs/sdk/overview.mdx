@@ -35,7 +35,7 @@ flowchart LR
 
 | 语言 / 端 | 状态 | 说明 |
 | --- | --- | --- |
-| **Go SDK（`sdks/go`）** | <StatusBadge status="validated" /> | 官方完整实现：`client`（HTTP + TCP Protobuf）+ `engine`（本地存储抽象、送达 ACK 重试、控制事件分页、缺口补洞） |
+| **Go SDK（`sdks/go`）** | <StatusBadge status="implemented" /> | `client` 提供 HTTP 与 TCP 接口，`engine` 负责补洞、撤回同步、单聊送达确认和待确认发送核对。 |
 | **Web TypeScript 协议层** | <StatusBadge status="validated" /> | 随 `apps/CheeseWeb/src/protocol` + `src/engine` 一起提供（WS Binary Frame + IndexedDB），暂未拆分为独立 npm 包 |
 | **iOS / Android 原生 SDK** | <StatusBadge status="planned" /> | 规划中；当前可通过生成 `message_protocol.proto` 与调用标准 HTTP 控制面接入 |
 
@@ -44,6 +44,6 @@ flowchart LR
 | 维度 | `sdks/go/client` | `sdks/go/engine` |
 | --- | --- | --- |
 | 适用场景 | 机器人、压测器、轻量工具或自定义存储状态机 | 正式 IM 客户端（如 `CheeseBox`、`CheeseDesk`） |
-| 核心能力 | Token 登录/刷新、TCP 收发、HTTP 社交/会话/同步 API、事件通道 | 在 `client` 之上封装本地 `Store` 接口、事务级待确认送达 ACK 重放、覆盖区间缺口自动补拉、控制事件分页补偿、撤回 Tombstone 与纯内存 Typing 节流 |
+| 核心能力 | 登录、TCP、HTTP 和事件通道 | 本地存储、缺口补拉、单聊送达确认、撤回与发送状态核对 |
 
 下一步：阅读 [Go SDK 快速接入](/docs/sdk/go-sdk)。

@@ -21,7 +21,7 @@ description: 基于 Go Core + Wails v3 + SQLite FTS5 + @cheeseim/ui 的轻内存
 
 共享无头核心（Go，亦可经 cmd/cheesecore + internal/ipc 作为独立 UDS IPC 进程运行）
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
-    -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 控制事件分页 / Tombstone)
+    -> sdks/go/engine (gap recovery / direct chat ACK / mutations / send-status)
         ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
         └──> internal/store (按 userId 隔离 SQLite WAL + FTS5)
 ```
@@ -34,7 +34,7 @@ description: 基于 Go Core + Wails v3 + SQLite FTS5 + @cheeseim/ui 的轻内存
 - **独立副窗与流式媒体**：支持 `WindowService.OpenPopoutConversation` 独立会话小窗及 `/local-media/*` 磁盘流式中间件。
 - **事务级协议不变量**：
   - `SaveIncomingWithDeliveryAck` 在同一 SQLite 事务内原子写入消息与 `pending_delivery_acks`，提交后再调用 `AckDeliveredWithOperationID`；
-  - `ApplyControlEventPage` 在单事务内幂等应用控制事件并推进 `control_cursor`；
+  - 离线撤回由 Engine 按会话游标拉取并应用到本地消息。
   - `FORCE_LOGOUT` 清除内存态与 Token 并停止自动重连，同时保留 `{dataDir}/users/{base64url(userId)}/im.db` 本地历史库。
 
 ## 通讯录视图预览

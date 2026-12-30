@@ -118,7 +118,7 @@ sequenceDiagram
 | **`LoginLeaseStore` 全局登录租约** | Redis `online:lease:v3:{hashTag}:active/meta` | 1. 同端互踢/多端上限并发登录脑裂；<br/>2. 跨节点踢人消息乱序到达 | 每次认证生成递增 **`generation`**，踢人和清理只允许删除 `<=` 指定代际的旧连接，绝不误杀刚重连成功的新连接 |
 | **`RouteHeartbeat` 在线路由** | Redis `online:user:v2:{userId}` HASH，TTL **600s** | 1. 静默长连接路由提前过期导致消息误走离线推送；<br/>2. 节点宕机后永久残留“幽灵在线态” | Lua 续期与断连删除均校验 **`connectionId`**，防止旧连接的延迟清理误删同设备新连接的路由 |
 | **`sessionValidatedAt` 撤销复核租约** | 内存 `UserConnection` 字段，**60s** 有效 | 避免每次 `HEARTBEAT` 都查 Redis 撤销表，同时确保用户被封禁/改密后 60s 内失去快路径资格 | 配合 EventLoop 读 `volatile` 与业务指令复核，既保 0-RTT 心跳吞吐，又兜底权限收敛 |
-| **`DeliveryDedupStore` 投递去重租约** | Redis 单 key Lua，TTL **120s** + 本地 L1 终态缓存 | 1. MQ 重复投递导致客户端收到两条一样的消息；<br/>2. 写 Socket 失败却提前标已投递导致丢消息 | 采用 `claim(ownerToken) -> Netty 写 -> commit/abort` 两阶段，并校验 `ownerToken` 防止超时后误提交 |
+| `LocalDeliveryDedupStore` | 连接级内存占位和有界终态 | 抑制同连接保留窗口内的重复写入 | 按 `connectionId` 隔离，写完成后提交或释放占位 |
 
 ---
 
@@ -221,54 +221,44 @@ sequenceDiagram
 
 ---
 
-## 7. 三道背压防线与下行投递去重收口
+## 7. 背压和下行投递去重
 
-### 7.1 三道背压防线：从入口到堆外内存
+### 7.1 在途请求与出站水位
 
 | 防线位置 | 触发条件与阈值 | 处理动作 | 预防了什么故障？ |
 | --- | --- | --- | --- |
 | **1. 上行在途并发背压** (`ChatSendMessageHandler`) | 单连接在途异步 `CHAT_SEND` 达到 `max-inflight-sends-per-conn`（默认 **16**） | 立即拒绝入队，返回 `1006 RATE_LIMITED`（**不断连**） | 防止单个高频脚本客户端占满 `MessageSendPipeline` 与 Kafka 生产者缓冲 |
 | **2. 出站慢连接水位背压** (`OutboundBackpressureHandler`) | 通道 `!channel.isActive()` 或超过写缓冲高水位（默认 **64 KiB / 256 KiB**，`!isWritable()`） | 立即 `ReferenceCountUtil.release(msg)` 释放堆外 `ByteBuf`，失败 write promise 并**主动关闭慢连接** | 防止弱网/卡死客户端只收不读，导致 Netty 出站队列无限积压引发整机堆外内存 OOM |
-| **3. 下行完成池有界保护** (`DeliveryWriteFinalizer`) | `ThreadPoolExecutor` + 有界 `ArrayBlockingQueue` 满 | 采用 `AbortPolicy` 拒绝任务并记错日志，**绝不在 EventLoop 降级同步写 Redis** | 防止 Redis 抖动时阻塞公网 EventLoop，未提交的 `claim` 靠 120s TTL 自动过期释放 |
 
-### 7.2 下行投递去重与 `DeliveryWriteFinalizer` 异步收口
+### 7.2 连接级去重与超时
 
-`OnlineDispatcherImpl` 配合进程内有界原子去重 `LocalDeliveryDedupStore`（`inFlight` 永不按容量淘汰，终态按 `connectionId` 维护 O(1) 有界环形队列，断连即随连接移除释放，零全局全表扫描与零 Redis 访问）与 `DeliveryWriteFinalizer` 实现**“不重复投递、写失败不丢消息、绝不阻塞 EventLoop / Lettuce I/O 线程”**：
+`OnlineDispatcherImpl` 按 `(deliveryId, userId, connectionId)` 申请本地占位。`LocalDeliveryDedupStore` 为在途写保留占位，按连接限制终态记录数量。断开连接时可释放状态。新连接仍需按消息身份去重。
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant PMN as postman / DirectPush
-    participant OD as OnlineDispatcherImpl
-    participant DEDUP as LocalDeliveryDedupStore (进程内有界原子去重)
-    participant EL as Netty EventLoop (Socket)
-    participant FIN as DeliveryWriteFinalizer (专用完成池)
-
-    PMN->>OD: 下发待投递消息 (deliveryId, userId, deviceId)
-    OD->>DEDUP: 1. 检查本地 L1 终态缓存 -> 未命中则 Redis Lua claim
-    alt 已被投递 (DELIVERED) 或其他线程正在投递 (IN_PROGRESS)
-        DEDUP-->>OD: 短路跳过 / 返回去重状态
-    else 抢占成功 (ACQUIRED, 携带 ownerToken)
-        OD->>EL: 2. 写入 Socket (返回 ChannelFuture)
-        OD->>FIN: 3. awaitAndFinalizeAsync(writeFuture, claim, timeoutMs)
-        alt 超时前 writeFuture 完成
-            EL-->>FIN: 回调离开 EventLoop 投递到专用完成池
-            alt 写入成功
-                FIN->>DEDUP: 校验 ownerToken 原子 commit -> 标记 DELIVERED
-                FIN-->>PMN: 返回 OK
-            else 写入失败 (断连 / 背压)
-                FIN->>DEDUP: 校验 ownerToken 原子 abort -> 删除占位允许重试/离线推送
-                FIN-->>PMN: 返回 SEND_FAILED
-            end
-        else 超过 timeoutMs 仍未写完
-            FIN-->>PMN: 先返回 WRITE_PENDING
-            Note over EL,FIN: 后台 writeFuture 最终完成后仍走 lateSettlement\n在完成池异步执行 commit 或 abort，避免悬挂占位
+    participant M as postmaster
+    participant G as OnlineDispatcherImpl
+    participant D as LocalDeliveryDedupStore
+    participant N as Netty channel
+    M->>G: Direct push
+    G->>D: Claim delivery on connection
+    alt Already delivered or in progress
+        G-->>M: Return existing status
+    else Acquired
+        G->>N: Write and observe ChannelFuture
+        opt Timeout wins
+            G-->>M: WRITE_PENDING
+        end
+        N-->>G: Final write outcome
+        G->>D: Commit success or abort failure
+        opt Completion won before timeout
+            G-->>M: Return write result
         end
     end
 ```
 
-- **两阶段提交语义（先写 Socket 后置 `commit`）**：先写死 `DELIVERED` 再写 Socket 时，一旦 TCP 写缓冲区满或对端半开断连导致写入失败，消息将既不重投也不触发离线推送，造成静默丢消息。先异步写入再根据 `ChannelFuture` 终态执行 `commit` 或 `abort`，才能保证失败可恢复。
-- **独立完成池隔离**：`writeFuture` 回调运行在 Netty EventLoop 上，而 `commitAsync` 回调运行在 Lettuce I/O 线程上；将收口动作投递至 `DeliveryWriteFinalizer` 专用有界线程池，可彻底避免跨框架 I/O 线程死锁与连接池耗尽。
+写完成与超时竞争同一个原子标记。超时只结束上游等待，回调仍按实际结果在内存中完成 `commit` 或 `abort`。`SOCKET_WRITTEN` 不能替代接收端本地落盘后的 `CHAT_DELIVERY`。
+
 - **唯一网关错误出口**：所有协议错误统一经 `GatewayErrorMapper` 构造 TCP 命令 `90`（`ProtoErrorResponse`）或 WS `ProtoServerEnvelope.error`，由 `ErrorMessageResolver` 填充安全英文默认提示。
 
 ---

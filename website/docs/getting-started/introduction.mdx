@@ -30,16 +30,16 @@ CheeseIM 针对上述问题提供了完整的端到端参考实现。
 
 | 目录 | 技术栈 | 职责 |
 | --- | --- | --- |
-| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle（20 子模块） | 七大邮局域核心微服务、队列/状态基础设施、可插拔存储层与单 JVM / 集群运行入口 |
+| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle（当前工作区模块） | 六个邮局域服务、队列/状态基础设施、PostgreSQL 存储层与单 JVM / 集群运行入口 |
 | `sdks/go/` | Go 1.26 · `google.golang.org/protobuf` | 官方 IM Client SDK（`client`）与通用多端同步状态机（`engine`） |
 | `apps/` | React 19 · TypeScript · Wails v3 · Bubble Tea | `CheeseWeb`（Web 端）、`CheeseDesk`（跨平台桌面端）、`CheeseBox`（TUI 终端）及共享 UI 包 `@cheeseim/ui` |
 
 ## 核心设计特点
 
-- **邮局域七服务解耦**：接入（`postoffice`）、定序落库与群扩散（`postmaster`）、内网直推（`postman`）、离线推送（`postbox`）、名录账簿（`postbook`）、包裹仓（`postdepot`）与前台柜台（`postdesk`）边界清晰。
-- **一套代码两种部署形态**：`all-in-one`（`bootstrap-all` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`cluster`（独立 6 服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
+- **邮局域六服务协作**：接入（`postoffice`）、定序落库与群扩散及在线/离线派发（`postmaster`）、离线推送适配（`postman`）、名录账簿（`postbook`）、包裹仓（`postdepot`）与前台柜台（`postdesk`）。
+- **一套代码两种部署形态**：`all-in-one`（`bootstrap-all` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`cluster`（独立六服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
 - **统一二进制 Protobuf 线协议**：TCP 与 WebSocket（Binary Frame）共享同一份 `message_protocol.proto` 定义。
-- **PostgreSQL 主存储 + 可插拔 SPI**：主实现为 `storage-jdbc` + `storage-postgres`（jOOQ 类型安全 DSL + 32 路分区/Citus），并通过 `cheeseim.storage.type` 扩展支持 MySQL 8.0+ 与 MongoDB。
+- **PostgreSQL 存储**　`storage-jdbc` 实现仓储，`storage-postgres` 负责方言和装配。业务库与历史库可以独立部署。
 
 <Recap>
 - CheeseIM 是完整的全栈 IM 参考实现，包含服务端、Go SDK 与三端客户端。

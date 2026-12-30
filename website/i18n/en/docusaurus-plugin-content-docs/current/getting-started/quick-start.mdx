@@ -22,7 +22,7 @@ This page offers the shortest path to running CheeseIM locally: use the one-comm
 | JDK | **Java 25** | Required for building and running `server/` with Gradle |
 | Go | **Go 1.26.0+** | Required for `sdks/go`, `CheeseBox`, and the `CheeseDesk` core |
 | Node.js | **Node 20+ / 22 LTS** | Required for `CheeseWeb` and the documentation site |
-| PostgreSQL | **16+ / 17** | Default recommended primary storage (MySQL 8.0+ / MongoDB extensions also supported) |
+| PostgreSQL | **16+ / 17** | The only relational storage implementation in the current workspace |
 | Redis | **7.0+** | Online routing, hot conversation watermarks, rate limiting, and deduplication state |
 | Docker | Optional | For running the one-command E2E script or spinning up local middleware |
 
@@ -95,13 +95,13 @@ Confirm that your local build environment is healthy (no external DB or Redis is
 ```bash
 cd server
 ./gradlew compileJava
-./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :postbook:test :postdepot:test :postdesk:test
+./gradlew :postoffice:test :postmaster:test :postman:test :postbook:test :postdepot:test :postdesk:test
 
 cd ../sdks/go
 go test ./...
 ```
 
 <Recap>
-- For local development, start with `bootstrap-all` (`cheeseim.runtime.mode=all-in-one`), which runs all seven services inside a single JVM.
+- For local development, start with `bootstrap-all` (`cheeseim.runtime.mode=all-in-one`), which runs the complete server logic inside a single JVM.
 - Next, proceed to [Send Your First Message](/docs/getting-started/first-message) to issue a token, open a TCP connection, and exchange real-time messages with the Go SDK.
 </Recap>

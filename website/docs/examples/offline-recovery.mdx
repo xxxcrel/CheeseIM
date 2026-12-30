@@ -1,83 +1,50 @@
 ---
-title: 示例：断线重连与离线消息恢复
-description: 完整演示断线后通过 Reconnect、SyncConversations、SyncControlEvents 与 PullMessages 恢复零遗漏视图。
+title: 断线恢复与历史补拉
+description: 使用 Go Engine 恢复会话、消息、已读、撤回和待确认发送状态。
 ---
 
-# 示例：断线重连与离线消息恢复 <StatusBadge status="validated" />
+# 断线恢复与历史补拉
 
-<Intro>
-弱网或进程重启后，客户端如何确保消息一条不丢、撤回与已读状态一条不错？本示例展示与 `sdks/go/engine` 一致的四步无损恢复闭环。
-</Intro>
+## 使用 Go Engine
 
-## 四步离线恢复闭环
+以下函数接收已登录并配置本地 Store 的 `*engine.Engine`，在连接断开后重连并打开目标会话。
 
 ```go
-func recoverAfterReconnect(ctx context.Context, cli *client.Client, savedControlCursor int64) (int64, error) {
-	// 第 1 步：重建 TCP 长连接（配置了 TokenProvider 时会自动刷新 IM Token）
-	if _, err := cli.Reconnect(ctx); err != nil {
-		return savedControlCursor, err
-	}
-
-	// 第 2 步：基于本地游标增量同步会话元数据（置顶/免打扰/新会话/删除状态）
-	if _, err := cli.SyncConversations(ctx); err != nil {
-		return savedControlCursor, err
-	}
-
-	// 第 3 步：分页追赶离线期间的可靠控制事件（已读、送达、撤回）
-	cursor := savedControlCursor
-	for {
-		page, err := cli.SyncControlEvents(ctx, cursor, 100)
-		if err != nil {
-			return cursor, err
-		}
-		for _, ev := range page.Events {
-			// 在本地事务内幂等应用 ev.Read / ev.Delivery / ev.Revoke
-			_ = ev
-		}
-		cursor = page.NextCursor
-		if !page.HasMore {
-			break
-		}
-	}
-
-	// 第 4 步：获取服务端最新 maxSeq 并按区间补拉缺失消息
-	snapshots, err := cli.GetConversationMaxSeqs(ctx)
-	if err != nil {
-		return cursor, err
-	}
-	var ranges []types.SeqRange
-	for _, s := range snapshots {
-		synced := cli.GetSyncedMaxSeq(s.ConversationID)
-		if s.MaxSeq > synced {
-			ranges = append(ranges, types.SeqRange{
-				ConversationID: s.ConversationID,
-				BeginSeq:       synced + 1,
-				EndSeq:         s.MaxSeq,
-			})
-		}
-	}
-	if len(ranges) > 0 {
-		pulled, err := cli.PullMessages(ctx, ranges, 100)
-		if err != nil {
-			return cursor, err
-		}
-		for _, conv := range pulled {
-			for _, m := range conv.Messages {
-				// 写入本地持久化存储并推进 syncedMaxSeq
-				cli.UpdateSyncedMaxSeq(conv.ConversationID, m.Sequence)
-			}
-			// 落盘后上报设备送达高水位，抑制冗余离线推送
-			if len(conv.Messages) > 0 {
-				lastSeq := conv.Messages[len(conv.Messages)-1].Sequence
-				_ = cli.AckDelivered(conv.ConversationID, lastSeq)
-			}
-		}
-	}
-
-	return cursor, nil
+func resume(ctx context.Context, e *engine.Engine, id string) ([]engine.MessageRecord, error) {
+    if _, err := e.Reconnect(ctx); err != nil {
+        return nil, err
+    }
+    return e.OpenConversation(ctx, id, 50)
 }
 ```
 
-<Recap>
-- 生产客户端推荐直接使用 `sdks/go/engine`，上述四步恢复、覆盖区间补洞及持久化待确认 `Delivery ACK` 均已内置实现。
-</Recap>
+## 使用底层 Client
+
+1. `Reconnect` 后调用 `SyncConversations`，应用全量快照或增量变更。删除后重新出现的会话可能触发全量返回。
+2. 用 `GetConversationMaxSeqs` 获取快照。合并本端已读与单聊对端已读、送达水位，按本机覆盖区间生成缺口。
+3. 按 `PullMessages` 返回的覆盖范围分页。消息和覆盖区间持久化后，仅对规范单聊确认连续落盘的最高序号。
+4. 即使 `maxSeq` 不变，也要逐会话同步撤回。以下回调 `apply` 应在本地事务内应用撤回并保存下一游标。
+
+```go
+func syncRevocations(ctx context.Context, cli *client.Client, id string,
+    cursor types.MessageMutationSyncCursor,
+    apply func([]types.MessageMutation, types.MessageMutationSyncCursor) error,
+) error {
+    for {
+        page, err := cli.SyncConversationMutations(ctx, id, cursor, 100)
+        if err != nil { return err }
+        next := types.MessageMutationSyncCursor{
+            AfterCreatedAt: page.NextCreatedAt,
+            AfterMutationID: page.NextMutationID,
+        }
+        if page.HasMore && next == cursor { return errors.New("mutation cursor stalled") }
+        if err := apply(page.Mutations, next); err != nil { return err }
+        if !page.HasMore { return nil }
+        cursor = next
+    }
+}
+```
+
+## 发送方只收到 Broker ACK
+
+将仍处于 `broker_accepted` 的消息按会话分组。每批最多 100 个 `clientMsgId`，调用 `cli.CheckPendingSendStatus(ctx, id, ids)`。`COMMITTED` 表示历史已提交，`REJECTED` 表示拒收。`PENDING` 表示尚无可用结果，保留待确认状态。拒收缓存可能过期，不能据查询未命中推断成功。

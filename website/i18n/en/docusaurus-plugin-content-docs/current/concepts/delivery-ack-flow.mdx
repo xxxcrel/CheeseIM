@@ -1,75 +1,42 @@
 ---
-title: Device Delivery Watermark (CHAT_DELIVERY)
-description: The device-scoped monotonic delivery-watermark ACK flow and its responsibility boundary with account-level read receipts (CHAT_READ).
+title: Direct Chat Delivery (CHAT_DELIVERY)
+description: Devices acknowledge contiguous local writes. The server merges progress per user and conversation.
 ---
 
-# Device Delivery Watermark Design (CHAT_DELIVERY) <StatusBadge status="validated" />
+# Direct Chat Delivery (CHAT_DELIVERY)
 
-<Intro>
-In a multi-device IM system, **which device received a message** and **whether the user has read it** are fully independent dimensions. `CHAT_DELIVERY` applies **only to canonical direct chats (`s:<min>:<max>`)**, monotonically advancing the **device-level delivery watermark** for `(userId, deviceId, conversationId)`. Normal groups, super groups, and notification conversations do not report device delivery ACKs; they converge via TCP transport, authorized history catch-up, and foreground `CHAT_READ`.
-</Intro>
+If a phone acknowledges 42 and a desktop later acknowledges 38, the sender still sees `peerDeliveredSeq = 42`. At least one device confirmed that progress. The desktop may still be behind. [CHAT_READ](/docs/concepts/read-receipt-flow) tracks reading separately.
 
----
-
-## 1. Boundary with `CHAT_READ`
-
-| Dimension | `CHAT_DELIVERY` (direct-chat device delivery watermark) | `CHAT_READ` (read receipt) |
-| --- | --- | --- |
-| **Conversation scope** | Canonical direct chat `s:<min>:<max>` only (non-direct requests are rejected at the gateway with `INVALID_PARAM`) | Direct and group chats (reported only when actively viewed in foreground) |
-| **State ownership granularity** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
-| **Business semantics** | Highest `seq` successfully persisted/received by a specific device | Highest `seq` the user has read after opening the conversation (clears unread count and syncs read state across devices) |
-| **Hot state & offline recovery** | Single-slot Redis HASH `uc:s:<uid>:<cid>` field `d:<deviceId>` + batched `im_device_conversation_delivery`; 50ms micro-batched best-effort direct push to online sender, offline recovery via `peerDeliveredSeq` in `/read-snapshots` (no outbox) | Redis `uc:s` field `r` + batched persistence + `conversation_control_event` outbox compensation |
-| **Gateway execution domain** | `statusExecutor` (isolated concurrency pool; does not block `CHAT_SEND`) | `statusExecutor` |
-| **Authoritative decision service** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
-
----
-
-## 2. End-to-End Flow and Security Validation
-
-```mermaid
-flowchart LR
-    Client["Client receives a direct message and persists it locally"] -->|"Send CHAT_DELIVERY (s:..., deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
-    Gateway --> Validate{"Canonical s: participant\nand deviceId == connection.deviceId, seq > 0?"}
-    Validate -->|"No"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM (zero RPC)"]
-    Validate -->|"Yes (switch to statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
-    RPC --> Postbook["postbook: L1 view cache + uc:s 1-RTT Lua monotonic advance\n(batched im_device_conversation_delivery)"]
-    Postbook --> Ack["Write CHAT_DELIVERY ACK + 50ms micro-batched best-effort sender push"]
-```
-
----
-
-## 3. End-to-End Sequence Diagram
+## Reporting and merging progress
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant C as Client device D1
-    participant PO as postoffice (gateway)
-    participant SP as statusExecutor
-    participant PB as postbook (DeliveryStateService)
-    participant ST as Redis / primary store
-
-    C->>PO: CHAT_DELIVERY (convId, deviceId="D1", maxDeliveredSeq=120, opId="op-9")
-    PO->>PO: Verify authenticated state and command.deviceId == connection.deviceId
-    PO->>SP: Submit to statusExecutor (isolated from CHAT_SEND)
-    SP->>PB: Dubbo acknowledge(userId, "D1", convId, 120, "op-9")
-    PB->>ST: Check opId idempotency and monotonically advance deliveredSeq = max(old, 120)
-    ST-->>PB: Return latest watermark
-    PB-->>SP: DeliverySeqUpdate
-    SP-->>PO: Switch back to EventLoop and write CHAT_DELIVERY ACK
+    participant C as Recipient device
+    participant G as postoffice
+    participant B as postbook
+    participant R as Redis
+    participant P as PostgreSQL
+    participant M as postmaster
+    C->>G: CHAT_DELIVERY (device_id, op_id, max_delivered_seq)
+    G->>B: Check direct conversation and device
+    B->>B: Bound by visible history
+    B->>R: advanceIfPresent
+    alt Missing d
+        B->>P: Load delivered_seq
+        B->>R: advanceFromPersisted
+    end
+    par Write behind
+        B->>P: Merge delivered_seq
+    and Online notification
+        B->>M: Batch delivery notifications
+        M-->>G: Best-effort direct push to sender
+    end
 ```
 
----
+- `ProtoChatDeliveryAckCommand` carries `conversation_id`, `max_delivered_seq`, `device_id` and `op_id`. The gateway checks the connection identity. `DeliveryStateServiceImpl` checks the canonical direct chat ID and its participants. Skip delivery ACKs for `g:`, `n:` and `ng:`.
+- Persist the message and covered range before acknowledging contiguous progress. If 41 is missing, fill the gap before acknowledging 42. A gateway write only confirms transport progress.
+- The Redis hash `uc:s:<uid>:<cid>` stores delivery in `d` and read progress in `r` with a default seven-day TTL. `device_id` identifies the reporter. The server batches writes to `im_user_conversation_sync_point.delivered_seq` by user and conversation.
 
-## 4. Key Design Points
+## Recovery
 
-1. **Strict `command.deviceId == connection.deviceId` validation**: At the gateway, the reported device ID must match the `deviceId` bound to the authenticated long connection. This prevents a client from forging another device's delivery watermark, which could cause that device to miss offline messages.
-2. **`opId` idempotency and protection against asynchronous ACK reordering**: After a client reconnects, it may resend delivery confirmations. A stable `opId`, together with the persistence layer's monotonic `GREATEST` advancement, ensures out-of-order replays cannot move the watermark backwards.
-3. **Does not block the main send path**: Dubbo RPC runs in the `statusExecutor` concurrency pool, so even a short storage delay does not cause head-of-line blocking for `CHAT_SEND` on the same connection.
-
----
-
-## Related Documentation
-
-- Gateway threads and execution-domain isolation: [postoffice Deep Design](/docs/server/postoffice)
-- Other control signals: [Read Receipt (`CHAT_READ`)](/docs/concepts/read-receipt-flow) · [Message Revocation (`CHAT_REVOKE`)](/docs/concepts/message-revoke-flow) · [Typing State (`CHAT_TYPING`)](/docs/concepts/typing-indicator-flow)
+If a notification is missed, fetch `GET /api/im/conversations/read-snapshots` or its `/page` variant and merge the largest `peerDeliveredSeq`. Losing both buffered writes and hot state can leave PostgreSQL behind. Devices can repeat their highest contiguous ACK. Each device still needs to [fill its own history gaps](/docs/examples/offline-recovery).

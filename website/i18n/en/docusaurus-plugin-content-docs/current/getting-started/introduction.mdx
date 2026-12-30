@@ -30,16 +30,16 @@ CheeseIM provides a complete end-to-end reference implementation addressing all 
 
 | Directory | Tech Stack | Responsibilities |
 | --- | --- | --- |
-| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle (20 submodules) | Seven postal-domain microservices, queue/state infrastructure, pluggable database & object-storage layers, and single-JVM / cluster runtime entrypoints |
+| `server/` | Java 25 · Spring Boot 4.2 · Apache Dubbo 3.3 · Gradle (current workspace modules) | Six postal-domain services, queue/state infrastructure, pluggable database & object-storage layers, and single-JVM / cluster runtime entrypoints |
 | `sdks/go/` | Go 1.26 · `google.golang.org/protobuf` | Official IM Client SDK (`client`) and shared multi-device sync state machine (`engine`) |
 | `apps/` | React 19 · TypeScript · Wails v3 · Bubble Tea | `CheeseWeb` (Web client), `CheeseDesk` (cross-platform desktop client), `CheeseBox` (TUI terminal client), and shared UI package `@cheeseim/ui` |
 
 ## Core Architectural Highlights
 
-- **Seven decoupled postal-domain services**: Clean boundaries across front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), ingress gateway (`postoffice`), sequencing/persistence/group fanout (`postmaster`), intranet direct push (`postman`), and offline push (`postbox`).
-- **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (7 standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
+- **Six cooperating postal-domain services**: front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), ingress gateway (`postoffice`), sequencing/persistence/group fanout and online/offline dispatch (`postmaster`), and offline push adapters (`postman`).
+- **One codebase, two deployment modes**: `all-in-one` (`bootstrap-all` + Chronicle + Dubbo `injvm`) for local single-JVM development and integration, and `cluster` (six standalone services + Kafka + remote Dubbo + Redis Cluster/Sentinel) for distributed production clusters.
 - **Unified binary Protobuf wire protocol**: Both TCP and WebSocket (Binary Frame) share the exact same `message_protocol.proto` definition.
-- **Primary PostgreSQL storage + pluggable SPI**: Built around `storage-jdbc` + `storage-postgres` (jOOQ type-safe DSL + 32-way partitioning / Citus), with MySQL 8.0+ and MongoDB extensions selectable via `cheeseim.storage.type`.
+- **PostgreSQL storage**. `storage-jdbc` implements repositories. `storage-postgres` supplies the dialect and configuration. Business data and history may use separate databases.
 
 <Recap>
 - CheeseIM is a complete full-stack IM reference implementation spanning the server, Go SDK, and three client platforms.

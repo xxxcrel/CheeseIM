@@ -23,7 +23,7 @@ apps/CheeseWeb/src/
 │   └── wsClient.ts         # WebSocket Binary Frame gateway client (auth / 25s heartbeat / Full Jitter reconnect)
 ├── engine/
 │   ├── storage.ts          # localStorage (settings) + bounded per-user IndexedDB cache
-│   └── syncEngine.ts       # Incremental sync, seq-based pull, control-event catch-up, and optimistic send state machine
+│   └── syncEngine.ts       # sync, range pulls, mutations, send-status
 ├── store/webStore.ts       # Zustand state bridge layer
 └── components/             # Reuses @cheeseim/ui and extends it with stage wallpaper and status island
 ```
@@ -31,7 +31,7 @@ apps/CheeseWeb/src/
 ## Key Protocol & Sync Implementation
 
 1. **Connection & authentication**: `CheeseWsClient` connects to `/ws` (`binaryType = "arraybuffer"`) and immediately sends `CommandType.AUTH (10)` in `onopen`; upon receiving `ProtoAuthResponse`, it starts a 25s heartbeat (`CommandType.HEARTBEAT (20)`) and triggers incremental sync.
-2. **Conversation & control-event catch-up**: Calls `GET /api/im/conversations/sync/incremental` first, merges `read-snapshots` and `max-seqs`, and catches up read, delivery, and revoke events via `GET /api/im/conversations/control-events`.
+2. **Reconnect**. Sync conversations, merge `read-snapshots`, fetch `mutations` per conversation and reconcile pending messages with `send-status`.
 3. **Message state machine**: Inserts an optimistic local message in `sending` state → sends `CHAT_SEND (30)` → advances to `broker_accepted` on `CHAT_SEND_ACK (31)` → automatically derives `delivered` / `read` from `CHAT_DELIVERY (37)` / `CHAT_READ (33)`.
 4. **Local caching**: Persists recent conversations and up to 200 messages per conversation to IndexedDB partitioned by `userId`; immediately clears the user's cache on active logout or `FORCE_LOGOUT`.
 

@@ -1,75 +1,42 @@
 ---
-title: 设备送达水位（CHAT_DELIVERY）
-description: 基于设备维度的单调送达高水位 ACK 链路，以及与账号级已读回执（CHAT_READ）的职责边界。
+title: 单聊送达水位（CHAT_DELIVERY）
+description: 设备确认本地连续落盘进度，服务端按用户和会话合并送达水位。
 ---
 
-# 设备送达水位设计（CHAT_DELIVERY） <StatusBadge status="validated" />
+# 单聊送达水位（CHAT_DELIVERY）
 
-<Intro>
-在多端同时在线的 IM 系统中，**“消息送达了哪台设备”** 与 **“用户是否已经阅读”** 是两个完全正交的维度。`CHAT_DELIVERY` **仅适用于规范单聊（`s:<min>:<max>`）**，按 `(userId, deviceId, conversationId)` 单调推进**设备级送达高水位**；普通群、超级群与通知会话不上报设备送达，依赖 TCP 传输、授权历史补拉与前台 `CHAT_READ` 保证收敛。
-</Intro>
+接收方的手机确认到 42，电脑随后确认到 38。发件人看到的 `peerDeliveredSeq` 仍为 42。它表示接收账号至少有一端确认到这里，不能据此判断电脑已经完成同步。已读进度另由 [CHAT_READ](/docs/concepts/read-receipt-flow) 推进。
 
----
-
-## 1. 与 `CHAT_READ` 的边界对比
-
-| 维度 | `CHAT_DELIVERY`（单聊设备送达水位） | `CHAT_READ`（已读回执） |
-| --- | --- | --- |
-| **适用会话范围** | 仅规范单聊 `s:<min>:<max>`（非单聊网关直接返回 `INVALID_PARAM`） | 单聊与群聊（仅前台活跃阅读时上报） |
-| **状态归属粒度** | `(userId, deviceId, conversationId)` | `(userId, conversationId)` |
-| **业务语义** | 某台具体设备已成功落库/接收到的最高 `seq` | 用户已打开会话阅读的最高 `seq`（驱动未读数清零与多端已读同步） |
-| **热态存储与同步恢复** | Redis 单槽 `uc:s:<uid>:<cid>` 字段 `d:<deviceId>` + 异步批落库 `im_device_conversation_delivery`；在线 50ms 微批直推发件人，离线经 `/read-snapshots` 返回 `peerDeliveredSeq` 收敛（不写 Outbox） | Redis `uc:s` 字段 `r` + 异步批落库 + `conversation_control_event` Outbox 补偿 |
-| **网关接入执行域** | `statusExecutor`（独立并发池，不阻塞 `CHAT_SEND`） | `statusExecutor` |
-| **权威裁决服务** | `postbook` (`DeliveryStateService`) | `postbook` (`ReadStateService`) |
-
----
-
-## 2. 端到端流程图与安全校验
-
-```mermaid
-flowchart LR
-    Client["客户端收到单聊下行消息并本地落库"] -->|"发送 CHAT_DELIVERY (s:..., deviceId, maxDeliveredSeq, opId)"| Gateway["postoffice: ChatDeliveryMessageHandler"]
-    Gateway --> Validate{"规范单聊 s: 参与者\n且 deviceId == connection.deviceId、seq > 0 ?"}
-    Validate -->|"否"| Reject["GatewayErrorMapper -> 1001 INVALID_PARAM (零 RPC)"]
-    Validate -->|"是 (切至 statusExecutor)"| RPC["Dubbo: DeliveryStateService.acknowledge"]
-    RPC --> Postbook["postbook: L1 视图缓存 + uc:s 1-RTT Lua 单调推进\n(im_device_conversation_delivery 批落库)"]
-    Postbook --> Ack["回写 CHAT_DELIVERY ACK + 50ms 微批尽力直推发件人"]
-```
-
----
-
-## 3. 端到端时序图
+## 设备上报与服务端合并
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant C as 客户端设备 D1
-    participant PO as postoffice (网关)
-    participant SP as statusExecutor
-    participant PB as postbook (DeliveryStateService)
-    participant ST as Redis / 主存储
-
-    C->>PO: CHAT_DELIVERY (convId, deviceId="D1", maxDeliveredSeq=120, opId="op-9")
-    PO->>PO: 校验已认证态与 command.deviceId == connection.deviceId
-    PO->>SP: 投递至 statusExecutor（与 CHAT_SEND 隔离）
-    SP->>PB: Dubbo acknowledge(userId, "D1", convId, 120, "op-9")
-    PB->>ST: 幂等检查 opId 并单调推进 deliveredSeq = max(old, 120)
-    ST-->>PB: 返回最新水位
-    PB-->>SP: DeliverySeqUpdate
-    SP-->>PO: 切回 EventLoop 回写 CHAT_DELIVERY ACK
+    participant C as Recipient device
+    participant G as postoffice
+    participant B as postbook
+    participant R as Redis
+    participant P as PostgreSQL
+    participant M as postmaster
+    C->>G: CHAT_DELIVERY (device_id, op_id, max_delivered_seq)
+    G->>B: Check direct conversation and device
+    B->>B: Bound by visible history
+    B->>R: advanceIfPresent
+    alt Missing d
+        B->>P: Load delivered_seq
+        B->>R: advanceFromPersisted
+    end
+    par Write behind
+        B->>P: Merge delivered_seq
+    and Online notification
+        B->>M: Batch delivery notifications
+        M-->>G: Best-effort direct push to sender
+    end
 ```
 
----
+- `ProtoChatDeliveryAckCommand` 携带 `conversation_id`、`max_delivered_seq`、`device_id` 和 `op_id`。网关核对连接身份，`DeliveryStateServiceImpl` 校验规范单聊 ID 与参与者。`g:`、`n:`、`ng:` 不上报送达。
+- 客户端先持久化消息和覆盖区间，再确认连续进度。缺少 41 时即使收到了 42，也应先补洞。网关写成功仅说明传输层接受了写操作。
+- `uc:s:<uid>:<cid>` 的 `d` 保存单聊送达水位，`r` 保存已读水位，默认 TTL 为 7 天。`device_id` 用于标识上报端，持久化键为用户与会话。`im_user_conversation_sync_point.delivered_seq` 通过异步合并写入。
 
-## 4. 关键设计要点
+## 断线与恢复
 
-1. **强校验 `command.deviceId == connection.deviceId`**：网关入口强制校验上报设备号与当前长连接认证绑定的 `deviceId` 一致，防止客户端伪造其他设备的送达水位（导致另一台设备漏推离线消息）。
-2. **`opId` 幂等与异步回执防乱序**：客户端断网重连后可能重发送达确认，携带稳定 `opId` 与持久化层 `GREATEST` 单调推进共同保证乱序重放不会回退水位。
-3. **不阻塞主发送链路**：走 `statusExecutor` 并发池执行 Dubbo RPC，即使存储层短暂延迟也不会对同一连接上的 `CHAT_SEND` 造成队头阻塞。
-
----
-
-## 相关文档
-
-- 网关线程与执行域隔离：[postoffice 深度设计](/docs/server/postoffice)
-- 其他控制信令：[已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow) · [消息撤回（CHAT_REVOKE）](/docs/concepts/message-revoke-flow) · [输入中状态（CHAT_TYPING）](/docs/concepts/typing-indicator-flow)
+在线提示丢失后，发件人查询 `GET /api/im/conversations/read-snapshots` 或其 `/page` 分页接口，按最大值合并 `peerDeliveredSeq`。写后缓冲尚未刷盘时，进程异常退出并丢失热状态可能使数据库落后，客户端可重报已确认的连续水位。每台设备仍需依据自己的覆盖区间[补拉历史](/docs/examples/offline-recovery)。

@@ -1,21 +1,21 @@
 ---
 title: Server Overview
-description: Overview of the seven CheeseIM Java 25 postal-domain microservices, shared contracts, infrastructure, and runtime entrypoints.
+description: Overview of CheeseIM's six services, shared contracts, infrastructure, and runtime entrypoints.
 ---
 
 # Server Overview <StatusBadge status="validated" />
 
 <Intro>
-`server/` is a 23-module distributed server project built on **Java 25 + Spring Boot 4.2 + Apache Dubbo 3.3 + Gradle**, covering seven independent postal-domain microservices, infrastructure adapters, pluggable database and object-storage layers, and operational entrypoints.
+`server/` is a distributed server project built with Java, Spring Boot, Apache Dubbo, and Gradle. It contains six independent services, infrastructure adapters, PostgreSQL and object-storage adapters, and operational entrypoints.
 </Intro>
 
 <YouWillLearn>
-- Boundaries, protocols, and dependencies of the seven postal-domain microservices
+- Boundaries, protocols, and dependencies of the six services
 - Build, per-module test, and architectural boundary gate commands
 - How to navigate to the deep-dive design page for each service
 </YouWillLearn>
 
-## Seven Postal-Domain Microservices
+## Six service entrypoints
 
 <div className="home-portals" style={{ marginTop: '1.25rem', marginBottom: '1.5rem' }}>
   <ProjectCard
@@ -29,7 +29,7 @@ description: Overview of the seven CheeseIM Java 25 postal-domain microservices,
     badge="BOOK"
     status="validated"
     title="postbook"
-    description="Directory & ledger: users, friends, blacklist, groups, incremental conversation sync, read/delivery watermarks, aggregated permission checks, and control-event outbox."
+    description="Directory & ledger: users, friends, blocklists, groups, incremental conversation sync, read/delivery watermarks, and permission checks."
     to="/docs/server/postbook"
   />
   <ProjectCard
@@ -50,32 +50,25 @@ description: Overview of the seven CheeseIM Java 25 postal-domain microservices,
     to="/docs/server/postoffice"
   />
   <ProjectCard
-    badge="SEQ"
+    badge="MSG"
     status="validated"
     title="postmaster"
-    description="PostMaster handles ingress deduplication, transactional sequencing, batch commits, group fanout and supergroup hints."
+    description="PostMaster handles transactional sequencing and batch commits, group fanout, asynchronous framed online push, and offline push orchestration."
     to="/docs/server/postmaster"
-  />
-  <ProjectCard
-    badge="DLV"
-    status="validated"
-    title="postman"
-    description="Carrier: DELIVERY batch consumption, internal multi-channel coalesced direct push, AIMD circuit breaking & recovery, control-event compensation, and batched offline handoff."
-    to="/docs/server/postman"
   />
   <ProjectCard
     badge="PUSH"
     status="validated"
-    title="postbox"
+    title="postman"
     description="Mailbox: zero-DB standalone offline push service with a pure Redis lease state machine, full multi-device dispatch, per-vendor bulkhead isolation, and five-vendor SDK routing."
-    to="/docs/server/postbox"
+    to="/docs/server/postman"
   />
 </div>
 
 ## Infrastructure & Runtime Modules
 
 - **[Infrastructure Layer (`infra-queue` / `infra-state`)](/docs/server/infrastructure)**: Kafka / Chronicle queue runtime, fine-grained poison-message isolation, zero-`CROSSSLOT` Redis Cluster batch execution, and single-flight caching.
-- **[Pluggable Storage Layer (`storage-*` / `object-storage-*`)](/docs/server/storage)**: `storage-jdbc` + `storage-postgres` (primary implementation), `storage-mysql` / `storage-mongo` extensions, and `object-storage-s3` / `object-storage-local` adapters.
+- **[Storage Layer (`storage-*` / `object-storage-*`)](/docs/server/storage)**: `storage-jdbc` + `storage-postgres` (PostgreSQL primary implementation), with `object-storage-s3` / `object-storage-local` adapters.
 - **[Runtime & Operations Entrypoints (`bootstrap-all` / `ops-cli`)](/docs/server/runtime)**: Single-JVM all-in-one local integration runner and Kafka `.DLT` inspection/redrive CLI tool.
 
 ## Common Build & Verification Commands
@@ -87,7 +80,7 @@ cd server
 ./gradlew compileJava
 
 # Per-module unit tests
-./gradlew :postdesk:test :postbook:test :postdepot:test :postoffice:test :postmaster:test :postman:test :postbox:test
+./gradlew :postdesk:test :postbook:test :postdepot:test :postoffice:test :postmaster:test :postman:test
 
 # Seven architectural boundary gates
 ./gradlew verifyBusinessStorageArchitectureBoundary \

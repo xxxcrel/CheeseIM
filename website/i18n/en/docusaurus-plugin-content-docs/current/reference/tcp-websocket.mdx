@@ -34,9 +34,9 @@ CheeseIM strictly prohibits downgrading to JSON command bodies: both TCP and Web
 | Field | Status | Enforcing Component & Semantics |
 | --- | --- | --- |
 | `needHistory` | Enforced | `postmaster` controls whether the message is persisted to history storage |
-| `needUnreadCount` | Enforced | Both `postmaster` hot unread counters and storage-layer cold recalculation honor this flag |
+| `needUnreadCount` | Message option | Snapshot counts are based on visible sequence progress and may differ from per-message counts. |
 | `needOnlinePush` | Enforced | `postmaster` controls whether an online delivery event is published |
-| `needOfflinePush` | Enforced | Read by send-pipeline DND override, `postman` gating, and `postbox` offline push |
+| `needOfflinePush` | Enforced | Read by send-pipeline DND override, `postmaster` dispatch, and `postman` offline push |
 | `notification` | Enforced | Distinguishes notification streams (including `n:` / `ng:` routing and DND evaluation) |
 
 ## Related Documentation

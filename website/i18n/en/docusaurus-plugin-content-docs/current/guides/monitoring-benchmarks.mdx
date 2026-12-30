@@ -21,7 +21,7 @@ All critical-path metrics are consolidated in `ImMetrics`, and high-cardinality 
 | --- | --- | --- |
 | `cheeseim.queue.publish` / `.latency` | `backend`, `topic`, `result` | Queue publish throughput, failure rate, and latency |
 | `cheeseim.ingress.batch` / `.messages` | `result` | `postmaster` INGRESS batch processing rate and latency |
-| `cheeseim.online.route.lookup` | `result` | `postman` route hit/miss distribution |
+| `cheeseim.online.route.lookup` | `result` | `postmaster` route hit/miss distribution |
 | `cheeseim.delivery.dedup.claim` | `status` | Delivery deduplication claim outcome |
 | `cheeseim.writer.backlog.depth` / `.oldest.age.milliseconds` | `writer`, `state` | Async batch writer backlog depth and oldest queued item age |
 | `cheeseim.offline.push` / `.latency` | `provider`, `result` | Per-provider offline push success rate, timeouts, and bulkhead rejections |
@@ -36,29 +36,29 @@ Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafa
 
 | Budget Item | Cap | Linux Measurement |
 | --- | ---: | --- |
-| New ephemeral Redis keys per message (excluding HTTP `idem:api:*` and `postbox` `push_state:*`) | `0` | Pending |
+| New ephemeral Redis keys per message (excluding HTTP `idem:api:*` and `postman` `push_state:*`) | `0` | Pending |
 | Direct-chat Redis commands (without `CHAT_DELIVERY`) | `≤ 14 cmds/msg` | Pending |
 | Direct-chat Redis commands (with `CHAT_DELIVERY`) | `≤ 20 cmds/msg` | Pending |
-| `CHAT_DELIVERY` rows written to `im_control_event` | `0` rows | Pending |
-| Group rows written to `im_device_conversation_delivery` | `0` rows | Pending |
+| Regressions in `delivered_seq` after out-of-order direct chat ACKs | 0 | Pending |
+| Group `CHAT_DELIVERY` attempts | 0 | Pending |
 
 ## Linux 50k / 100k Measured Baselines <StatusBadge status="planned" />
 
 | Tier | Deployment Mode | Environment & Topology (Linux Epoll) | Throughput & Conservation | AUTH / ACK / E2E P99 | Resource & Limit Notes |
 | --- | --- | --- | --- | --- | --- |
 | **50k TCP** | `bootstrap-all` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Record limit values if single-JVM memory/GC or queue ceiling is hit |
-| **50k TCP** | `standalone` | Linux x86_64, 7 single-instance JVMs + single-node Kafka / PG / Redis / Consul | Pending | Pending | Record single-instance Redis / PG / direct-push / memory bottlenecks |
+| **50k TCP** | `standalone` | Linux x86_64, 6 single-instance JVMs + single-node Kafka / PG / Redis / Consul | Pending | Pending | Record single-instance Redis / PG / direct-push / memory bottlenecks |
 | **50k TCP** | `cluster` | Multi-host Linux Epoll + dedicated loadgen + PgBouncer + Redis Cluster + 3-Broker Kafka | Pending | Pending | Multi-tier cluster scaling baseline |
 | **100k TCP** | `bootstrap-all` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Reaches single-node `max-connections=100,000` ceiling; note peak throughput and first failing metric |
-| **100k TCP** | `standalone` | Linux x86_64, 7 single-instance JVMs (separate loadgen host) + single-node middleware | Pending | Pending | Reaches single-`postoffice` ceiling; quantify single-threaded Redis / single-PG bottlenecks |
+| **100k TCP** | `standalone` | Linux x86_64, 6 single-instance JVMs (separate loadgen host) + single-node middleware | Pending | Pending | Reaches single-`postoffice` ceiling; quantify single-threaded Redis / single-PG bottlenecks |
 | **100k TCP** | `cluster` | Multi-host Linux Epoll + dedicated loadgen cluster | Pending | Pending | Record per-node capacity and horizontal scaling efficiency |
 
 ## Deployment Mode Ceilings & Bottlenecks
 
 | Mode | Applicable Tiers | Connection Ceiling | Architectural Boundaries & Bottlenecks |
 | --- | --- | ---: | --- |
-| **`bootstrap-all`** (`all-in-one`) | **50k → 100k** (200k+ not applicable) | **100k** | Single JVM embedding all 7 services + local Chronicle 8p + Dubbo `injvm` + single PG/Redis. Bounded by `max-connections=100,000`, shared GC pause domain, non-scalable local disk partitions, and single-host kernel limits. **Stop stepping upon hitting any ceiling and explicitly record max connections, peak steady throughput, and the first saturated component.** |
-| **`standalone`** (split single-instance) | **50k → 100k** (200k+ moves to `cluster`) | **100k** | 7 separate single-instance JVMs + single-node Kafka / PG / Redis / Consul. Primary bottlenecks: (1) single `postoffice` `100,000` connection & heartbeat-flush cap; (2) single-threaded Redis & shared Lettuce connection saturating first under high-fanout group delivery or foreground group reads; (3) single-PG connection pool, WAL, and hot row locks; (4) single-broker Kafka, single-process direct push, and single-IP Consul rate limits; (5) multi-JVM memory footprint when co-located. |
+| **`bootstrap-all`** (`all-in-one`) | **50k → 100k** (200k+ not applicable) | **100k** | Single JVM embedding all six services + local Chronicle 8p + Dubbo `injvm` + single PG/Redis. Bounded by `max-connections=100,000`, shared GC pause domain, non-scalable local disk partitions, and single-host kernel limits. **Stop stepping upon hitting any ceiling and explicitly record max connections, peak steady throughput, and the first saturated component.** |
+| **`standalone`** (split single-instance) | **50k → 100k** (200k+ moves to `cluster`) | **100k** | 6 separate single-instance JVMs + single-node Kafka / PG / Redis / Consul. Primary bottlenecks: (1) single `postoffice` `100,000` connection & heartbeat-flush cap; (2) single-threaded Redis & shared Lettuce connection saturating first under high-fanout group delivery or foreground group reads; (3) single-PG connection pool, WAL, and hot row locks; (4) single-broker Kafka, single-process direct push, and single-IP Consul rate limits; (5) multi-JVM memory footprint when co-located. |
 | **`cluster`** (multi-replica cluster) | **50k → 100k → 200k → 300k → 500k** | **Horizontally scalable** (planned through **500k**) | Multi-host Linux Epoll, `postoffice` StatefulSet (`50k–80k/node` steady budget), 3+ Broker Kafka (`64/128` partitions), Redis Cluster (sharded multi-primary), PostgreSQL + PgBouncer + 32-way partitioning or Citus. Evaluates scaling linearity, large-dataset read/write mix, reconnect storms, and failover from 200k to 500k. |
 
 ## Stepped Linux Test Plan (50k → 100k → 200k → 300k → 500k) & Complex Mixed-Business Coverage <StatusBadge status="planned" />
@@ -76,17 +76,17 @@ Full execution runbook and command templates live in `server/perf/CAPACITY_PLAN.
 ### Complex Mixed-Business Coverage
 
 1. **Multi-protocol access**: 70% TCP + 30% WebSocket (Binary Protobuf) with mixed 64B / 1KiB / 8–16KiB payloads.
-2. **Multi-device & online/offline mix**: 30% dual-device users (`IOS` + `WEB`, verifying cross-device echo and same-platform kick); 25% offline targets exercising `postman -> OFFLINE_PUSH -> postbox` against a mock push provider with injected slow jitter to verify per-provider bulkhead isolation.
+2. **Multi-device & online/offline mix**: 30% dual-device users (`IOS` + `WEB`, verifying cross-device echo and same-platform kick); 25% offline targets exercising `postmaster -> OFFLINE_PUSH -> postman` against a mock push provider with injected slow jitter to verify per-provider bulkhead isolation.
 3. **All conversation types & receipt semantics**:
-   - Direct chats (~70% uplink, including 10% hotspot traffic): `CHAT_DELIVERY` enabled (verifying single-slot `uc:s` `d:<deviceId>`, offline `peerDeliveredSeq` convergence, `im_control_event(type=5)=0`) + direct `CHAT_READ`;
-   - Normal groups (~20% uplink, 50–500 members write fanout): **zero group device delivery** (`groupDeliveryAckAttempted=0`, `pg_group_delivery_rows=0`), plus 15%–20% active foreground readers sending batched `CHAT_READ`;
+   - Direct chats (70% of uplink, 10% hotspots) compare `uc:s` field `d`, persisted `delivered_seq` and offline `peerDeliveredSeq`. Enable read ACKs.
+   - Regular groups (20% of uplink, 50–500 members) require `groupDeliveryAckAttempted=0` with 15–20% foreground readers batching `CHAT_READ`.
    - Supergroups (~8% uplink, 1,000–5,000+ members read-on-pull): zero write-fanout frames, zero device delivery, verifying full `SEQ_NUDGE` coverage, paginated pulls, and authorized reads.
-4. **Control-plane & churn overlay**: ~2% concurrent operations covering message revocation (`im_control_event` outbox convergence), group join/leave/kick (`membership_version` fail-closed and post-ACK rejection `7004`), media presign metadata (`postdepot`), deep-page history pulls, and 2%–5%/min rolling reconnects with incremental sync.
+4. **Control-plane & churn overlay**: ~2% concurrent operations covering message revocation (`im_message_mutation` and incremental conversation sync), group join/leave/kick (`membership_version` fail-closed and post-ACK rejection `7004`), media presign metadata (`postdepot`), deep-page history pulls, and 2%–5%/min rolling reconnects with incremental sync.
 5. **Acceptance gates**: ≥ 99% send rate achievement, ≥ 99.9% AUTH success, Broker ACK P99 ≤ 200ms, online E2E P99 ≤ 500ms, 100% PostgreSQL bidirectional conservation, `dup_seq=0`, zero group delivery ACKs, zero unauthorized/duplicate visibility, and zero Redis evictions.
 
-## Related Documentation
+## Historical measurements and acceptance criteria
 
-The 2026-12-29 runs used a single host for 60 seconds per stage. Ranges show per-process E2E P99. Each section of `server/docs/architecture/BENCHMARKS.md` covers a different build.
+These short, co-located tests predate the delivery service merger. The results are version-specific and cannot establish capacity for the six-service topology or a multi-host deployment.
 
 - §20.3 — `G4_r10` 197–570ms and `G5_12` 113–565ms both failed the 500ms gate.
 - §20.4 — `G4_r10` 107–142ms and `G5_15` 93–146ms passed. The latter targeted 74,850 deliveries/s without read ACKs.

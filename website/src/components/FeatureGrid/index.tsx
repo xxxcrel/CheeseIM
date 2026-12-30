@@ -18,7 +18,7 @@ const FEATURES: FeatureItem[] = [
     title: '模块化邮局域架构',
     descId: 'home.feature.modular.desc',
     description:
-      '基于邮局域模型拆分 postdesk、postbook、postdepot、postoffice、postmaster、postman、postbox 七大服务，单 JVM 联调与多节点集群共享同一套代码基线。',
+      '基于邮局域模型拆分 postdesk、postbook、postdepot、postoffice、postmaster、postman 六大服务，单 JVM 联调与多节点集群共享同一套代码基线。',
     status: 'validated',
   },
   {
@@ -36,7 +36,7 @@ const FEATURES: FeatureItem[] = [
     title: '多端在线与会话管控',
     descId: 'home.feature.multidevice.desc',
     description:
-      '支持同一账号多设备在线路由、设备级送达高水位确认、单设备踢下线、全端强制下线（FORCE_LOGOUT）与跨设备状态同步。',
+      '支持同一账号多设备在线路由、单聊账号级送达水位、单设备踢下线、全端强制下线（FORCE_LOGOUT）与跨设备状态同步。',
     status: 'validated',
   },
   {
@@ -45,16 +45,16 @@ const FEATURES: FeatureItem[] = [
     title: '单调定序与增量同步',
     descId: 'home.feature.seq.desc',
     description:
-      '会话序号与消息历史在同一事务内提交，配合增量会话同步、按 seq 区间补洞与控制事件游标补偿。',
+      '会话序号与消息历史在同一事务内提交，配合增量会话同步、按 seq 区间补洞与按会话同步撤回记录。',
     status: 'validated',
   },
   {
     code: '05',
     titleId: 'home.feature.storage.title',
-    title: '可插拔存储与 Go SDK',
+    title: 'PostgreSQL 与客户端 SDK',
     descId: 'home.feature.storage.desc',
     description:
-      '以 PostgreSQL（jOOQ + 32 路分区/Citus）为主存储，经 SPI 扩展 MySQL / MongoDB；提供 Go 1.26 Client SDK 与通用 Engine 状态机。',
+      '业务数据和消息历史存入 PostgreSQL。Go 和 TypeScript SDK 提供连接管理、消息收发与增量同步。',
     status: 'validated',
   },
   {

@@ -21,7 +21,7 @@ Cross-Platform Desktop Shell (macOS / Windows / Linux)
 
 Shared Headless Core (Go; can also run standalone via cmd/cheesecore + internal/ipc over UDS IPC)
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
-    -> sdks/go/engine (State machine / Gap repair / Delivery ACK / Paginated control events / Tombstone)
+    -> sdks/go/engine (gap recovery / direct chat ACK / mutations / send-status)
         ├──> sdks/go/client (HTTP + TCP Binary Protobuf)
         └──> internal/store (Per-user isolated SQLite WAL + FTS5)
 ```
@@ -34,7 +34,7 @@ Shared Headless Core (Go; can also run standalone via cmd/cheesecore + internal/
 - **Popout windows & streaming media**: Supports standalone conversation popout windows via `WindowService.OpenPopoutConversation` and disk-streaming middleware at `/local-media/*`.
 - **Transactional protocol invariants**:
   - `SaveIncomingWithDeliveryAck` atomically writes both the message and `pending_delivery_acks` in a single SQLite transaction, invoking `AckDeliveredWithOperationID` only after commit;
-  - `ApplyControlEventPage` idempotently applies control events and advances `control_cursor` within a single transaction;
+  - The engine pulls offline revocations per conversation and applies them to local messages.
   - `FORCE_LOGOUT` clears in-memory state and tokens and halts auto-reconnect, while preserving the local history database at `{dataDir}/users/{base64url(userId)}/im.db`.
 
 ## Contacts View Preview

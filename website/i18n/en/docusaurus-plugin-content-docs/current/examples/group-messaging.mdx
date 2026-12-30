@@ -44,5 +44,5 @@ _, err = alice.SendText(reqID, "g:grp-demo-01", "Hello everyone, welcome to Chee
 
 ## Behavior Differences: Regular Groups vs. Supergroups
 
-- **Regular Groups (≤500 members)**: `postmaster` defaults to a single-page 500-member in-memory fast path for write fanout—online members receive `CHAT_RECV` in real time, while offline members are routed to `postbox` for offline push.
-- **Supergroups**: Use read fanout without writing per-member `DELIVERY` events—online members receive a throttled lightweight `SEQ_NUDGE` (`ContentType.SEQ_NUDGE`), after which the client calls `PullMessages` to incrementally fetch new messages by `seq`.
+- **Regular groups** default to at most 500 members. The `group-fanout` consumer authorizes each page, looks up routes and pushes to gateways. Eligible offline targets go to `postman`.
+- **Super groups** use `SEQ_NUDGE` and range pulls. Neither group type sends `CHAT_DELIVERY`. Use `CHAT_READ` when the user reads in the foreground.

@@ -1,42 +1,38 @@
 ---
-title: 可插拔存储层（storage-*）
-description: storage-jdbc、storage-postgres（主实现）、storage-mysql 与 storage-mongo 模块设计说明。
+title: 存储层
+description: storage-jdbc 与 PostgreSQL 主存储适配器，以及业务库和消息历史库的边界。
 ---
 
-# 可插拔存储层 <StatusBadge status="validated" />
+# 存储层 <StatusBadge status="validated" />
 
-<Intro>
-CheeseIM 将存储实现收敛在 `server/infra/storage-*` 四个模块中，以 **PostgreSQL** 为生产主实现，同时通过统一的 `common-core` 端口契约支持扩展切换到 MySQL 8.0+ 与 MongoDB。
-</Intro>
+CheeseIM 当前仅使用 PostgreSQL 关系存储。`storage-jdbc` 提供共享 JDBC/jOOQ 实现，`storage-postgres` 提供 PostgreSQL 方言、驱动和自动装配。业务服务只依赖 `common-core` 存储端口，不直接依赖 jOOQ、JDBC 或驱动类型。
 
 ## 模块分工
 
-| 模块 | 角色 | 核心技术与内容 |
+| 模块 | 职责 |
+| --- | --- |
+| `storage-jdbc` | 关系型共享内核、jOOQ DDL 生成、业务与历史仓储实现、事务执行器、保留期清理及共享 TCK |
+| `storage-postgres` | PostgreSQL 方言、驱动与自动装配；使用 `distro/postgres/` 中的业务和历史 DDL |
+
+## 服务启用的存储域
+
+| 服务 | 存储域 | 内容 |
 | --- | --- | --- |
-| `storage-jdbc` | 关系型共享内核 | jOOQ DDL 代码生成、全部业务与历史 JDBC Repository 实现、`SqlDialect` SPI、保留期清理调度器、共享 TCK 测试套件 |
-| `storage-postgres` | **主实现** | `PostgresSqlDialect`、`ON CONFLICT DO UPDATE ... WHERE` 单调更新、30 张表（25 业务 + 5 历史）DDL、32 路分区与 Citus 共置脚本 |
-| `storage-mysql` | 扩展实现 | `MySqlDialect`、`ON DUPLICATE KEY UPDATE` 批写适配与 32 路 KEY 分区脚本 |
-| `storage-mongo` | 扩展实现 | 双域 MongoDB Repository（业务集合 + 分块历史集合，BSON `Binary` 隔离在适配器内）与分片初始化脚本 |
+| `postbook` | `business` | 用户、好友、黑名单、群、会话与同步水位 |
+| `postdepot` | `business` | 媒体元数据、上传会话和媒体任务 |
+| `postmaster` | `business,history` | 群扩散所需业务状态，以及消息历史、定序、幂等映射、附件元数据和撤回变更 |
+| `postdesk` / `postoffice` / `postman` | `none` | 不创建数据库连接池 |
 
-## 历史端口强契约
+业务库和历史库可使用独立 PostgreSQL URL。消息历史通过 `MessageHistoryRepository` 端口访问，并在本地事务中完成 seq 分配、消息、附件元数据和幂等映射提交。`postmaster` 使用已提交 seq 上界限制历史查询。
 
-`common-core` `MessageHistoryRepository` 将 11 个核心读写与映射方法声明为必需抽象方法（无静默返回 `0`/`null`/空集的默认实现）；查询与重放快照映射统一收口于 `MessageSlotSnapshotSupport`（单一 `receiverId` + 防御拷贝），拉取预算由 `MessagePullBudget` 统一控制。
+## PostgreSQL 设计
 
-## 保留期清理与锁隔离
-
-`JdbcStorageRetentionScheduler` 与 `JdbcStorageRetentionCleaner` 负责按有界批大小（默认 `1000`）和单轮时间预算（默认 `15s`）清理过期状态记录：
-
-- 业务域清理持有分布式锁 `cheese_im:lock:jdbc_retention`；
-- 历史域 `im_message_id_mapping` 清理独立持有 `cheese_im:lock:jdbc_history_retention`，仅由挂载 `historyRepository` 的实例（如 `postmaster`）竞争执行，避免无历史库的 `postbook` 实例空转抢锁。
-
-## 关键调优参数
-
-- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
-- `cheeseim.storage.postgres.prepare-threshold: 0`（集群 profile，适配 PgBouncer Transaction Pooling）
-- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
+- jOOQ 表模型由 `distro/postgres/schema-{business,history}.sql` 生成。
+- 热点水位和控制状态使用显式 DSL 与单调更新；历史分区脚本提供 32 路 HASH 分区，Citus 脚本按 `conversation_id` 共置数据。
+- PgBouncer Transaction Pooling 配置关闭服务端预编译语句缓存；业务域与历史域保留清理分别运行。
 
 ## 相关文档
 
-- 权威存储架构文档：`server/docs/architecture/STORAGE.md`
-- 配置指引：[存储配置指南](/docs/guides/storage-configuration)
-- 表结构与索引：[数据库 Schema 参考](/docs/reference/database-schema)
+- [存储架构概念](/docs/concepts/storage-architecture)
+- [数据库 Schema 参考](/docs/reference/database-schema)
+- 权威设计：`server/docs/architecture/STORAGE.md`

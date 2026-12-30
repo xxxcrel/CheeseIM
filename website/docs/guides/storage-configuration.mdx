@@ -1,55 +1,39 @@
 ---
-title: 存储配置与扩展指南
-description: 配置 PostgreSQL 主存储、物理拆库、PgBouncer 调优，以及扩展切换到 MySQL 8.0+ 或 MongoDB。
+title: PostgreSQL 存储配置
+description: 配置当前唯一关系存储实现 PostgreSQL、历史库物理拆分与 PgBouncer。
 ---
 
-# 存储配置与扩展指南 <StatusBadge status="validated" />
+# PostgreSQL 存储配置 <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM 通过 `CHEESEIM_STORAGE_TYPE` 全局切换存储引擎，推荐以 **PostgreSQL** 作为生产主存储，并支持通过配置将高频写入的历史库物理拆分到独立实例。
+当前工作区的关系存储实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`）。MySQL 与 MongoDB 适配和部署脚本已从当前版本移除。业务库与消息历史库可使用同一 PostgreSQL 实例，也可由 `postmaster` 配置为物理分离的 PostgreSQL 数据库。
 </Intro>
 
-## PostgreSQL 主存储配置
-
-### 基础与拆库环境变量
+## 连接配置
 
 ```bash
 export CHEESEIM_STORAGE_TYPE=postgres
 
-# 业务库（25 张表）
-export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer-biz:6432/cheese_im_biz'
+# 业务库
+export CHEESEIM_POSTGRES_URL='jdbc:postgresql://pgbouncer:6432/cheese_im'
 export CHEESEIM_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_POSTGRES_PASSWORD='<secret>'
 
-# 可选：物理拆分历史库，完整导入历史域 5 张表
-export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer-hist:6432/cheese_im_hist'
+# 可选：postmaster 的消息历史库连接
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://pgbouncer:6432/cheese_im_history'
 export CHEESEIM_HISTORY_POSTGRES_USERNAME=cheeseim
 export CHEESEIM_HISTORY_POSTGRES_PASSWORD='<secret>'
 ```
 
-### PgBouncer 与超时安全基线
+业务库和历史库均按 `distro/postgres/` 下当前脚本初始化。`schema-business.sql` 当前包含 19 张业务表；`schema-history.sql` 包含 5 张消息历史表。分离历史库时，仅在 `postmaster` 配置历史库连接，其余服务访问各自所需的业务库。
 
-`base/storage.yml` 与 `profiles/cluster.yml` 已内置生产级默认值：
+## PgBouncer 与超时设置
 
-- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
-- `cheeseim.storage.postgres.prepare-threshold: 0`（兼容 PgBouncer Transaction Pooling）
-- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
-- 保留期清理单批 `1000` 条、单轮最长 `15s`，业务锁与历史锁分离执行。
+`server/infra/config/src/main/resources/base/storage.yml` 与集群 profile 配置 PostgreSQL 参数：
 
-## 扩展存储引擎切换
+- `rewrite-batched-inserts: true`
+- `prepare-threshold: 0`，兼容 PgBouncer Transaction Pooling
+- 查询超时 `4s`、事务超时 `5s`、锁超时 `3000ms`
+- 保留期清理按批次执行，并分别约束业务库与历史库操作
 
-### MySQL 8.0+
-
-1. 导入 `distro/mysql/schema-business.sql` 与 `distro/mysql/schema-history.sql`（大流量使用 `schema-history-partitioned.sql` 32 路 KEY 分区）；
-2. 设置 `CHEESEIM_STORAGE_TYPE=mysql` 与 `CHEESEIM_MYSQL_URL` / 凭据。
-
-### MongoDB
-
-历史写入依赖多文档事务。独立单节点实例需配置为副本集。
-
-1. 副本集或分片集群（分片执行 `distro/mongo/enable-im-sharding.js`）；
-2. 设置 `CHEESEIM_STORAGE_TYPE=mongo` 与 `MONGODB_URI`（支持按模块覆盖 `*_MONGODB_URI`）。
-
-<Pitfall title="在线运行态引擎一致性">
-同一集群的所有服务必须使用相同的 `CHEESEIM_STORAGE_TYPE`，不支持在单次运行态内跨服务混用不同数据库引擎。
-</Pitfall>
+集群建议先按 `distro/postgres/pgbouncer.ini` 配置 PgBouncer，再依据连接数和实测负载调整数据库连接池。

@@ -15,7 +15,7 @@ const QUICK_STEPS = [
     titleId: 'home.quick.s1.title',
     title: '理解架构与模型',
     descId: 'home.quick.s1.desc',
-    desc: '了解邮局域七服务职责、规范会话 ID（s:/g:/n:/ng:）与三类回执语义。',
+    desc: '了解邮局域六服务职责、规范会话 ID（s:/g:/n:/ng:）与三类回执语义。',
     to: '/docs/concepts/overall-architecture',
   },
   {
@@ -109,7 +109,7 @@ const APP_PREVIEWS: AppPreview[] = [
       },
       {
         id: 'home.apps.web.h2',
-        message: 'IndexedDB 分用户有界缓存 + Zustand 桥接与增量会话/控制事件追赶',
+        message: 'IndexedDB 分用户有界缓存 + Zustand 桥接与会话增量同步、撤回补拉',
       },
       {
         id: 'home.apps.web.h3',
@@ -155,7 +155,7 @@ const APP_PREVIEWS: AppPreview[] = [
     highlights: [
       {
         id: 'home.apps.ops.h1',
-        message: '实时展示七服务数据流拓扑、多节点实际监听端口与网关连接分布，控制面停机对业务零传导',
+        message: '实时展示六服务数据流拓扑、多节点实际监听端口与网关连接分布，控制面停机对业务零传导',
       },
       {
         id: 'home.apps.ops.h2',
@@ -211,7 +211,7 @@ export default function Home(): React.JSX.Element {
                 description={translate({
                   id: 'home.portal.server.desc',
                   message:
-                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 七大微服务、事务内定序、历史批量提交与可插拔 PostgreSQL 存储层。',
+                    '深入探索 Java 25 + Spring Boot 4 + Dubbo 3 六大微服务、事务内定序、历史批量提交与PostgreSQL 存储层。',
                 })}
                 to="/docs/server/overview"
                 linkLabel={translate({ id: 'home.portal.server.link', message: '探索服务端架构 →' })}
@@ -357,7 +357,7 @@ export default function Home(): React.JSX.Element {
                 title={translate({ id: 'home.example.multi.title', message: '多端同步与消息状态' })}
                 description={translate({
                   id: 'home.example.multi.desc',
-                  message: '设备送达 ACK、已读高水位、撤回 Tombstone 与同端踢线处理。',
+                  message: '单聊送达 ACK、已读高水位、撤回 Tombstone 与同端踢线处理。',
                 })}
                 to="/docs/examples/multi-device-status"
                 linkLabel={translate({ id: 'home.example.link', message: '查看示例 →' })}
@@ -367,7 +367,7 @@ export default function Home(): React.JSX.Element {
                 title={translate({ id: 'home.example.offline.title', message: '离线恢复与补洞' })}
                 description={translate({
                   id: 'home.example.offline.desc',
-                  message: '断线重连后通过增量会话、控制事件游标与按 seq 区间补拉恢复一致视图。',
+                  message: '断线重连后通过增量会话、按 seq 区间补拉和撤回同步恢复本地视图。',
                 })}
                 to="/docs/examples/offline-recovery"
                 linkLabel={translate({ id: 'home.example.link', message: '查看示例 →' })}

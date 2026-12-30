@@ -95,13 +95,12 @@ flowchart TD
 - **状态信令隔离（`statusExecutor`）**：`CHAT_DELIVERY`、`CHAT_READ`、`CHAT_TYPING` 属于高水位单调状态或短 TTL 状态，幂等且无需严格 FIFO 保序，但会触发同步状态 RPC。独立执行可消除同连接上的已读/送达回执对后续 `CHAT_SEND` 的队头阻塞。
 - **强序消息分片（`executors[shard]`）**：`CHAT_SEND` 与 `CHAT_REVOKE` 强依赖单连接接收顺序（FIFO）。分片索引直接使用 `channel.id().hashCode()` 经高位扰动取模（`hash ^ (hash >>> 16)`），以 $O(1)$ 开销避免每次命令分配 `asLongText()` 长字符串产生 GC 压力。
 
-### 2.2 异步发送与投递完成池
+### 2.2 异步发送与写回调
 
 1. **上行发送两段池（`GatewayMessageSender`）**：
    - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 `postbook` 权限查询与载荷指纹/确定性 `serverMsgId` 计算（零按消息 Redis 抢占）。
    - 移除 `send-inbox` 后，Broker ACK 回调零阻塞 I/O，不再需要独立 `completionExecutor` 回调池，直接内联完成响应构造交回通道所属 EventLoop。
-2. **下行投递结算池（`DeliveryWriteFinalizer`）**：
-   - 默认 `max(8, CPU * 2)` 线程 / `50,000` 队列，所有 `OnlineDispatcherImpl` 写入回执的进程内 `LocalDeliveryDedupStore` `commit` / `abort` 均在此池结算，禁止在 Netty EventLoop 上同步等待。
+2. **下行写完成**　`OnlineDispatcherImpl` 在 `ChannelFuture` 监听器中直接提交或释放 `LocalDeliveryDedupStore` 的本地占位，不访问 Redis。
 
 ### 2.3 连接级背压与 `inEventLoop` 线程切回
 
@@ -120,7 +119,7 @@ flowchart TD
 | **在线路由心跳续约** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **路由存活续期**：维持设备所在网关节点路由 TTL，避免客户端在线却误走离线推送 | 4 分片批刷 + `stageFullRefreshIfDue` 全量兜底 |
 | **全局登录 Lease 续约** | `LoginLeaseHeartbeatBuffer` | Redis 全局登录 Lease（`generation` 围栏） | **登录排他租约**：证明该连接当前仍合法占有“某账号在某端的唯一登录权”，支持跨节点同端互斥 | 续租返回 `FENCED`/`MISSING` 时按 `generation` 物理踢线 |
 
-> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线不再维护按消息 Redis 抢占租约，幂等与冲突统一由 `postmaster` 历史库 `im_message_idempotency` 唯一裁决（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
+> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线不再维护按消息 Redis 抢占租约，幂等与冲突统一由 `postmaster` 历史库 `im_message_id_mapping` 唯一裁决（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
 
 ```mermaid
 flowchart TD

@@ -31,7 +31,7 @@ description: 前台柜台（无状态 HTTP 控制面入口）：双通道安全�
 | Controller | 基路径 | 鉴权通道 | 核心能力 |
 | --- | --- | --- | --- |
 | `AuthController` | `/api/auth` | C 端 IM Token | 主动登出（吊销 `jti`）、单设备踢线、全端强制下线（目标主体严格从当前 `SessionPrincipal` 推导） |
-| `ConversationController` | `/api/im/conversations` | C 端 IM Token | 会话列表、全量/批量查询、ID 集合与哈希、增量同步、最大水位、已读快照、置顶/免打扰/更新/删除、多会话历史补拉、控制事件追赶、已读推进与撤回 |
+| `ConversationController` | `/api/im/conversations` | IM Token | `sync/incremental` · `read-snapshots` · `mutations` · `send-status` · `sync/pull` |
 | `FriendController` | `/api/im/friends` | C 端 IM Token | 好友列表、入站/出站好友申请、发送/同意/拒绝/取消好友申请 |
 | `BlacklistController` | `/api/im/blacklist` | C 端 IM Token | 黑名单列表查询、拉黑与取消拉黑 |
 | `GroupController` | `/api/im/groups` | C 端 IM Token | 当前用户所属群摘要列表（单次会话查 + 200 条分片 `queryMemberGroups`）、群详情与成员操作 |

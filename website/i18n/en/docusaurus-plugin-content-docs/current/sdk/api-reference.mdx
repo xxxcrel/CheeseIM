@@ -36,7 +36,9 @@ All signatures below are verified against the repository source files `sdks/go/c
 | `RevokeMessage(conversationID, serverMsgID, reason string) error` | Revoke a specified message |
 | `SendTyping(conversationID string, action types.TypingAction) error` | Publish typing status (`TypingActionStart` / `TypingActionStop`) |
 | `SyncConversations(ctx) (types.ConversationSyncResult, error)` | Incrementally sync conversation metadata and update the local cursor |
-| `SyncControlEvents(ctx, cursor int64, limit int) (types.ControlEventSyncResult, error)` | Pull reliable control events page by page |
+| `SyncControlEvents(ctx, cursor, limit)` | Compatibility API returning an empty page |
+| `SyncConversationMutations(ctx, conversationID, cursor, limit)` | Page through revocations per conversation |
+| `CheckPendingSendStatus(ctx, conversationID, clientMsgIDs)` | Reconcile broker-accepted messages |
 | `GetConversationMaxSeqs(ctx) ([]types.ReadSnapshot, error)` | Fetch latest server-side `maxSeq` snapshots for conversations |
 | `PullMessages(ctx, ranges []types.SeqRange, limitPerConversation int64) ([]types.PulledConversationMessages, error)` | Batch-pull historical messages by `seq` ranges |
 | `OpenConversation(ctx, conversationID string, limit int) ([]types.Message, error)` | Fetch the most recent `limit` messages of a conversation |
@@ -49,7 +51,7 @@ All signatures below are verified against the repository source files `sdks/go/c
 | `AcceptFriendRequest` / `RejectFriendRequest` / `CancelFriendRequest` | Handle incoming or cancel outgoing friend requests |
 | `ListGroups(ctx) ([]types.Group, error)` | List groups the current user belongs to |
 | `ListBlacklist` / `BlockUser` / `UnblockUser` | Query, add, and remove blacklisted users |
-| `SetConversationSettings` / `DeleteConversation` | Configure conversation pin/mute settings and delete a conversation per user |
+| `SetConversationSettings` / `DeleteConversation` | Configure conversation pin/mute settings and logically hide a conversation per user while retaining history |
 | `GetUserSettings` / `UpdateUserSettings` | Read and update global message receive preferences |
 | `KickoffDevice` / `KickoffAll` | Kick off a single device or all devices |
 
@@ -57,4 +59,4 @@ All signatures below are verified against the repository source files `sdks/go/c
 
 - `types.Message`: Includes `Sequence`, `ClientMsgID`, `ServerMsgID`, `SenderID`, `ReceiverID`, `GroupID`, `ContentType`, `ChatType`, `Content`, `SendTime`, `Attributes`, and related fields.
 - `types.MessageDeliveryState`: `sending` / `broker_accepted` / `committed` / `delivered` / `read` / `failed`.
-- `types.ControlEventType`: `ControlEventReadAdvanced (1)`, `ControlEventMessageRevoked (2)`, `ControlEventTypingStarted (3)`, `ControlEventTypingStopped (4)`, `ControlEventDeliveryAdvanced (5)`, `ControlEventMessageSendRejected (7)` (paired with online `ContentTypeMessageSendRejected = 7004`).
+- `types.ControlEventType` retains compatibility values. Group rejections use `ContentTypeMessageSendRejected = 7004` online and `CheckPendingSendStatus` for recovery.

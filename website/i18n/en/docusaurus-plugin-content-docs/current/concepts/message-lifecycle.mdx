@@ -1,126 +1,87 @@
 ---
 title: Message Lifecycle, Sequencing, and ACKs
-description: End-to-end view of a message from client send and gateway acceptance through transactional sequencing, online direct push, offline fallback, layered acknowledgements, and incremental gap repair.
+description: Message flow from gateway acceptance and history commit through asynchronous online direct push, offline push, and client catch-up.
 ---
 
 # Message Lifecycle, Sequencing, and ACKs <StatusBadge status="implemented" />
 
 <Intro>
-For a persistent message, the sender receives `CHAT_SEND_ACK` after the `INGRESS` queue accepts it. `postmaster` performs idempotency checks, conversation sequencing, and persistence in one history transaction, then `postman` sends batched direct pushes or `postbox` provides offline fallback. Clients use layered ACKs and incremental gap repair to keep multiple devices consistent.
+The sender receives `CHAT_SEND_ACK` after the `INGRESS` broker ACK. `postmaster` then makes the durable idempotency decision, assigns conversation seq, and commits the message in a local history transaction. It asynchronously pushes framed messages to online gateways and hands eligible offline recipients to `postman`. Clients converge device state through delivery ACKs and history sync.
 </Intro>
 
 <YouWillLearn>
-- The complete end-to-end sequence and five key stages for a standard persistent message
-- How conversation `seq` is assigned atomically in a local transaction (`commitBatch`) and replayed idempotently
-- The semantic boundaries between `CHAT_SEND_ACK`, `CHAT_RECV`, `CHAT_DELIVERY`, and `CHAT_READ`
-- Client incremental sync, control-event recovery, and interval-based gap repair
+- The message send, commit, online delivery, and offline fallback stages
+- How `commitBatch` sequences and persists messages in one history transaction
+- The meaning of `CHAT_SEND_ACK`, `CHAT_RECV`, `CHAT_DELIVERY`, and `CHAT_READ`
+- How clients reconcile pending sends, revocation changes, and history gaps after reconnect
 </YouWillLearn>
 
-## 1. End-to-End Sequence Diagram
+## End-to-end path
 
 ```mermaid
 sequenceDiagram
-    participant S as Sender Client
+    participant S as Sender client
     participant G as postoffice
-    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant Q as INGRESS queue
     participant M as postmaster
+    participant DB as PostgreSQL history
+    participant R as Redis routes
+    participant O as offlinepush
     participant P as postman
-    participant B as postbox
-    participant R as Redis
-    participant DB as Storage (PostgreSQL)
-    participant Recv as Recipient Client
+    participant C as Recipient client
 
-    Note over S,G: Stateless HS256 IM Token authentication is complete
     S->>G: CHAT_SEND (Binary Protobuf)
-    G->>G: Check permissions, overwrite senderId, generate serverMsgId
-    G->>Q: sendAsync(INGRESS, key=conversationId)
-    par Sender acceptance confirmation
-        Q-->>G: Asynchronous Broker ACK callback
-        G-->>S: CHAT_SEND_ACK (CHAT_SEND_BROKER_ACCEPTED)
-    and Asynchronous sequencing and persistence
-        Q-->>M: Batch-consume INGRESS
-        M->>R: Claim inbox
-        M->>DB: commitBatch (identity, seq, history, mapping, attachments)
-        DB-->>M: Committed snapshot
-        M->>M: Prepare conversation and update watermarks
-        M->>Q: DELIVERY
-        Q-->>P: DELIVERY
-        P->>R: Lookup routes
-        alt Device online
-            P->>G: Direct push
-            G-->>Recv: ProtoMessage
-            Recv-->>G: Device delivery ACK
-        else Eligible for offline push
-            P->>Q: OFFLINE_PUSH
-            Q-->>B: OFFLINE_PUSH
-        end
+    G->>G: Authenticate, authorize, derive serverMsgId
+    G->>Q: sendAsync(INGRESS)
+    Q-->>G: Broker ACK
+    G-->>S: CHAT_SEND_ACK (BROKER_ACCEPTED)
+    Q-->>M: Consume batch
+    M->>DB: commitBatch (mapping + seq + history + attachments)
+    DB-->>M: committed snapshot
+    M->>M: Update conversation publication state
+    M->>R: Batch lookup online routes
+    alt Online recipient
+        M-->>G: Direct push
+        G-->>C: CHAT_RECV
+        C-->>G: CHAT_DELIVERY after local commit
+    else Eligible offline recipient
+        M->>O: Publish offline event
+        O-->>P: Consume batch
     end
 ```
 
-## 2. Five Key Stages
+## Processing stages
 
-1. **Ingress and acceptance (`postoffice`)**: The gateway overwrites `senderId` with the authenticated session's `userId`, clears client-spoofed `ProtoMessageOptions` policy flags, and uses [Message Send Pipeline](/docs/concepts/message-send-pipeline) to compute deterministic `serverMsgId` and `payloadFingerprint`, check permissions, and publish non-blockingly to `INGRESS` (idempotency and conflicts are adjudicated solely by `postmaster`'s history store `im_message_idempotency`). The Broker ACK is followed by `CHAT_SEND_ACK`.
-2. **Ingress processing (`postmaster`)**: Batch-claim inbox leases and recheck group send permissions. Persistent messages are partitioned by canonical conversation ID. If a broker-accepted group message fails the authoritative permission recheck without an existing committed history mapping, `postmaster` persists `ControlEventType=7 (MESSAGE_SEND_REJECTED)` and best-effort pushes `CHAT_RECV(content_type=7004)` so the sender converges to `failed`.
-3. **History commit and delivery publication (`postmaster`)**: `commitBatch` writes sequencing, history, identity mappings, and attachment metadata in the same transaction. After commit, it prepares the one-to-one conversation or triggers group fanout, then publishes `DELIVERY`.
-4. **Batched online direct push (`postman` → `postoffice`)**: `postman` batch-queries online route snapshots for targets, groups frames by `gatewayNode` (up to 64 messages per frame), and pushes directly to the target `postoffice`.
-5. **Offline fallback (`postman` → `postbox`)**: For offline targets or targets with terminal direct-push failure, eligible work is forwarded through `OfflinePushEventProducer` to `postbox` for delivery through one of five vendor push providers.
+1. **Ingress (`postoffice`)**: The gateway overwrites `senderId` from the authenticated session, clears client-controlled options, derives a deterministic `serverMsgId` and payload fingerprint, checks permissions, and asynchronously publishes `INGRESS`. The ACK means broker acceptance, not history commit.
+2. **History commit (`postmaster`)**: `IngressEventListener` deduplicates the batch and rechecks group permissions. `MessageHistoryRepository.commitBatch` checks the durable mapping, allocates seq with `ConversationSeqAllocator`, and atomically commits history, attachment metadata, and the fingerprinted identity mapping. Replays restore the original snapshot and seq; conflicts are isolated by original batch index.
+3. **Post-commit delivery (`postmaster`)**: Only after commit does the service update conversation views and `conv:pubState`. Direct and notification messages enter a bounded asynchronous dispatcher, which batches Redis route lookups and pushes framed messages directly to `postoffice`. Offline fallback is controlled by `needOfflinePush`.
+4. **Group delivery**: Normal groups publish `GROUP_FANOUT`; the worker pages through the message's membership version, intersects each page with current authorization, then uses the same asynchronous direct-push path. Super groups persist messages and send throttled `SEQ_NUDGE` hints; clients fetch by seq.
+5. **Broker-accepted rejection**: A message rejected by the authoritative consumer-side group permission check can produce `MESSAGE_SEND_REJECTED` as a best-effort online notification. The sender-scoped rejection record is retained in Redis for seven days. Go and TypeScript SDKs reconcile pending sends after reconnect through the conversation-scoped pending-send status API.
 
-- **Group fanout differences**: For normal groups (≤500 members), `postmaster` publishes and consumes `GROUP_FANOUT`, paging over the intersection of the original membership version and current permissions to produce `DELIVERY`. Supergroup members pull history by sequence number and online members may receive throttled `SEQ_NUDGE` hints.
+## Seq and history catch-up
 
-## 3. Transactional Sequencing and Incremental Gap Repair
+`seq` is monotonic within a conversation. `MessageHistoryRepository.commitBatch` locks sequence rows in conversation order, assigns numbers from the committed upper bound, and atomically commits messages, attachments, and mappings. PostgreSQL is the supported store.
 
-`seq` is the strictly increasing order of persistent messages within a conversation. Each conversation is sequenced independently, and clients merge real-time delivery with history catch-up by conversation and sequence.
+On reconnect, SDKs use incremental conversation sync, fetch authorized mutation pages by conversation, reconcile broker-accepted pending sends against `COMMITTED` / `REJECTED` / `PENDING`, and pull missing seq ranges. The HTTP `control-events` endpoint is retained as an empty-page compatibility response; it is not the recovery path for read, delivery, revocation, or send-rejection state. `CHAT_READ` and `CHAT_DELIVERY` recover through read snapshots; revocations recover through incremental `im_message_mutation` sync, while history reads overlay mutation state.
 
-### 3.1 A Single Transaction Commits the Message and Sequence
+## ACK meanings
 
-1. `postmaster` collects messages to persist and calls `MessageHistoryRepository.commitBatch`. Relational stores lock sequence rows in ascending conversation-ID order; MongoDB detects conflicts by writing sequence documents in a replica-set transaction.
-2. Check the payload fingerprint for `(conversationId, senderId, clientMsgId)`: the same identity and fingerprint reuse the original message snapshot; the same identity with different content triggers a conflict.
-3. The stateless `ConversationSeqAllocator` batch-assigns sequences to new identities from the committed upper bound, then commits the upper bound, messages, idempotency mappings, and attachment metadata in the same transaction. Hot watermarks are updated and delivery is orchestrated only after commit succeeds.
-
-### 3.2 Sequence Watermarks and Client Gap Repair
-
-| Watermark / field | Purpose |
+| Signal | Meaning |
 | --- | --- |
-| `seq` | Sequence number of one message within a conversation |
-| `findCommittedMaxSeq` | Committed upper bound in the history read view (visible ranges are also limited by deletion boundaries and membership permissions) |
-| `deliveredSeq` | Device delivery watermark confirmed after local persistence |
-| `readSeq` | Conversation watermark the user has confirmed as read |
-
-When a client reconnects or opens a conversation, it converges state in this order:
-
-1. **Incremental conversation sync**: Call `GET /api/im/conversations/sync/incremental` to fetch changed conversations by cursor.
-2. **Control-event recovery**: Call `GET /api/im/conversations/control-events` to catch up on read, delivery, revoke, and post-ACK send-rejection events from the offline period.
-3. **Pull missing sequence intervals**: Compare local intervals with server `max-seqs`, then call `POST /api/im/conversations/sync/pull` for missing messages in `[beginSeq, endSeq]`. `postbook` and `postmaster` share `MessagePullBudget` to enforce the unified 500-message / 2 MiB budget per call; use `coveredEndSeq` and `completed` to track pagination progress.
-
-## 4. ACK and Message-State Mechanisms
-
-| Command type | Direction | Protocol payload | Semantics |
-| --- | --- | --- | --- |
-| `CHAT_SEND_ACK` | Server → sender | `ProtoChatSendAck` | Gateway reliably wrote the message to the `INGRESS` queue (`CHAT_SEND_BROKER_ACCEPTED`); returns the `serverMsgId` and `clientMsgId` mapping |
-| `CHAT_RECV` | Server → recipient | `ProtoMessage` | Server sends a new message to an online recipient (downstream delivery, not an acknowledgement) |
-| `CHAT_DELIVERY` | Recipient ↔ server | `ProtoChatDeliveryAckCommand` / `Notify` | Recipient device confirms the greatest contiguous `maxDeliveredSeq` persisted locally; server records the watermark and notifies the sender |
-| `CHAT_READ` | Reader ↔ server | `ProtoChatReadCommand` / `Notify` | User has read through the specified `readSeq`; advances unread clearing and syncs to the user's other devices and the one-to-one peer |
+| `CHAT_SEND_ACK` | The broker accepted the ingress event; it does not confirm history commit |
+| `CHAT_RECV` | A message was delivered to an online client; this is not a durable delivery ACK |
+| `CHAT_DELIVERY` | A device confirms its highest contiguous locally persisted seq; supported for canonical direct conversations |
+| `CHAT_READ` | A user advances the read watermark for a conversation |
+| `MESSAGE_SEND_REJECTED` | Best-effort notice that a broker-accepted send was rejected by authoritative validation |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> sending: Client calls SendText
-    sending --> broker_accepted: Receive CHAT_SEND_ACK (with serverMsgId)
-    broker_accepted --> failed: Receive async rejection (CHAT_RECV 7004 / ControlEvent 7)
-    broker_accepted --> delivered: Receive peer CHAT_DELIVERY (deliveredSeq >= msg.seq)
-    delivered --> read: Receive peer CHAT_READ (readSeq >= msg.seq)
-    broker_accepted --> read: Receive peer CHAT_READ directly (readSeq >= msg.seq)
+    [*] --> sending
+    sending --> broker_accepted: CHAT_SEND_ACK
+    broker_accepted --> failed: MESSAGE_SEND_REJECTED or send-status REJECTED
+    broker_accepted --> committed: send-status COMMITTED or history sync
+    committed --> delivered: peer CHAT_DELIVERY watermark covers seq
+    delivered --> read: peer CHAT_READ watermark covers seq
 ```
 
-### Reliable Contract for Device Delivery ACKs
-
-1. **Persist before acknowledging**: The client must write a message to local persistent storage (such as SQLite or atomic JSON) before sending `CHAT_DELIVERY`.
-2. **Retry idempotently with a stable `opId`**: Write `(operationId, conversationId, maxDeliveredSeq)` in the same local transaction as the message, and replay with the same `operationId` after reconnecting.
-3. **Suppress offline push across devices**: Once any of the user's devices confirms delivery, `postbox`'s push decision layer suppresses redundant offline pushes.
-
-<Pitfall title="Do not treat CHAT_RECV as completed delivery">
-If the client sends `CHAT_DELIVERY` as soon as TCP bytes arrive in memory, a crash can make the server believe that the device received the message and skip offline fallback. Always follow “commit the local transaction → send `AckDeliveredWithOperationID`”.
-</Pitfall>
-
-- **Read receipts (`CHAT_READ`)**: See [Read Receipt Flow](/docs/concepts/read-receipt-flow).
-- **Typing state (`CHAT_TYPING`)**: See [Typing Indicator Flow](/docs/concepts/typing-indicator-flow).
-- **Core send pipeline**: See [Message Send Pipeline](/docs/concepts/message-send-pipeline).
+Clients should commit a received message locally before sending `CHAT_DELIVERY`. See [delivery watermark flow](/docs/concepts/delivery-ack-flow), [read receipts](/docs/concepts/read-receipt-flow), and [message send pipeline](/docs/concepts/message-send-pipeline).

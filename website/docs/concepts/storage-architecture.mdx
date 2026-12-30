@@ -1,65 +1,46 @@
 ---
 title: 存储架构
-description: 理解 CheeseIM 的领域与持久化分离边界、存储 SPI 端口、PostgreSQL 主实现以及 MySQL / MongoDB 扩展架构。
+description: CheeseIM 的存储端口、PostgreSQL 主实现以及业务库与历史库的边界。
 ---
 
 # 存储架构 <StatusBadge status="validated" />
 
 <Intro>
-CheeseIM 采用「统一存储 SPI + PostgreSQL 主实现 + 业务/历史物理拆库」架构，领域模型完全不依赖任何持久化框架类型，同时支持在单库开发与百万级分区分片集群之间平滑演进。
+CheeseIM 通过 `common-core` 存储端口隔离业务域与持久化实现，当前关系存储为 PostgreSQL。业务库和消息历史库可使用独立实例；消息定序和历史提交归口 `postmaster`。
 </Intro>
 
 <YouWillLearn>
-- 领域层如何与 `jOOQ` / JDBC / MongoDB 彻底解耦，以及 `MessageHistoryRepository` 强制端口契约
-- 业务域（25 张表）与历史域（5 张表）的拆库边界
-- PostgreSQL 主实现的关键工程优化与 MySQL / MongoDB 扩展方式
+- 业务服务与存储框架的依赖边界
+- PostgreSQL 业务域和历史域的职责划分
+- 历史消息事务、分区和 Citus 共置的实现位置
 </YouWillLearn>
 
-## SPI 分层架构
+## 存储端口与实现
 
 ```mermaid
 flowchart TB
-    Biz["postbook / postdepot / postmaster / postman"] --> Ports["common-core 存储端口 SPI\n(MessageHistoryRepository / ConversationRepository / ...)"]
-    Ports --> JDBC["storage-jdbc\n(jOOQ 类型安全 DSL + SqlDialect SPI + Retention + TCK)"]
-    JDBC --> PG["storage-postgres (主实现)\nPostgreSQL 16/17 · 32路分区 · Citus · PgBouncer"]
-    JDBC --> MySQL["storage-mysql (扩展)\nMySQL 8.0+ · 32路 KEY 分区"]
-    Ports --> Mongo["storage-mongo (扩展)\nMongoDB 副本集 / 分片集群"]
+    BIZ["postbook / postdepot"] --> PORTS["common-core 存储端口"]
+    MASTER["postmaster"] --> PORTS
+    PORTS --> JDBC["storage-jdbc<br/>jOOQ + JDBC 共享内核"]
+    JDBC --> PG["storage-postgres<br/>PostgreSQL"]
+    PG --> BUSINESS["业务库"]
+    PG --> HISTORY["历史库<br/>消息 + seq + 映射 + 附件 + mutation"]
 ```
 
-### 历史存储端口强制契约与快照归一化
+`storage-jdbc` 提供关系型共享内核、事务执行器和仓储实现；`storage-postgres` 提供方言、驱动与自动装配。业务服务不直接依赖存储框架类型。服务通过 `cheeseim.storage.enabled-domains` 仅装配所需连接池：`postbook` 与 `postdepot` 使用 `business`，`postmaster` 使用 `business,history`，`postdesk`、`postoffice` 和 `postman` 不连接数据库。
 
-- **`MessageHistoryRepository` 11 项强制能力**：`common-core` 将 `commitBatch`、`findCommittedMaxSeq/Batch`、`findMinSeq`/`setMinSeq`、`findMappingByClientMessageId`、`findMappingsByServerMessageIds`、`findExistingSeqs`、`findMaxPersistedSeq` 等核心能力声明为必需抽象方法，移除无条件返回 `0`/`null`/空集的静默默认实现，保证任意存储适配器与测试替身显式兑现契约。
-- **统一快照映射与类型隔离**：领域快照 `MessageSlot` 统一单一 `receiverId` 与字节访问器，查询与重放映射收口于 `MessageSlotSnapshotSupport` 并执行防御拷贝；BSON `Binary` 等存储驱动类型严格限制在对应适配器模块内部。
+## 历史写入与读取
 
-### 按服务收敛存储域（`enabled-domains`）
+`MessageHistoryRepository.commitBatch` 在历史存储本地事务内锁定会话序列表行，由无状态 `ConversationSeqAllocator` 根据已提交上界分配 seq，并原子提交消息、附件元数据和带业务指纹的幂等映射。重放恢复原映射，不另行分配 seq。`postmaster` 的历史查询以同一存储的 `findCommittedMaxSeq` 限制分页上界。
 
-每个服务通过 `cheeseim.storage.enabled-domains` 声明自身需要的存储域，避免无关服务创建多余连接池：
+## PostgreSQL 部署
 
-| 服务 | `enabled-domains` | 说明 |
-| --- | --- | --- |
-| `postbook` | `business` | 仅连接业务库（用户、好友、黑名单、群、会话、控制事件、读状态等） |
-| `postdepot` | `business` | 媒体对象元数据、分片上传会话与异步媒体任务（对象字节由 S3 / Local 对象存储承载） |
-| `postmaster` | `business,history` | 业务库管理群扩散作业与用户同步点，历史库管理定序、消息、映射、附件元数据与撤回记录 |
-| `postman` | `business` | 仅控制事件出箱与补偿读/写 |
-| `postdesk` / `postoffice` / `postbox` | `none` | **零数据库依赖**，仅依赖 Redis 与 RPC/队列 |
+- DDL 真源位于 `distro/postgres/schema-business.sql` 与 `schema-history.sql`。
+- 可将历史库与业务库配置为不同 PostgreSQL 实例。
+- `schema-history-partitioned.sql` 提供按会话 ID 的 32 路 HASH 分区；`citus-sharding.sql` 提供按 `conversation_id` 共置的分布方案。
+- `storage-jdbc` 分别执行业务域和历史域的保留清理。
 
-## PostgreSQL 主实现核心优化
+## 相关文档
 
-1. **单句多行批写免回查**：`JdbcMessageHistoryRepository` 将跨会话微批消息合并为单条多行 `INSERT INTO ... VALUES (...), (...) ON CONFLICT DO NOTHING`，根据返回受影响行数判断是否存在冲突——无冲突时（99.9%+ 正常路径）直接跳过二次 `SELECT` 冲突校验。
-2. **批量版本日志与单调推进**：`JdbcConversationVersionLogRepository.appendBatch` 按 `owner_user_id` 排序防死锁并在单事务内批量分配游标与落盘；同步点与设备送达水位均采用 `ON CONFLICT DO UPDATE ... WHERE seq < EXCLUDED.seq` 单调防回退。
-3. **热点表 HOT 更新调优**：`distro/postgres/schema-business.sql` 对高频更新表设置合适 `fillfactor`，降低同步点与状态高水位更新引发的索引写放大（在 Linux 阶梯压测中同步观测 HOT 更新率）。
-4. **32 路分区与 Citus 共置分片**：历史消息提供 `distro/postgres/schema-history-partitioned.sql`（32 路 HASH 分区）及 `distro/postgres/citus-sharding.sql`（按 `conversation_id` 共置分布）。
-5. **PgBouncer Transaction Pooling 兼容**：集群 profile 默认设置 `prepare-threshold: 0`，避免服务端预编译语句与事务级连接池冲突；保留期清理使用业务锁与历史锁分离机制独立执行。
-
-## 可扩展切换其他引擎
-
-全局运行态保持单一存储引擎，由环境变量 `CHEESEIM_STORAGE_TYPE` 控制：
-
-- `postgres`（默认主实现）：使用 `CHEESEIM_POSTGRES_URL`，支持 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库。
-- `mysql`（扩展实现）：复用 `storage-jdbc` 与 `MySqlDialect`，使用 `distro/mysql/schema-*.sql`。
-- `mongo`（扩展实现）：提供双域 `MongoTemplate` 与 `distro/mongo/enable-im-sharding.js` 分片脚本。
-
-<Recap>
-- 领域层与业务服务严格隔离具体存储框架，由 Gradle 架构门禁强制校验。
-- 生产环境推荐 PostgreSQL + PgBouncer 主实现，并在大流量阶段启用历史库独立实例与 32 路分区/Citus。
-</Recap>
+- [服务端存储层](/docs/server/storage)
+- [PostgreSQL 存储设计](https://github.com/xxxcrel/CheeseIM/blob/1.0.0/server/docs/architecture/STORAGE.md)

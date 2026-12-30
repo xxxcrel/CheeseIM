@@ -21,11 +21,9 @@ description: 端到端解析 CheeseIM 纯瞬时输入中信号 CHAT_TYPING 的�
 
 | 维度 | 普通消息（`CHAT_SEND`） | 已读回执（`CHAT_READ`） | 输入中（`CHAT_TYPING`） |
 | --- | --- | --- | --- |
-| 生命周期 | 永久/保留期历史 | 持久化水位 + 7 天控制事件 | **3–5 秒瞬时态** |
-| 持久化存储 | 消息历史 + 映射表 | `sync_point` + `version_log` + Outbox | **零数据库写入** |
-| 状态缓存 | Inbox + 会话水位 | Redis 热水位与未读计数 | 仅 Redis 短 TTL 节流键 |
-| 离线处理 | 厂商离线推送 + 历史拉取 | 游标/快照重连同步 | **直接丢弃，无离线语义** |
-| 失败恢复 | Kafka 重试 + DLT | Outbox 分片补偿 + 幂等重放 | **不重试，靠 `expires_at` 自动隐藏** |
+| 生命周期 | 历史保留期 | 账号已读水位 | 3–5 秒 |
+| 状态 | 消息历史与映射 | Redis 与 PostgreSQL 同步点 | Redis 短期状态 |
+| 断线恢复 | 授权历史补拉 | 水位快照 | 到期清除 |
 
 ## 端到端流程图
 
@@ -36,7 +34,7 @@ flowchart TD
     PM --> P1["1. 会话成员校验\n(postbook: ConversationPermissionService)"]
     P1 --> P2["2. 目标解析与大群拦截\n单聊→对端 / 普通群(≤100人)→其余成员 / 超级群禁用"]
     P2 --> R["3. Redis Lua 原子节流与清态\nkey: typing:state:{convId}:senderId (TTL 3–5s)"]
-    R -->|START 首次占位成功 或 STOP 实际删键成功| D["postman: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
+    R -->|START 首次占位成功 或 STOP 实际删键成功| D["postmaster: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
     R -->|TTL 内重复 START 或无态 STOP| S["直接抑制广播 (仍给发送端返回成功)"]
     D -->|GatewayPushTransport 直推| PO2["postoffice → 在线目标 ProtoChatTypingNotify\n(含服务端计算的 expires_at)"]
 ```
@@ -50,7 +48,7 @@ sequenceDiagram
     participant PM as postmaster (TypingStateServiceImpl)
     participant PB as postbook (权限与群成员)
     participant R as Redis (RedisTypingStateStore)
-    participant DISP as postman (ControlNotificationDispatcher)
+    participant DISP as postmaster (ControlNotificationDispatcher)
     participant Peer as 在线目标 Client
 
     C->>PO: CHAT_TYPING (ProtoChatTypingCommand: conversationId, action=START/STOP, ttlSeconds)
@@ -137,9 +135,9 @@ return redis.call('DEL', KEYS[1])
 - **`START`**：仅在键不存在时以 `NX EX` 原子占位成功并返回 `1`，触发下游通知；TTL 窗口内的重复 `START` 返回 `0`，被直接抑制（记录 `suppressed` 指标），防止用户每次敲击键盘都触发一次全链路推送。
 - **`STOP`**：执行 `DEL`，仅当键原本存在（返回 `1`）时才推送停止通知，避免无状态时重复空推。
 
-### 4. 尽力在线分发与零补偿收敛（`postman` → `postoffice`）
+### 4. 尽力在线分发与零补偿收敛（`postmaster` → `postoffice`）
 
-- 仅当 Redis 状态跃迁返回 `true` 时，`TypingStateServiceImpl` 才调用 `postman` 的 `ControlNotificationDispatcher`（单目标走 `dispatch`，多目标走 `dispatchBatch`）经 `GatewayPushTransport` 直推目标用户所在网关节点，下发 `ProtoChatTypingNotify`。
+- 仅当 Redis 状态跃迁返回 `true` 时，`TypingStateServiceImpl` 才调用 `postmaster` 的 `ControlNotificationDispatcher`（单目标走 `dispatch`，多目标走 `dispatchBatch`）经 `GatewayPushTransport` 直推目标用户所在网关节点，下发 `ProtoChatTypingNotify`。
 - 推送过程中任意网络抖动或目标离线均**静默忽略**，不落 Outbox、不重试、不触发离线推送。
 - 若网络丢包导致接收方漏收 `STOP`，客户端依据 `START` 帧携带的 `expires_at` 到期后自动隐藏“对方正在输入”。
 
@@ -170,7 +168,7 @@ return redis.call('DEL', KEYS[1])
 </Pitfall>
 
 <Recap>
-- `CHAT_TYPING` 是纯瞬时控制信号，走 `postoffice(statusExecutor)` → `postmaster(TypingStateServiceImpl)` → `Redis(SET NX EX / DEL)` → `postman` 网关直推，全程零落库、零队列、零离线推送。
+- `CHAT_TYPING` 由 `postoffice` 接入，`postmaster` 执行 Redis 节流并向在线网关直推。
 - 通过单聊/小群范围裁剪（默认 `<= 100` 人、超级群禁用）、TTL 强钳制（`3–5s`）与 Redis Lua 原子节流防止广播风暴。
 - 接收端以服务端 `expires_at` 作为兜底收敛时钟，确保丢包场景下 UI 状态依然准确。
 </Recap>

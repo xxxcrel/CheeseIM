@@ -21,11 +21,9 @@ The typing indicator (`CommandType.CHAT_TYPING = 36`) is CheeseIM's lightest eph
 
 | Aspect | Normal Message (`CHAT_SEND`) | Read Receipt (`CHAT_READ`) | Typing (`CHAT_TYPING`) |
 | --- | --- | --- | --- |
-| Lifetime | Permanent / retention history | Persistent watermark + 7-day outbox | **3–5 second ephemeral state** |
-| Database Storage | History + ID mapping | `sync_point` + `version_log` + outbox | **Zero database writes** |
-| Cache State | Inbox + conversation seq | Redis hot watermark & unread count | Short-TTL Redis throttle key only |
-| Offline Behavior | Vendor offline push + history pull | Cursor / snapshot sync on reconnect | **Dropped; no offline semantics** |
-| Failure Recovery | Kafka retry + DLT | Outbox sharded retries + idempotent replay | **No retries; auto-hides at `expires_at`** |
+| Lifetime | History retention | Account read watermark | 3–5 seconds |
+| State | History and mappings | Redis and PostgreSQL sync points | Short-lived Redis state |
+| Recovery | Authorized history | Watermark snapshots | Expires automatically |
 
 ## End-to-End Flowchart
 
@@ -36,7 +34,7 @@ flowchart TD
     PM --> P1["1. Membership Check\n(postbook: ConversationPermissionService)"]
     P1 --> P2["2. Target Resolution & Guardrails\nDirect→Peer / Normal Group (≤100)→Others / Super Group Disabled"]
     P2 --> R["3. Redis Lua Atomic Throttle & Clear\nkey: typing:state:{convId}:senderId (TTL 3–5s)"]
-    R -->|START acquired NX EX or STOP deleted key| D["postman: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
+    R -->|START acquired NX EX or STOP deleted key| D["postmaster: ControlNotificationDispatcher\n(dispatch / dispatchBatch)"]
     R -->|Duplicate START in TTL or idle STOP| S["Suppress broadcast (still ACK sender)"]
     D -->|GatewayPushTransport direct push| PO2["postoffice → Online Targets ProtoChatTypingNotify\n(with server-computed expires_at)"]
 ```
@@ -50,7 +48,7 @@ sequenceDiagram
     participant PM as postmaster (TypingStateServiceImpl)
     participant PB as postbook (Permissions & Group Members)
     participant R as Redis (RedisTypingStateStore)
-    participant DISP as postman (ControlNotificationDispatcher)
+    participant DISP as postmaster (ControlNotificationDispatcher)
     participant Peer as Online Target Client
 
     C->>PO: CHAT_TYPING (ProtoChatTypingCommand: conversationId, action=START/STOP, ttlSeconds)
@@ -137,7 +135,7 @@ return redis.call('DEL', KEYS[1])
 - **`START`**: Atomically acquires the key with `SET NX EX` and returns `1` only on transition from idle to typing. Repeated `START` commands inside the TTL window return `0` and are suppressed (`suppressed` metric).
 - **`STOP`**: Runs `DEL` and broadcasts only when an active key was actually removed (`1`), preventing redundant stop notifications.
 
-### 4. Best-Effort Online Fanout & Expiration Convergence (`postman` → `postoffice`)
+### 4. Best-Effort Online Fanout & Expiration Convergence (`postmaster` → `postoffice`)
 
 - Only when Redis reports a real state transition does `TypingStateServiceImpl` invoke `ControlNotificationDispatcher` (`dispatch` for single target, `dispatchBatch` for group members) to push `ProtoChatTypingNotify` directly through `GatewayPushTransport`.
 - Push failures or offline targets are silently ignored—no outbox persistence, no retries, and no offline push.
@@ -170,7 +168,7 @@ Metrics: `cheeseim.typing.signal` with `result` tag (`rejected` / `disabled` / `
 </Pitfall>
 
 <Recap>
-- `CHAT_TYPING` flows through `postoffice(statusExecutor)` → `postmaster(TypingStateServiceImpl)` → `Redis(SET NX EX / DEL)` → `postman` direct push, with zero database, queue, or offline-push overhead.
+- `postoffice` accepts `CHAT_TYPING`. `postmaster` throttles updates in Redis and pushes to online gateways.
 - Group-size caps (`<= 100` by default, super groups disabled), strict `3–5s` TTL clamping, and Redis Lua atomic deduplication keep fanout bounded.
 - Receiving clients converge reliably via server-assigned `expires_at` timestamps.
 </Recap>

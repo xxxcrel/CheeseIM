@@ -44,5 +44,5 @@ _, err = alice.SendText(reqID, "g:grp-demo-01", "大家好，欢迎使用 Cheese
 
 ## 普通群与超级群的行为差异
 
-- **普通群（≤500 人）**：`postmaster` 默认以单页 500 人内存快路径完成成员写扩散，在线成员实时收到 `CHAT_RECV`，离线成员转入 `postbox` 离线推送。
-- **超级群**：走读扩散不写群成员 `DELIVERY`，在线成员收到节流轻量 `SEQ_NUDGE`（`ContentType.SEQ_NUDGE`）后，客户端调用 `PullMessages` 按 `seq` 增量补拉最新消息。
+- **普通群**默认最多 500 人。`group-fanout` 按成员页核权、查询路由并直推网关，符合条件的离线目标交给 `postman`。
+- **超级群**通过 `SEQ_NUDGE` 提示并按序号补拉。两种群都不上报 `CHAT_DELIVERY`。用户在前台阅读时上报 `CHAT_READ`。

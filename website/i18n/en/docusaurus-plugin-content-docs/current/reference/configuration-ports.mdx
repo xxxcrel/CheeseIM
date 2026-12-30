@@ -13,15 +13,14 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 
 | Module / Mode | Business / External Channels | Management Probe Channel (Internal Only) | RPC Role |
 | --- | --- | --- | --- |
-| `bootstrap-all` (`all-in-one`) | HTTP Control Plane · WebSocket (`/ws`) · TCP Persistent Conn · In-Process Direct Push | Actuator endpoints | `injvm` |
-| `postdesk` | HTTP Control Plane (client APIs & `/api/server/**` S2S admin) | Actuator endpoints | Dubbo consumer |
-| `postbook` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
-| `postdepot` | Internal HTTP endpoint | Actuator endpoints | Dubbo provider |
-| `postoffice` | WebSocket (`/ws`) · TCP Persistent Conn · Internal Direct-Push Receiver | Actuator endpoints | Dubbo provider |
-| `postmaster` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
-| `postbox` | — (async queue consumer) | Actuator endpoints | Dubbo provider |
-| `postman` | — (async queue consumer + outbound internal direct push) | Actuator endpoints + `/ops/**` | Dubbo provider |
-| `ops-center` | Intranet ops control-plane HTTP (default `127.0.0.1:18090`) | Actuator endpoints (default `19090`) | — |
+| `bootstrap-all` (`all-in-one`) | HTTP 18079 · WebSocket 5147 · TCP 5148 | 19079 | `injvm` |
+| `postdesk` | HTTP 18079 · `/api/im/**` · `/api/server/**` | 19079 | Dubbo consumer |
+| `postbook` | HTTP 18085 | 19085 | Dubbo 20885 |
+| `postdepot` | HTTP 18086 | 19086 | Dubbo 20886 |
+| `postoffice` | WebSocket 5147 (`/ws`) · TCP 5148 · DirectPush 5149 | 19080 | Dubbo 20880 |
+| `postmaster` | Consumes `ingress` and `group-fanout`, publishes `offlinepush` | 19081 | Dubbo 20881 |
+| `postman` | Consumes `offlinepush` | 19082 | Dubbo 20882 |
+| `ops-center` | HTTP `127.0.0.1:18090` | 19090 | — |
 
 ## High-Concurrency Cluster Configuration Defaults
 
@@ -38,6 +37,10 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 | `CHEESEIM_NODE_ID` | Required for cluster gateways | `postoffice` uses a stable node ID supplied by Helm from the Pod name |
 | `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | Aligned with the 500-member regular group cap so all members take the single-page in-memory fast path |
 | `cheeseim.delivery.super-group.nudge-threads` | `16` | Async thread pool size for supergroup watermark nudges |
-| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | Per-provider concurrency semaphore bulkhead in `postbox` |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | Per-provider concurrency semaphore bulkhead in `postman` |
 | `cheeseim.storage.postgres.prepare-threshold` | `0` | Cluster setting for PgBouncer Transaction Pooling compatibility |
-| `cheeseim.queue.consumer.max-attempts` | `6` | Matched with `group-fanout` (20s) lease window; `INGRESS` idempotency is adjudicated solely by in-batch dedup and `commitBatch` |
+| `cheeseim.queue.consumer.max-attempts` | `6` | Consumer attempt budget. Recovery depends on the listener and error classification. |
+| `cheeseim.delivery.group-fanout.member-page-size` | `500` | Regular group membership page size |
+| `cheeseim.delivery.group-fanout.batch-size` | `500` | Authorized recipients per delivery batch |
+| `cheeseim.postmaster.online-delivery.shards` | `16` | One worker thread per shard |
+| `cheeseim.postmaster.online-delivery.queue-capacity` | `2048` | Queued tasks per shard |

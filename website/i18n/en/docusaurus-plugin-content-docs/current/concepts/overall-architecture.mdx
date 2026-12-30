@@ -1,144 +1,55 @@
 ---
-title: Architecture and Postal Services
-description: How CheeseIM separates control and real-time traffic across seven services, 23 Gradle modules, and three deployment modes.
+title: Overall Architecture
+description: The boundaries of CheeseIM's six services and the responsibilities of its message path, storage, and queues.
 ---
 
-# Architecture and Postal Services <StatusBadge status="validated" />
+# Overall Architecture <StatusBadge status="validated" />
 
-<Intro>
-CheeseIM separates the **control plane** (HTTP and RPC) from the **real-time data plane** (TCP, WebSocket, and asynchronous processing). Seven services divide the work of a postal system. Nine build checks enforce the dependency boundaries, coding conventions, and error contracts of 23 Gradle modules.
-</Intro>
+CheeseIM has six services: `postdesk` provides the HTTP control plane, `postbook` manages users, groups, and conversations, `postdepot` manages media objects, `postoffice` handles persistent TCP/WS connections, `postmaster` owns message history and delivery orchestration, and `postman` handles offline vendor push.
 
-<YouWillLearn>
-- Which requests use each plane
-- How the seven services divide responsibilities and which ones run without database connections
-- How nine build checks enforce boundaries, conventions, and error contracts across 23 Java modules
-- When to use `all-in-one`, `standalone`, and `cluster`
-</YouWillLearn>
-
-## 1. Control and real-time data planes
-
-| Dimension | Control plane | Real-time data plane |
-| --- | --- | --- |
-| **Protocols** | HTTP/JSON and Dubbo RPC | Binary Protobuf over TCP or WebSocket |
-| **Services** | `postdesk` → `postbook` / `postdepot` | `postoffice` → `postmaster` → `postman` → `postbox` for offline push |
-| **Operations** | Issue tokens, manage users, friends, blocklists and groups, sync conversations, fetch history, and provide HTTP fallbacks for read receipts and revocation | Send messages, acknowledge broker acceptance, push to devices, acknowledge delivery, send typing indicators, and force sign-out |
-| **Scaling** | Stateless replicas use caching, batched queries, and aggregation | Stateful connections and partitioned queues use backpressure, frame batching, and fault isolation |
+## Message path
 
 ```mermaid
 flowchart LR
-    subgraph Clients["Clients and SDKs"]
-        Web["CheeseWeb (React 19 / WS)"]
-        Desk["CheeseDesk (Go Core + Wails / TCP)"]
-        Box["CheeseBox (Go TUI / TCP)"]
-        SDK["Go / TS SDK"]
-    end
-
-    subgraph Control["Control plane"]
-        API["postdesk (HTTP)"]
-        BIZ["postbook (Dubbo)"]
-        DEP["postdepot (Dubbo)"]
-    end
-
-    subgraph Realtime["Real-time data plane"]
-        PO["postoffice (TCP / WS)"]
-        Q["QueueAdapter (Kafka / Chronicle)"]
-        PM["postmaster (Seq / History / Fanout)"]
-        PN["postman (Direct Push)"]
-        PB["postbox (Offline Push)"]
-    end
-
-    subgraph Data["State and storage"]
-        Redis["Redis (Route / Dedup / RateLimit)"]
-        DB["PostgreSQL (primary) / MySQL / MongoDB"]
-    end
-
-    Clients -->|HTTP JSON| API
-    API -->|Dubbo| BIZ
-    API -->|Dubbo| DEP
-    BIZ --> DB
-    BIZ --> Redis
-
-    Clients -->|Binary Protobuf| PO
-    PO -->|INGRESS| Q
-    Q --> PM
-    PM --> Redis
-    PM --> DB
-    PM -->|DELIVERY| Q
-    Q --> PN
-    PN -->|Direct Push| PO
-    PN -->|OFFLINE_PUSH| Q
-    Q --> PB
+    C["Client"] -->|TCP / WS| PO["postoffice"]
+    PO --> IN["ingress"] --> PM["postmaster"]
+    PM -->|commitBatch| TX[("PostgreSQL")]
+    PM -->|Direct push| PO
+    PM --> GF["group-fanout"] --> PM
+    PM --> OFF["offlinepush"] --> PB["postman"]
+    PO -->|CHAT_READ / CHAT_DELIVERY| BOOK["postbook"]
+    C -->|HTTP| DESK["postdesk"]
+    DESK --> BOOK
+    DESK --> PM
+    DESK --> DEPOT["postdepot"]
+    PM -->|Routes| R[("Redis")]
+    PB -->|Recheck| R
 ```
 
-## 2. Seven postal services
+`postoffice` authenticates connections and asynchronously publishes sends to `INGRESS`. `postmaster` is the only authority for durable message idempotency and seq in the history transaction; after commit it directly pushes to online gateways asynchronously. Online delivery failure does not roll back committed history: an authorized client can catch up through normal sync. Offline recipients that meet delivery policy are sent to `postman` through `OFFLINE_PUSH`.
 
-| Role | Service | Responsibilities | Storage |
-| --- | --- | --- | --- |
-| **Front desk** | `postdesk` | Handles client (`/api/im/**`) and server (`/api/server/**`) HTTP traffic, stateless HS256 verification, two-tier rate limiting, idempotency, and response aggregation | Redis only |
-| **Directory** | `postbook` | Manages users, friendships, blocklists, groups, incremental sync, delivery and read watermarks, and uncached permission checks | Business storage and Redis |
-| **Parcel depot** | `postdepot` | Manages direct media transfers, S3 and local storage, file signature checks, conversation access, asynchronous thumbnails, and orphan cleanup | Business and object storage, Redis |
-| **Post office** | `postoffice` | Authenticates TCP/WS connections, maintains online routes, accepts `CHAT_SEND`, and delivers `CHAT_RECV` | Redis only |
-| **Sorting office and archive** | `postmaster` | Consumes `INGRESS`, assigns sequence numbers and stores messages in one history transaction, then schedules delivery and group fanout after commit | History and business storage, Redis |
-| **Courier** | `postman` | Consumes `DELIVERY`, looks up `RouteSnapshot.gatewayNode` in batches, pushes batched frames over the internal network, and schedules offline push when needed | Redis and business storage for control event recovery |
-| **Mailbox** | `postbox` | Consumes `OFFLINE_PUSH` and sends notifications through APNs, FCM, Huawei, Xiaomi, and JPush for each device | Redis only |
+## Six service responsibilities
 
-### Isolation and scaling
-
-1. **Failure isolation.** Each push provider has its own concurrency limit in `postbox`. Object storage calls run in `postdepot`, outside gateway connection handling and message sequencing.
-2. **Database connections.** Scaling `postdesk`, `postoffice`, or `postbox` adds no database connection pools.
-3. **Independent scaling.** Add `postoffice` replicas (StatefulSet) for connections, `postmaster` replicas and Kafka partitions for writes, `postman` workers for direct delivery, and `postbox` workers for offline peaks.
-
-<Pitfall title="Online delivery and offline notifications">
-- `postman` looks up routes in Redis, pushes to `postoffice`, recovers control events, and emits `OFFLINE_PUSH` for offline recipients.
-- `postbox` calls provider SDKs and manages device tokens.
-</Pitfall>
-
-## 3. Module boundaries and build checks
-
-![CheeseIM server architecture](/diagrams/cheeseim-architecture.en.svg)
-
-| Layer | Modules | Responsibilities |
+| Service | Responsibility | Database |
 | --- | --- | --- |
-| **Shared contracts** | `common-api`, `common-core`, `ops-api` | Domain and operations contracts, RPC interfaces, Protobuf definitions (`message_protocol.proto`), storage, queue and state interfaces, and sequencing |
-| **Infrastructure** | `config`, `infra-queue`, `infra-state`, `ops-agent` | Configuration overlays, Kafka and Chronicle adapters, poison message isolation, Redis Cluster batching across slots, single-flight caching, and operations agent |
-| **Storage** | `storage-jdbc`, `storage-postgres`, `storage-mysql`, `storage-mongo`, `object-storage-local`, `object-storage-s3` | PostgreSQL (jOOQ, 32 partitions / Citus), MySQL 8.0+ and MongoDB adapters, shared conformance tests, local and S3 object storage |
-| **Postal services** | `postdesk`, `postbook`, `postdepot`, `postoffice`, `postmaster`, `postman`, `postbox` | HTTP, business logic, media, gateway, sequencing and fanout, direct delivery, and offline push |
-| **Runtime and operations** | `bootstrap-all`, `ops-cli`, `ops-center` | Single-JVM development, DLT operations, and internal administration |
+| `postdesk` | HTTP APIs, authentication entry, facade orchestration, and S2S management APIs | None |
+| `postbook` | Users, security state, friendships, blocklists, groups, conversations, sync watermarks, and permissions | PostgreSQL business database |
+| `postdepot` | Media metadata, upload sessions, object-storage signing, download authorization, and asynchronous processing | PostgreSQL business database |
+| `postoffice` | TCP/WS gateway, token verification, connections and online routes, local asynchronous send entry | None |
+| `postmaster` | Transactional history sequencing, idempotency mappings, history queries, group fanout, asynchronous online direct push, revocation and rejection notifications | PostgreSQL business and history databases |
+| `postman` | Offline push leases, device token management, and APNs/FCM/Huawei/Xiaomi/JPush adapters | None |
 
-`server/build.gradle` defines nine build-time checks (seven architecture boundary gates plus code conventions and error-handling gates).
+## Queues, routes, and durable state
 
-1. `verifyBusinessStorageArchitectureBoundary`: Forbids domain and business services from directly depending on `org.jooq.*`, `org.springframework.jdbc.*`, or `org.springframework.data.mongodb.*`.
-2. `verifyHistoryArchitectureBoundary`: Isolates message history storage implementations so history writes never leak into business services.
-3. `verifyQueueArchitectureBoundary`: Prevents business code from bypassing `QueueAdapter` to call `KafkaTemplate` directly.
-4. `verifyStateArchitectureBoundary`: Constrains Redis keyspace usage and state access boundaries.
-5. `verifyModuleDependencyGraphBoundary`: Prevents circular dependencies and illegal cross-layer module references.
-6. `verifyPackageOwnershipBoundary`: Enforces package ownership and centralized management of shared contracts.
-7. `verifyObjectStorageArchitectureBoundary`: Isolates object storage implementations from business logic.
-8. `verifyCodeConventions`: Enforces constructor injection, centralized module loggers, formatting, and style rules.
-9. `verifyErrorHandlingGates`: Verifies the cross-language public error-code catalog and edge error mapping contracts.
+- Cluster deployments use Kafka for `INGRESS`, `GROUP_FANOUT`, and `OFFLINE_PUSH`; local all-in-one uses Chronicle. Queues decouple work and are not the durable source of truth for message history.
+- `postmaster` reads online routes directly from Redis and sends framed pushes by gateway. Connection-level delivery deduplication is bounded process-local state in `postoffice`; no per-message Redis idempotency key is created.
+- Normal groups use paged write fanout without durable fanout job state. Super groups use read fanout with `SEQ_NUDGE` hints.
+- Read paths compute unread from conversation publication watermark and readSeq; there is no per-user `userMaxSeq` write fanout.
+- `CHAT_READ`, `CHAT_DELIVERY`, `CHAT_REVOKE`, and `MESSAGE_SEND_REJECTED` use best-effort online direct push without a control-event outbox. Read and delivery watermarks, revocation changes, and pending send state recover through their existing sync APIs.
+- Conversation deletion hides the view using `deleted_seq`; a later message with a larger seq can make the conversation visible again.
 
-## 4. Deployment modes and capacity
+## Deployment and storage
 
-The active configuration sets `cheeseim.runtime.mode`.
+The six services can run independently or be assembled in one JVM by `bootstrap-all`. PostgreSQL is the production relational store; business and history databases can be configured separately. Media bytes live in S3-compatible or local object storage, and large files are not proxied through the HTTP API.
 
-1. **`all-in-one`** runs all seven services in one JVM with Chronicle Queue and Dubbo `injvm`. Use `:bootstrap-all:bootRun` for local integration and end-to-end regression tests.
-2. **`standalone`** starts modules independently with local configuration, Consul discovery, and remote Dubbo calls for service-level debugging.
-3. **`cluster`** applies the cluster profile with Kafka, Redis Cluster or Sentinel, PgBouncer and PostgreSQL (or an alternative storage cluster), and multichannel batched internal push.
-
-- **Benchmarks & test plan.** See [Monitoring Metrics, Benchmarks & Test Plan](/docs/guides/monitoring-benchmarks) for the Linux Epoll 50k/100k baselines and the 50k → 100k → 200k → 300k → 500k stepped and complex mixed-business test plan across `bootstrap-all`, `standalone`, and `cluster`.
-- **Capacity boundaries.** `bootstrap-all` and `standalone` are bounded by the single-gateway 100k connection ceiling and single-instance middleware bottlenecks; 200k–500k tiers are validated strictly on multi-host `cluster` deployments. **Single-host results are never linearly extrapolated to cluster capacity.**
-
-## 5. Four State and Pipeline Governance Rules
-
-1. **Four-layer state ownership model (L0–L3)**:
-   - **L0 in-process ephemeral**: State scoped strictly to a single process or connection lifetime (such as `postoffice` `LocalDeliveryDedupStore` and local session revocation caches) must never be written to Redis.
-   - **L1 Redis hot state / cross-node coordination**: Online routes, login leases, and the single-slot per-conversation HASH `uc:s:<userId>:<conversationId>` (combining `r`/`m`/`u` and direct-chat per-device delivery fields `d:<deviceId>`; 1M DAU active Redis memory is **12–18 GB** excluding replicas).
-   - **L2 queue transport**: `INGRESS` / `GROUP_FANOUT` / `DELIVERY` / `OFFLINE_PUSH` only decouple and smooth traffic; they are never a durable source of truth.
-   - **L3 durable database authority**: History messages, `im_message_idempotency`, `im_user_conversation_delivery_state`, and `conversation_control_event` are the sole authoritative decision baseline.
-2. **Single idempotency adjudication point**: Each business fact has exactly one authoritative idempotency adjudication point. Message send and ingress idempotency are adjudicated solely by deterministic `serverMsgId` + `payloadFingerprint` inside `postmaster`'s history transaction `commitBatch` (`im_message_idempotency`). Per-message Redis two-phase claim leases are prohibited at both the gateway (`send-inbox`) and consumer (`ingress-inbox`); S2S `forDurableRecovery` retains only the pure DB long-horizon mapping check.
-3. **Three-tier semantics for data plane and control plane**:
-   - **Durable data plane**: Chat messages advance watermarks and trigger delivery only after atomic `commitBatch` persistence, with zero silent loss.
-   - **Durable control plane**: Non-droppable state transitions such as `MESSAGE_REVOKED` and `MESSAGE_SEND_REJECTED`, as well as `READ_ADVANCED` (`CHAT_READ`) at the current stage, are written to the `conversation_control_event` outbox and converged via sharded bucket compensation.
-   - **Monotonic state watermarks (4 prerequisites to exit outbox)**: Replacing the reliable outbox with best-effort online direct push requires all four conditions: (1) the latest watermark is durably persisted; (2) recipients have an API to query it; (3) normal sync/reconnect triggers that read; and (4) the latest watermark alone restores full semantics. `DELIVERY_ADVANCED` (via `peerDeliveredSeq` on `/read-snapshots`) and `SEQ_NUDGE` (via reconnect sync / history catch-up) meet these prerequisites and bypass the outbox. `CHAT_READ` retains the outbox until its offline multi-device/peer read sync loop is fully verified.
-4. **Performance regression budget baseline (CI/benchmark guardrail)**: On the message send / ingress / online delivery hot paths, per-message temporary Redis keys are `0` (distinct from HTTP write idempotency `idem:api:*` and `postbox` offline-push state `push_state:*`). Baseline Redis budgets are `≤ 14 cmds/msg` for pure direct-chat send/receive and `≤ 20 cmds/msg` including `CHAT_DELIVERY`, with `0` rows written to `im_control_event` for `CHAT_DELIVERY` and `0` group rows written to `im_device_conversation_delivery`.
+Related pages: [Server Overview](/docs/server/overview) · [Message Lifecycle](/docs/concepts/message-lifecycle) · [Storage Architecture](/docs/concepts/storage-architecture)

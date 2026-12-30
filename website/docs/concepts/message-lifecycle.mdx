@@ -1,125 +1,85 @@
 ---
 title: 消息生命周期、定序与 ACK
-description: 端到端拆解一条消息从客户端发送、网关受理、事务内批量定序、在线直推与离线兜底，到多级 ACK 与增量补洞的完整过程。
+description: 从网关受理、历史事务提交到异步在线直推、离线推送和客户端补拉的消息链路。
 ---
 
 # 消息生命周期、定序与 ACK <StatusBadge status="implemented" />
 
 <Intro>
-以持久化消息为例，发送者在 `INGRESS` 队列受理后收到 `CHAT_SEND_ACK`；`postmaster` 在历史事务内统一完成幂等校验、会话定序与持久化，再经 `postman` 合帧直推或 `postbox` 离线兜底；客户端通过多级 ACK 与增量补洞保证多端最终一致。
+发送方在 `INGRESS` Broker ACK 后收到 `CHAT_SEND_ACK`。`postmaster` 随后在历史库事务内完成持久化幂等裁决、会话定序和消息提交，再异步合帧直推在线网关；满足策略的离线目标转交 `postman`。客户端通过送达确认和历史同步补齐多端状态。
 </Intro>
 
 <YouWillLearn>
-- 普通持久化消息的端到端完整时序与五个关键阶段
-- 会话 `seq` 如何在本地事务内原子定序（`commitBatch`）与幂等重放
-- `CHAT_SEND_ACK`、`CHAT_RECV`、`CHAT_DELIVERY` 与 `CHAT_READ` 的语义边界
-- 客户端增量同步、控制事件补偿与按区间补洞策略
+- 消息的发送、提交、在线投递和离线补推阶段
+- `commitBatch` 如何在一个历史事务中定序和持久化
+- `CHAT_SEND_ACK`、`CHAT_RECV`、`CHAT_DELIVERY` 与 `CHAT_READ` 的语义
+- 重连时如何核对 pending 发送、撤回变更并补拉消息
 </YouWillLearn>
 
-## 1. 端到端时序图
+## 端到端链路
 
 ```mermaid
 sequenceDiagram
-    participant S as 发送方 Client
+    participant S as Sender client
     participant G as postoffice
-    participant Q as QueueAdapter (Kafka / Chronicle)
+    participant Q as INGRESS queue
     participant M as postmaster
+    participant DB as PostgreSQL history
+    participant R as Redis routes
+    participant O as offlinepush
     participant P as postman
-    participant B as postbox
-    participant R as Redis
-    participant DB as Storage (PostgreSQL)
-    participant Recv as 接收方 Client
+    participant C as Recipient client
 
-    Note over S,G: 已完成无状态 HS256 IM Token 鉴权
     S->>G: CHAT_SEND (Binary Protobuf)
-    G->>G: 校验权限、强制覆写 senderId、生成 serverMsgId
-    G->>Q: sendAsync(INGRESS, key=conversationId)
-    par 发送方受理确认
-        Q-->>G: Broker ACK 异步回调
-        G-->>S: CHAT_SEND_ACK (CHAT_SEND_BROKER_ACCEPTED)
-    and 异步定序与存储
-        Q-->>M: 批量消费 INGRESS
-        M->>R: Claim inbox
-        M->>DB: commitBatch (identity, seq, history, mapping, attachments)
-        DB-->>M: Committed snapshot
-        M->>M: Prepare conversation and update watermarks
-        M->>Q: DELIVERY
-        Q-->>P: DELIVERY
-        P->>R: Lookup routes
-        alt 设备在线
-            P->>G: Direct push
-            G-->>Recv: ProtoMessage
-            Recv-->>G: Device delivery ACK
-        else 符合离线推送策略
-            P->>Q: OFFLINE_PUSH
-            Q-->>B: OFFLINE_PUSH
-        end
+    G->>G: Authenticate, authorize, derive serverMsgId
+    G->>Q: sendAsync(INGRESS)
+    Q-->>G: Broker ACK
+    G-->>S: CHAT_SEND_ACK (BROKER_ACCEPTED)
+    Q-->>M: Consume batch
+    M->>DB: commitBatch (mapping + seq + history + attachments)
+    DB-->>M: committed snapshot
+    M->>M: Update conversation publication state
+    M->>R: Batch lookup online routes
+    alt Online recipient
+        M-->>G: Direct push
+        G-->>C: CHAT_RECV
+        C-->>G: CHAT_DELIVERY after local commit
+    else Eligible offline recipient
+        M->>O: Publish offline event
+        O-->>P: Consume batch
     end
 ```
 
-## 2. 五个关键阶段拆解
+## 从受理到投递
 
-1. **接入与受理（`postoffice`）**：网关强制用认证会话中的 `userId` 覆写 `senderId`，清空客户端伪造的 `ProtoMessageOptions` 策略位，经 [MessageSendPipeline](/docs/concepts/message-send-pipeline) 完成确定性 `serverMsgId` 与 `payloadFingerprint` 生成、权限校验及 `INGRESS` 非阻塞发布，Broker ACK 后返回 `CHAT_SEND_ACK`（幂等与冲突由 `postmaster` 历史库 `im_message_idempotency` 唯一裁决）。
-2. **入站处理（`postmaster`）**：批量认领 inbox 租约并复核群发送权限，持久消息按规范会话 ID 分区。若已获 `BROKER_ACCEPTED` 的群消息在缓存窗内失效并被权威权限拒绝（且无已提交历史映射），`postmaster` 持久化 `ControlEventType=7 (MESSAGE_SEND_REJECTED)` 并尽力直推 `CHAT_RECV(content_type=7004)` 通知发送方收敛为 `failed`。
-3. **历史提交与投递发布（`postmaster`）**：`commitBatch` 将定序、历史、身份映射与附件元数据放在同一事务；提交后准备单聊会话或触发群扩散并发布 `DELIVERY`。
-4. **在线合帧直推（`postman` → `postoffice`）**：`postman` 批量查询目标在线路由快照，按 `gatewayNode` 分组合帧（单帧上限 64 条）直推至目标 `postoffice`。
-5. **离线兜底（`postman` → `postbox`）**：对离线或直推终态未送达的目标，符合离线推送策略时经 `OfflinePushEventProducer` 转交 `postbox` 调用五厂商推送。
+1. `postoffice` 从登录会话取得发送者身份，校验消息并发布至 `ingress`。Broker 受理后返回 `CHAT_SEND_ACK`。
+2. `postmaster` 合并同批重复消息、复核群发送权限，由 `commitBatch` 在一个 PostgreSQL 事务内提交序号、消息、附件与身份映射。
+3. 提交后准备首条单聊视图并更新 `conv:pubState`。单聊按会话分片异步直推，普通群通过 `group-fanout` 分页核权并复用在线路由，超级群按序号读取。
+4. 符合离线推送条件的目标经 `offlinepush` 交给 `postman`。在线提示可能丢失，持久消息可以按授权区间补拉。
 
-- **群消息扩散差异**：普通群（≤500 人）由 `postmaster` 发布并消费 `GROUP_FANOUT`，按原成员版本和当前权限的交集分页生成 `DELIVERY`；超级群按序号拉取历史，在线成员收到节流的 `SEQ_NUDGE` 提示。
+## 序号和恢复
 
-## 3. 事务内定序与增量补洞
+同一会话的序号单调递增。重连时同步会话、合并已读和单聊送达快照、补拉缺口，另按会话拉取撤回变更。对仅收到受理回执的消息，调用 `send-status` 核对 `COMMITTED`、`REJECTED` 或 `PENDING`。
 
-`seq` 表示持久消息在一个会话中的严格单调顺序。不同会话分别定序，客户端按会话和序号合并实时投递与历史补拉的结果。
+## 信号含义
 
-### 3.1 一次事务提交确定消息与序号
-
-1. `postmaster` 汇总需要持久化的消息，调用 `MessageHistoryRepository.commitBatch`。关系库按会话 ID 升序锁定序列表行，MongoDB 在副本集事务中通过写入序列文档检测冲突。
-2. 按 `(conversationId, senderId, clientMsgId)` 核对载荷指纹：相同身份和指纹复用原消息快照；相同身份携带不同内容触发冲突。
-3. 无状态 `ConversationSeqAllocator` 从已提交上界为新身份批量分号，并将上界、消息、幂等映射和附件元数据同事务提交。提交成功后才更新热水位并编排投递。
-
-### 3.2 序号水位与客户端补洞
-
-| 水位 / 字段 | 作用 |
+| 信号 | 含义 |
 | --- | --- |
-| `seq` | 单条消息在会话中的顺序号 |
-| `findCommittedMaxSeq` | 历史读视图中的已提交上界（可见范围还受删除边界与成员权限限制） |
-| `deliveredSeq` | 设备确认本地落盘的送达高水位 |
-| `readSeq` | 用户确认已读的会话高水位 |
-
-客户端重连或打开会话时按以下顺序收敛状态：
-1. **会话增量同步**：调用 `GET /api/im/conversations/sync/incremental` 基于游标拉取变更会话。
-2. **控制事件补偿**：调用 `GET /api/im/conversations/control-events` 追赶离线期间的已读、送达、撤回与 ACK 后发送拒绝事件。
-3. **缺口区间补拉**：比对本地区间与服务端 `max-seqs`，通过 `POST /api/im/conversations/sync/pull` 按 `[beginSeq, endSeq]` 拉取缺失消息（`postbook` 与 `postmaster` 共享 `MessagePullBudget` 统一执行单次 500 条 / 2 MiB 预算保护），依 `coveredEndSeq` 与 `completed` 判断分页进度。
-
-## 4. ACK 与消息状态机制
-
-| 命令类型 | 方向 | 协议载荷 | 语义说明 |
-| --- | --- | --- | --- |
-| `CHAT_SEND_ACK` | 服务端 → 发送方 | `ProtoChatSendAck` | 网关已将消息可靠写入 `INGRESS` 队列（`CHAT_SEND_BROKER_ACCEPTED`），返回 `serverMsgId` 与 `clientMsgId` 映射 |
-| `CHAT_RECV` | 服务端 → 接收方 | `ProtoMessage` | 服务端向在线接收方下发新消息（下行投递，不是确认信号） |
-| `CHAT_DELIVERY` | 接收方 ↔ 服务端 | `ProtoChatDeliveryAckCommand` / `Notify` | 接收方设备确认已本地落盘的最大连续 `maxDeliveredSeq`；服务端记录高水位并通知发送方 |
-| `CHAT_READ` | 阅读方 ↔ 服务端 | `ProtoChatReadCommand` / `Notify` | 用户已阅读至指定 `readSeq`，推进未读清零并同步至己方多端及单聊对端 |
+| `CHAT_SEND_ACK` | Broker 已受理，历史提交结果仍待确认 |
+| `CHAT_RECV` | 在线客户端收到消息，仍需落盘 |
+| `CHAT_DELIVERY` | 单聊接收设备确认连续落盘进度，按账号合并 |
+| `CHAT_READ` | 用户推进会话已读水位 |
+| `MESSAGE_SEND_REJECTED` | 消费端拒收后的尽力在线提示 |
+| `MESSAGE_SEND_REJECTED` | Best-effort notice that a broker-accepted send was rejected by authoritative validation |
 
 ```mermaid
 stateDiagram-v2
-    [*] --> sending: 客户端调用 SendText
-    sending --> broker_accepted: 收到 CHAT_SEND_ACK (携带 serverMsgId)
-    broker_accepted --> failed: 收到异步拒收事件 (CHAT_RECV 7004 / ControlEvent 7)
-    broker_accepted --> delivered: 收到对端 CHAT_DELIVERY (deliveredSeq >= msg.seq)
-    delivered --> read: 收到对端 CHAT_READ (readSeq >= msg.seq)
-    broker_accepted --> read: 直接收到对端 CHAT_READ (readSeq >= msg.seq)
+    [*] --> sending
+    sending --> broker_accepted: CHAT_SEND_ACK
+    broker_accepted --> failed: MESSAGE_SEND_REJECTED or send-status REJECTED
+    broker_accepted --> committed: send-status COMMITTED or history sync
+    committed --> delivered: peer CHAT_DELIVERY watermark covers seq
+    delivered --> read: peer CHAT_READ watermark covers seq
 ```
 
-### 设备送达 ACK 的可靠契约
-
-1. **先落盘、后确认**：客户端必须在消息写入本地持久化存储（如 SQLite 或原子 JSON）后才发送 `CHAT_DELIVERY`。
-2. **稳定 `opId` 幂等重试**：将 `(operationId, conversationId, maxDeliveredSeq)` 与消息写入同一本地事务，重连时以相同 `operationId` 重放。
-3. **跨设备抑制离线推送**：当用户任意一台设备完成送达确认后，`postbox` 的推送决策层会抑制冗余离线推送。
-
-<Pitfall title="不要把收到 CHAT_RECV 当作送达完成">
-在客户端内存里刚收到 TCP 字节流就立刻回发 `CHAT_DELIVERY`，会导致应用崩溃后服务端误以为该设备已送达、进而跳过离线补推。始终遵循「本地事务提交 → 发送 `AckDeliveredWithOperationID`」顺序。
-</Pitfall>
-
-- **已读回执（`CHAT_READ`）**：详见 [已读回执流程设计](/docs/concepts/read-receipt-flow)
-- **输入中状态（`CHAT_TYPING`）**：详见 [输入中状态流程设计](/docs/concepts/typing-indicator-flow)
-- **发送管道核心**：详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)
+单聊先提交本地存储，再报告连续送达水位。参见[送达水位](/docs/concepts/delivery-ack-flow)、[已读回执](/docs/concepts/read-receipt-flow)与[发信管线](/docs/concepts/message-send-pipeline)。

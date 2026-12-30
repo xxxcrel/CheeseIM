@@ -1,42 +1,38 @@
 ---
-title: Pluggable Storage Layer (storage-*)
-description: Design of storage-jdbc, storage-postgres (primary implementation), storage-mysql, and storage-mongo modules.
+title: Storage layer
+description: storage-jdbc, the PostgreSQL primary storage adapter, and the boundaries between business and message history databases.
 ---
 
-# Pluggable Storage Layer <StatusBadge status="validated" />
+# Storage Layer <StatusBadge status="validated" />
 
-<Intro>
-CheeseIM consolidates all storage implementations into four `server/infra/storage-*` modules, with **PostgreSQL** as the primary production backend while supporting MySQL 8.0+ and MongoDB extensions through unified `common-core` port contracts.
-</Intro>
+CheeseIM currently uses PostgreSQL as its only relational storage backend. `storage-jdbc` provides the shared JDBC/jOOQ implementation; `storage-postgres` provides the PostgreSQL dialect, driver, and auto-configuration. Business services depend only on storage ports in `common-core`, not on jOOQ, JDBC, or driver types.
 
-## Module Responsibilities
+## Module responsibilities
 
-| Module | Role | Core Technology & Scope |
+| Module | Responsibility |
+| --- | --- |
+| `storage-jdbc` | Shared relational core, jOOQ DDL generation, business and history repositories, transaction executor, retention cleanup, and shared TCK |
+| `storage-postgres` | PostgreSQL dialect, driver, and auto-configuration using business and history DDL in `distro/postgres/` |
+
+## Storage domains by service
+
+| Service | Domains | Contents |
 | --- | --- | --- |
-| `storage-jdbc` | Shared relational core | jOOQ DDL code generation, all business and history JDBC Repository implementations, `SqlDialect` SPI, retention cleanup scheduler, and shared TCK test suite |
-| `storage-postgres` | **Primary implementation** | `PostgresSqlDialect`, monotonic `ON CONFLICT DO UPDATE ... WHERE` upserts, DDL for 30 tables (25 business + 5 history), 32-way partitioning, and Citus co-location scripts |
-| `storage-mysql` | Extension implementation | `MySqlDialect`, `ON DUPLICATE KEY UPDATE` batch write adapter, and 32-way KEY partitioning scripts |
-| `storage-mongo` | Extension implementation | Dual-domain MongoDB Repositories (business collections + chunked history collections, keeping BSON `Binary` isolated inside the adapter) and sharding initialization scripts |
+| `postbook` | `business` | Users, friendships, blocklists, groups, conversations, and sync watermarks |
+| `postdepot` | `business` | Media metadata, upload sessions, and media tasks |
+| `postmaster` | `business,history` | Business state for group fanout, plus message history, sequencing, idempotency mappings, attachment metadata, and revocation mutations |
+| `postdesk` / `postoffice` / `postman` | `none` | Do not create database pools |
 
-## Mandatory History Port Contract
+The business and history domains can use separate PostgreSQL URLs. Message history is accessed through the `MessageHistoryRepository` port, which assigns seq and commits messages, attachment metadata, and idempotency mappings in one local transaction. `postmaster` bounds history queries by the committed seq.
 
-`common-core` `MessageHistoryRepository` declares 11 core read, write, and mapping operations as mandatory abstract methods (with no silent `0`/`null`/empty defaults). Query and replay snapshot mapping is centralized in `MessageSlotSnapshotSupport` (single `receiverId` + defensive copies), and pull sizing is governed uniformly by `MessagePullBudget`.
+## PostgreSQL design
 
-## Retention Cleanup & Lock Isolation
+- jOOQ table models are generated from `distro/postgres/schema-{business,history}.sql`.
+- Hot watermarks and control state use explicit DSL and monotonic updates. History partition scripts provide 32-way HASH partitioning; the Citus script co-locates data by `conversation_id`.
+- PgBouncer Transaction Pooling configuration disables server-side prepared statement caching. Retention cleanup for business and history domains runs separately.
 
-`JdbcStorageRetentionScheduler` and `JdbcStorageRetentionCleaner` prune expired state records within a bounded batch size (default `1000`) and per-run time budget (default `15s`):
+## Related documentation
 
-- Business-domain cleanup acquires the distributed lock `cheese_im:lock:jdbc_retention`;
-- History-domain cleanup for `im_message_id_mapping` independently acquires `cheese_im:lock:jdbc_history_retention` and is contended for only by instances mounting `historyRepository` (such as `postmaster`), avoiding idle lock contention from `postbook` instances that do not attach the history store.
-
-## Key Tuning Parameters
-
-- `cheeseim.storage.postgres.rewrite-batched-inserts: true`
-- `cheeseim.storage.postgres.prepare-threshold: 0` (cluster profile, tailored for PgBouncer Transaction Pooling)
-- `query-timeout-seconds: 4` / `transaction-timeout-seconds: 5` / `lock-timeout-ms: 3000`
-
-## Related Documentation
-
-- Authoritative storage architecture doc: `server/docs/architecture/STORAGE.md`
-- Configuration guide: [Storage Configuration Guide](/docs/guides/storage-configuration)
-- Tables & indexes: [Database Schema Reference](/docs/reference/database-schema)
+- [Storage Architecture Concept](/docs/concepts/storage-architecture)
+- [Database Schema Reference](/docs/reference/database-schema)
+- Authoritative design: `server/docs/architecture/STORAGE.md`

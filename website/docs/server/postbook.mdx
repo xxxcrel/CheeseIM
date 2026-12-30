@@ -1,33 +1,35 @@
 ---
 title: postbook
-description: 名录账簿（业务状态与社交关系中心）：会话增量同步与有界自愈、可见水位解析、送达/已读状态机、访问与发送权限分离及群成员版本化事务。
+description: 用户关系、会话可见性、版本同步与账号回执。
 ---
 
 # postbook <StatusBadge status="validated" />
 
 <Intro>
-`postbook`（名录账簿）是 CheeseIM 的核心业务状态与社交关系中心，作为 Dubbo 服务提供方承载用户资料与安全水位、双向好友与黑名单、群组与版本化成员快照、私有会话视图与增量同步、设备送达/用户已读高水位、控制事件出箱以及实时权限裁决。
+`postbook` 提供用户、好友、黑名单、群成员与会话服务，管理访问权限、版本游标、已读与单聊送达水位。
 </Intro>
 
 <YouWillLearn>
-- `postbook` 在七服务架构中的业务域归属、核心子包与协作关系
-- 会话增量同步（版本锚点/晚提交宽限期）与同步期有界自愈续扫
-- 消息同步补拉、可见水位解析真源（含 `SUPER_GROUP` 适配）与冷未读批量回算
-- 送达高水位（`CHAT_DELIVERY`）与已读高水位（`CHAT_READ`）的写后缓冲与 outbox 闭环
+- 会话同步如何处理版本变化、删除和重新出现
+- 如何在成员可见区间内补拉消息并合并多端水位
 - 访问权限与发送权限分离模型、群成员版本化事务（超限自动升格 `SUPER_GROUP`）与写后缓存失效机制
 </YouWillLearn>
 
 ---
 
+`postbook` 连接 PostgreSQL 业务库，通过 `postmaster` 的查询接口读取消息历史。
+
+`postbook` 内部的 `postbox` 是会话收件箱逻辑包，负责会话视图与同步、已读状态和单聊送达水位；它随 `postbook` 部署，不是独立服务。
+
 ## 1. 架构定位与协作者划分
 
-在七服务边界中，`postbook` 仅连接 `business` 存储域（PostgreSQL 主实现 / MySQL / MongoDB 扩展），**不持有消息历史**（归口 [`postmaster`](/docs/server/postmaster)）、**不操作长连接**（归口 [`postoffice`](/docs/server/postoffice)）、**不下沉 HTTP DTO**（归口 [`postdesk`](/docs/server/postdesk)），通过 Dubbo 被 `postdesk`、`postoffice`、`postmaster`、`postdepot` 消费。
+`postbook` 连接 PostgreSQL 业务库，通过 `postmaster` 的查询接口读取消息历史。
 
 | 子包 / 组件 | 职责边界 |
 | --- | --- |
-| `ConversationServiceImpl` + 内部协作者 | 会话域门面：`ConversationViewCache`（视图缓存与 `PostCommitCacheInvalidator`）、`ConversationVersionSyncCoordinator`（版本增量/全量同步）、`ConversationSettingsMutationService`（建会话、删除串行化与有界自愈）、`ConversationControlEventPublisher`（控制事件派发） |
-| `ConversationSyncServiceImpl` + `ConversationVisibilityResolver` | 消息 `maxSeq`、已读快照、精确冷未读批量回算与多会话区间补拉；`ConversationVisibilityResolver` 为单查/批查/补拉/已读/送达提供唯一可见水位真源 |
-| `ReadStateServiceImpl` / `DeliveryStateServiceImpl` | 账号级 `CHAT_READ` 与设备级 `CHAT_DELIVERY` 单调高水位推进、分片异步落库（`ReadSeqPersistenceWriter` / `DeliverySeqPersistenceWriter`）与控制事件出箱（`ReadStateAsyncEventWriter` / `DeliveryNotificationBatchDispatcher` / `ControlEventDeliveredBatchWriter`） |
+| `ConversationServiceImpl` | 会话视图、版本同步、设置与逻辑删除 |
+| `ConversationSyncServiceImpl` / `ConversationVisibilityResolver` | 水位快照、成员区间和按序号拉取 |
+| `ReadStateServiceImpl` / `DeliveryStateServiceImpl` | 用户会话已读和单聊送达水位 |
 | `ConversationPermissionServiceImpl` | 会话访问权限唯一提供者：零正授权缓存、实时 fail-closed 校验 `s:/n:` 归属与 `g:/ng:` 当前群成员及 `group_member_epoch` 可见区间 |
 | `MessageSendPermissionServiceImpl` / `GroupMessageSendPermissionServiceImpl` | 发送权限聚合：单聊进程内聚合黑名单与接收选项；群聊基于 L1 + single-flight + L2 版本化缓存批量校验群状态、成员资格、禁言与群扩散类型 |
 | `GroupMembershipCommandServiceImpl` / `GroupMembershipQueryServiceImpl` | 群生命周期与版本化成员统一写/读入口；同事务维护成员、`group_member_epoch`、`membershipVersion` 与普通群初始视图，超阈值自动升格 `SUPER_GROUP` |
@@ -49,7 +51,7 @@ classDiagram
         +ensureSingleChatConversations(reqs)
         +createGroupConversationsInCurrentTransaction(groupId, convId, members, plan)
         +deleteConversation(owner, convId)
-        +reconcileMissingViewsForUser(owner)
+        +ensureSingleChatConversations(requests)
     }
     class ConversationSyncServiceImpl {
         +getConversationMaxSeqs(userId, convIds)
@@ -90,7 +92,7 @@ classDiagram
 
 ---
 
-## 2. 会话增量同步、版本游标与有界自愈
+## 2. 会话版本与可见性
 
 ### 2.1 会话元数据三件套
 
@@ -100,7 +102,7 @@ classDiagram
 | `ConversationVersionCursor` | `ownerUserId`（永不过期） | 原子分配每用户单调同步版本，保存 `(versionId, latestVersion, updatedAt)` 锚点，不随日志过期丢失 |
 | `ConversationVersionLog` | `(ownerUserId, versionId, version)`，默认保留 `30` 天 | 变更流（`INSERT` / `UPDATE` / `DELETE` / `READ_STATE_UPDATED`），按 `(ownerUserId, idempotencyKey)` 保证重复写入不递增版本 |
 
-- **写放大治理**：单条版本写入热路径直接原子递增游标，仅冷用户回退初始化；建群与批量加人时统一经 `createIfAbsentBatch` 与 `ConversationVersionLogRepository.appendBatch` 批量推进成员游标与写日志，消除 500 人建群 O(N) 串行 DB 往返。
+批量建群或加人时，`createIfAbsentBatch` 返回新增视图，`appendBatch` 批量推进相应用户的版本并写入日志。
 
 ### 2.2 增量同步与晚提交宽限期
 
@@ -109,14 +111,14 @@ sequenceDiagram
     autonumber
     participant C as Client / postdesk
     participant CS as ConversationServiceImpl
-    participant MUT as ConversationSettingsMutationService
+    participant VIEW as ConversationViewCache
     participant SYNC as ConversationVersionSyncCoordinator
     participant PERM as ConversationPermissionServiceImpl
     participant DB as Business Storage (Cursor / Log / View)
 
     C->>CS: syncConversations(userId, versionId, version, idHash)
-    CS->>MUT: reconcileMissingViewsForUser(userId) 有界续扫自愈
-    Note over MUT: 最多 2 页 (每页 200)、400 原始项、200 补建候选；补建后再独立 CAS 推进检查点
+    CS->>VIEW: Filter IDs by permission and deletion watermark
+    VIEW-->>CS: Visible IDs for hash comparison
     CS->>SYNC: syncConversations(userId, versionId, version, idHash)
     SYNC->>DB: 读取 ConversationVersionAnchor 与当前 idHash
     alt versionId 失配 / version 越界 / 同版本但 idHash 失配
@@ -136,90 +138,31 @@ sequenceDiagram
     end
 ```
 
-### 2.3 同步期有界自愈（`reconcileMissingViewsForUser`）
+### 2.3 删除与重新出现
 
-当陈旧的 Redis `conv:view_ready` 令牌导致某条会话视图漏建时，同步入口依据数据库持久事实自动补齐：
+单聊在历史提交批次包含首条消息时幂等创建双方会话。普通群在建群或加人事务内创建成员视图。删除操作保留 `im_user_conversation`，重置个人设置，并把可见上界记到同步点的 `deleted_seq`。默认值 -1 表示尚未删除。空会话可以在 0 处隐藏。
 
-1. **按原始主键顺序有界续扫**：从每用户持久检查点读取位置，按 `(user_id, conversation_id)` 扫描同步点，单次请求硬限 **最多 2 页、每页 200 条（最多 400 原始项）、最多 200 个补建候选**，尾部回绕确保游标前新增项最终可达。
-2. **补建判定与并发隔离**：先批查已有视图，仅保留 `max_seq > max(deleted_seq, min_seq)` 或 `deleted_seq > 0` 且热 HASH `uc:s:<userId>:<conversationId>`（字段 `m`）超界的缺失项；补建事务前执行实时权限与 `NORMAL_GROUP` 校验，事务内通过 `syncPointRepository.lockByKeys` 锁行复核删除/清空边界后条件写入视图与 `INSERT` 版本日志。
-3. **检查点独立提交**：各页补建事务先提交，全部处理完成后再至多执行一次 revision CAS 推进检查点；补建异常直接中断并保留原位置，崩溃重放幂等不改写已有配置、不重复追加 `INSERT`。
+当 `deleted_seq >= 0` 且可见上界不超过删除水位时，列表隐藏该会话。新消息超过水位后会话重现。版本相同但可见 ID 哈希变化，或重现会话未被增量插入日志覆盖时，服务端返回全量快照。
 
----
+## 3. 消息补拉与未读
 
-## 3. 消息同步补拉、可见水位与精确未读
+`ConversationVisibilityResolver` 读取会话发布水位，对群消息按成员区间限制可见范围。冷态或版本不匹配时查询授权历史。`pullMessagesBySeqRanges` 每次最多处理 50 个会话、500 条消息，还受字节预算限制。客户端按 `coveredEndSeq` 和 `completed` 续拉。
 
-`ConversationSyncServiceImpl` 串联 `ConversationVisibilityResolver` 与 `postmaster` 的 `MessageHistoryQueryService`（显式配置 `retries = 0`），为客户端重连补洞与未读统计提供受控边界：
+未读按 `max(0, maxSeq - max(readSeq, minSeq))` 计算。清空下界为 30、已读为 20、可见上界为 45 时，未读为 15。
 
-```mermaid
-flowchart TD
-    REQ["pullMessagesBySeqRanges(userId, ranges, limitPerConv)"] --> VIS["ConversationVisibilityResolver.resolveBatch\n按规范归属与当前群成员实时过滤"]
-    VIS --> AUTH{"会话已授权 且\n区间合法?"}
-    AUTH -->|"否 (fail-closed)"| EMPTY["返回空列表 + completed=true\n不暴露会话存在性"]
-    AUTH -->|"是"| CAP1{"已规划会话数 ≥ 50?"}
-    CAP1 -->|"是"| TRUNC1["标记 completed=false\n交客户端分批续拉"]
-    CAP1 -->|"否"| CLAMP["钳制可见窗口:\nbegin = max(req.begin, minSeq + 1)\nend = min(req.end, publishedMaxSeq)\n附加 group_member_epoch 可见版本区间"]
-    CLAMP --> HIST["调 postmaster MessageHistoryQueryService (retries=0)\n单会话 limit ≤ 200"]
-    HIST --> CAP2{"累计返回是否触及\n500 条消息 或 2 MiB 字节预算?"}
-    CAP2 -->|"是"| TRUNC2["已达预算会话按真实 coveredEndSeq 截断\n剩余会话标 completed=false"]
-    CAP2 -->|"否"| DONE["透传消息与真实 coveredEndSeq / completed"]
-```
-
-- **共享拉取预算（`MessagePullBudget`）**：`ConversationSyncServiceImpl.pullMessagesBySeqRanges` 与 `postmaster` 复用 `common-core` `MessagePullBudget` 执行统一字节估算（`256 + content + attr`）与续拉裁剪，确保跨模块预算边界完全一致。
-- **唯一可见水位真源（`ConversationVisibilityResolver`）**：
-  - 所有读路径严禁读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，必须经 `publishedMaxSeq` 钳制防止暴露未提交空洞；状态 ACK 热路径（`CHAT_DELIVERY` / `CHAT_READ`）通过 `resolveAckWatermark` 直读 Redis 热水位，跳过冗余 `sync_point` 查库。
-  - **超级群（`SUPER_GROUP`）无行支持**：忽略陈旧个人 `uc:s:<userId>:<conversationId>`（字段 `m`/`u`）/ `sync_point.max_seq`，直接按 `group_member_epoch` 可见版本区间校验 `conv:pubState`（未命中或越界时回源 `MessageHistoryQueryService.findMaxPersistedSeq/Batch`），活跃超级群成员即使无持久化 `UserConversation` 行亦可正常查询水位、补拉历史、推进已读与送达。
-- **精确未读与冷回算防击穿（`getConversationReadSnapshots`）**：
-  - 普通会话优先读热未读（含精确值 `0`）；热未读缺失且 `maxSeq > readSeq` 时，单次请求最多将 **20 个冷会话** 合并为一次 `MessageHistoryQueryService.countUnreadMessagesBatch`（禁重试）精确回算并 CAS 回填热状态。
-  - `SUPER_GROUP` 跳过 `warmUnreadState`，按成员可见版本区间直接走批量精确未读统计。
-
----
-
-## 4. 送达高水位与已读高水位状态机
-
-设备级 `CHAT_DELIVERY`（`DeliveryStateServiceImpl`）与账号级 `CHAT_READ`（`ReadStateServiceImpl`）共用“**Redis Lua 单调推进 + 分片异步批落库 + 控制事件 outbox 与在线直推**”模型：
+## 4. 已读和单聊送达
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    participant PO as postoffice (statusExecutor)
-    participant SVC as ReadStateServiceImpl / DeliveryStateServiceImpl
-    participant VIS as ConversationVisibilityResolver
-    participant R as Redis (Lua 单调水位)
-    participant DBW as ShardedAsyncBatchWriter (ReadSeq / DeliverySeq)
-    participant EVW as ReadStateAsyncEventWriter / DeliveryNotificationBatchDispatcher
-    participant DB as Business Storage (outbox / sync_point)
-    participant PMN as postman (ControlNotificationDispatcher)
-
-    PO->>SVC: acknowledge(userId, convId, seq)
-    SVC->>VIS: 实时鉴权并获取 publishedMaxSeq 上界
-    SVC->>R: Lua 单调推进 (bounded = min(reqSeq, publishedMaxSeq))
-    alt 乱序旧 ACK (bounded 小于当前水位)
-        SVC-->>PO: 直接短路返回 unchanged
-    else 水位推进 或 同水位幂等修复 (reqSeq ≥ 当前水位)
-        SVC->>DBW: 入队分片写后缓冲 (按 userId 分桶聚合 $max)
-        SVC->>EVW: 入队异步控制事件编排 (稳定幂等键 read:{u}:{c}:{seq})
-        SVC-->>PO: 立即返回最新水位 ACK
-        par 异步批落库与在线通知
-            DBW->>DB: 15ms 批刷 GREATEST / $max 落库 (追平时清零 unreadCount)
-        and
-            EVW->>DB: appendBatch 写入 conversation_control_event (7天 TTL)
-            EVW->>PMN: dispatchBatch 实时直推在线端
-            alt 全部在线目标受理
-                EVW->>DB: ControlEventDeliveredBatchWriter 异步合批标 DELIVERED
-            else 存在离线或失败目标
-                Note over EVW,DB: 保留 PENDING，由 postman ControlEventDeliveryScheduler 与 /control-events 补偿
-            end
-        end
-    end
+flowchart LR
+    G["postoffice"] --> B["postbook · authorize and bound"]
+    B --> R["Redis · uc:s · r / d"]
+    R --> P["PostgreSQL · sync point"]
+    R --> M["postmaster · dispatchBatch"]
+    M --> O["Online devices"]
+    P --> S["read-snapshots"]
 ```
 
-### 关键工程约束
-
-1. **群聊部分已读零历史扫描**：`ReadStateServiceImpl.acknowledge` 仅对单聊部分已读同步调用 `postmaster.countUnreadMessages` 精确重算剩余未读；**群聊部分已读直接跳过历史块扫描**（由 `maxSeq - readSeq` 估算与按需快照回算），且群已读通知仅同步阅读者本人多端，绝不广播全群。
-2. **单聊送达热点打散与离线收敛**：`DeliveryNotificationBatchDispatcher` 按 `senderUserId|conversationId` 分片打散大 V/系统号发件人单队列热点，合并调用 `dispatchBatch` 尽力在线直推（不再写 `im_control_event` outbox）；离线发件人通过 `/read-snapshots` 与 `/read-snapshots/page` 聚合返回的对端跨设备最高送达水位 `peerDeliveredSeq` 恢复最新送达状态。冷缓存 `advanceUserMaxSeq` 不再按 `minBatchSeq == 1` 推断未读数，冷态仅推进 `maxSeq`，缺失未读由历史精确回算恢复。`ReadStateAsyncEventWriter` 写入 outbox 失败直接上抛触发 `ShardedAsyncBatchWriter` 退避重试（批内单条失败亦支持最多 3 次定向重投），杜绝离线已读回执静默丢失。
-3. **停机排空窗口收敛**：全部 5 个 `ShardedAsyncBatchWriter`（`ReadSeq` / `DeliverySeq` / `ReadStateAsyncEvent` / `DeliveryNotification` / `ControlEventDelivered`）单 writer 停机等待上限统一为 **`5s`**，保证顺序排空总耗时严格落在 Kubernetes 30s 优雅停机窗口内。
-
----
+多台设备的 [CHAT_DELIVERY](/docs/concepts/delivery-ack-flow) 合并为单个用户会话送达水位。群和通知不上报送达。群 [CHAT_READ](/docs/concepts/read-receipt-flow) 要求正常群和开放成员区间，仅通知阅读者自身多端。在线通知与持久化分别异步处理，离线端按快照补齐。
 
 ## 5. 访问权限与发送权限分离模型
 
@@ -233,7 +176,7 @@ sequenceDiagram
 
 ---
 
-## 6. 群成员版本化事务、删建串行与写后缓存失效
+## 6. 成员事务、逻辑删除与缓存失效
 
 ```mermaid
 flowchart LR
@@ -249,7 +192,7 @@ flowchart LR
 
 1. **普通群自动升格与零跨 RPC 故障窗口**：建群或加人导致 `NORMAL_GROUP` 成员数超过 `cheeseim.business.group.normal-max-members`（默认 `500`）时，在同一个本地持久化事务内自动升格为读扩散 `SUPER_GROUP`；未超限的 `NORMAL_GROUP` 在同一事务内直接调用进程内 Spring 协作者 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 批量建视图与版本日志，消除早期“建群成功但跨 RPC 建视图失败”的半提交窗口。
 2. **好友双向写扩散与原子提交**：`FriendRelationServiceImpl.acceptFriendRequest` 通过 `PersistenceTransactionExecutor` 在单一事务内更新好友申请态并写入双向好友记录，提交后再发实时通知与缓存失效。
-3. **会话删除与并发创建串行化**：`ConversationSettingsMutationService.deleteConversation` 仅采信用户自身可证明进度单调写入 `deleted_seq`（绝不读取全局 `conv:maxSeq`，绝不修改 `max_seq`），事务前预写 `DEL:*` 阻断 `postmaster` 并发回写 `conv:view_ready`，事务回滚则在 `finally` 清理，提交后写入 `D:*`；消息驱动补建（`ensureSingleChatConversations` / `ensureGroupChatConversations`）在事务内先调用 `syncPointRepository.lockByKeys` 锁行串行化并发删建，再检验 `triggerSeq > max(deleted_seq, min_seq)` 阻断旧重放。
+3. 删除只隐藏当前用户的会话，保留聊天历史。读侧按可见水位判断是否重新出现。
 4. **写后提交缓存失效（`PostCommitCacheInvalidator`）与防击穿**：
    - 所有缓存统一经 `common-core` `CacheStore` 创建 `CacheRegion`（用户资料/接收选项 `5min`、好友关系 `10min`、会话视图 `12h`）；`RedisCacheRegion` 内置进程内 single-flight 合并回源与 `≥ 10s` TTL 的 `±10%` 随机抖动。
    - `PostCommitCacheInvalidator` 仅依赖最小失效契约 `CacheInvalidationRegion`（`CacheRegion extends CacheInvalidationRegion`），按区域隔离执行 `afterCommit` 失效，单区域失败不阻断其余区域，失败 key 合并进入有界指数退避重试队列并上报指标，绝不回滚已提交业务事务。
@@ -269,17 +212,15 @@ flowchart LR
 | --- | --- | --- |
 | `cheeseim.business.group.normal-max-members` | `500` | 普通群写扩散成员上限，超限自动升格 `SUPER_GROUP` |
 | `cheeseim.storage.retention.version-log-days` | `30` | `conversation_version_log` 保留天数 |
-| `cheeseim.delivery-state.control-event-ttl-days` | `7` | 送达/已读控制事件 outbox 保留天数 |
+| `uc:s` | `7d` | `r` / `d` |
 | `VERSION_SYNC_LIMIT` / `MAX_PAGINATED_INCREMENTAL_GAP` | `200` / `2,000` | 会话增量同步单页上限与分页追赶最大跨度 |
-| `MAX_SYNC_RECONCILE_PAGES` / `MAX_SYNC_RECONCILE_LIMIT` | `2` / `200` | 同步期有界自愈最大页数与补建候选上限 |
-| `MAX_PULL_CONVERSATIONS_PER_CALL` / `MAX_TOTAL_PULLED_MESSAGES` / 字节预算 | `50` / `500` / `2 MiB` | `pullMessagesBySeqRanges` 三重防放大预算（单会话 `limit ≤ 200`） |
-| `MAX_COLD_UNREAD_RECOUNTS_PER_CALL` | `20` | 单次读快照允许冷回算未读的最大会话数 |
+| `MAX_PULL_CONVERSATIONS_PER_CALL` / `MAX_TOTAL_PULLED_MESSAGES` | `50` / `500` | `pullMessagesBySeqRanges` |
 | `UserConversationRepository.findAll` 上限 | `5,000` | 全量同步与会话列表单用户硬上限 |
 
 <Pitfall title="不可破坏的架构红线">
 1. 严禁在 `postbook` 使用 `@Transactional` 或引入 `org.springframework.transaction.*`（由 `verifyBusinessStorageArchitectureBoundary` 门禁强制校验）；所有多实体原子写必须经 `PersistenceTransactionExecutor.execute(...)`。
 2. 严禁在业务服务直接注入 Redis 客户端，缓存统一经 `CacheStore.region(...)` 管理；严禁对 `ConversationPermissionServiceImpl` 增加正授权缓存。
-3. 严禁在任何读路径读取 `ConversationSequenceRepository.getMaxSeq` 预留号段上界，也禁止在删除会话时读取全局 `conv:maxSeq`。
+3. 查询消息进度使用授权后的已发布水位，避免暴露未提交或不可见消息。
 </Pitfall>
 
 ---
@@ -287,5 +228,5 @@ flowchart LR
 ## 相关文档
 
 - 权威设计源：`server/services/postbook/ARCH.md` 与 `server/services/postbook/docs/DESIGN.md`
-- 存储与表结构：[可插拔存储层](/docs/server/storage) · [数据库 Schema 参考](/docs/reference/database-schema)
-- 关联服务与流程：[postdesk 深度设计](/docs/server/postdesk) · [postmaster 深度设计](/docs/server/postmaster) · [设备送达水位（CHAT_DELIVERY）](/docs/concepts/delivery-ack-flow) · [已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow)
+- 存储与表结构：[PostgreSQL 存储层](/docs/server/storage) · [数据库 Schema 参考](/docs/reference/database-schema)
+- 关联服务与流程：[postdesk 深度设计](/docs/server/postdesk) · [postmaster 深度设计](/docs/server/postmaster) · [单聊送达水位（CHAT_DELIVERY）](/docs/concepts/delivery-ack-flow) · [已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow)

@@ -22,7 +22,7 @@ description: 环境准备、一键双端 E2E 验证脚本，以及以 PostgreSQL
 | JDK | **Java 25** | `server/` Gradle 构建与运行必需 |
 | Go | **Go 1.26.0+** | 运行 `sdks/go`、`CheeseBox` 与 `CheeseDesk` 核心 |
 | Node.js | **Node 20+ / 22 LTS** | 运行 `CheeseWeb` 与文档站 |
-| PostgreSQL | **16+ / 17** | 默认推荐主存储（亦支持 MySQL 8.0+ / MongoDB 扩展） |
+| PostgreSQL | **16+ / 17** | 当前工作区唯一关系存储实现 |
 | Redis | **7.0+** | 在线路由、会话热水位、限流与去重状态 |
 | Docker | 可选 | 运行一键 E2E 或拉起本地中间件 |
 
@@ -95,13 +95,13 @@ npm run dev
 ```bash
 cd server
 ./gradlew compileJava
-./gradlew :postoffice:test :postmaster:test :postman:test :postbox:test :postbook:test :postdepot:test :postdesk:test
+./gradlew :postoffice:test :postmaster:test :postman:test :postbook:test :postdepot:test :postdesk:test
 
 cd ../sdks/go
 go test ./...
 ```
 
 <Recap>
-- 本地开发优先使用 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`），单 JVM 即可完整运行七服务逻辑。
+- 本地开发优先使用 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`），单 JVM 即可运行完整服务端逻辑。
 - 接下来前往 [发送第一条消息](/docs/getting-started/first-message)，使用 Go SDK 完成 Token 签发、TCP 建连与实时消息收发。
 </Recap>

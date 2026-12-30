@@ -1,338 +1,329 @@
 ---
 title: postman
-description: 纯内网在线投递与控制通知补偿服务：DELIVERY 批消费、多通道二进制合帧直推、AIMD 分离熔断、同步定向重投与多桶分片控制事件补偿。
+description: 零数据库依赖的独立离线推送服务：三道防误推抑制、纯 Redis 租约状态机与 ownerToken 围栏、双池与单厂商舱壁隔离、五厂商路由及设备 Token 全生命周期治理。
 ---
 
 # postman <StatusBadge status="validated" />
 
 <Intro>
-`postman`（邮递员）是 CheeseIM 的纯内网在线投递执行服务，负责消费 `postmaster` 提交历史事务后产出的 `DELIVERY` 队列，将实时消息精准合帧直推至在线用户所在的 `postoffice` 网关节点；同时承接在线控制通知直推与 outbox 补偿，并将离线或不可达目标批量转交 `OFFLINE_PUSH` 队列交由 `postbox` 处理。
+`postman` 是独立离线推送服务，监听管理端口 `19082`、Dubbo 端口 `20882`；它消费 `postmaster` 发布的 `offlinepush` 事件，复查在线路由后通过厂商通道推送。
 </Intro>
 
 <YouWillLearn>
-- `postman` 在七服务架构中的职责边界与纯内网故障域隔离设计
-- `DELIVERY` 批消费、批量路由聚合、按节点合帧直推与四类结果收敛
-- 多通道二进制直推（`NettyGatewayPushTransport`）、断链/超时分离熔断、AIMD 流控与同步定向重投
-- 在线控制通知实时直推与 64 分片多桶 outbox 补偿机制
-- 集群参数矩阵、健康探针与关键观测指标
+- 厂商调用与网关直推的隔离边界
+- `OFFLINE_PUSH` 批消费、三道防误推抑制与毒消息精准隔离
+- 纯 Redis 单键 Lua 租约状态机、`ownerToken` 围栏与 `AMBIGUOUS` 冷却恢复机制
+- 双线程池物理隔离、单厂商 `Semaphore` 并发舱壁与多端全量派发策略
+- 五厂商通道路由、规范透传载荷、失效 Token 自动摘除与全生命周期清理机制
 </YouWillLearn>
 
 ---
 
-## 1. 架构定位与协作者划分
+## 1. 架构定位、故障域隔离与协作者划分
 
-在消息下行链路中，`postman` 位于 `postmaster`（历史提交与群扩散）与 `postoffice`（客户端长连接网关）之间，专注**纯内网低延迟在线投递**：
+`postmaster` 负责在线投递和离线事件发布，`postman` 隔离厂商请求与重试。
 
-- **零公网出站与故障域隔离**：严禁在 `postman` 引入任何第三方公网推送 SDK（APNs / FCM / OEM）。所有需要离线触达的消息统一经 `OfflinePushEventProducer` 序列化为 Protobuf 并批量写入 `OFFLINE_PUSH` 主题，由独立服务 [`postbox`](/docs/server/postbox) 承担公网弱网推送，避免外部厂商抖动反压内网在线投递。
-- **统一按接收人投递**：普通群写扩散由 `postmaster` 的 `GroupFanoutEventListener` 拆解为按成员维度的 `DELIVERY` 事件（分区键 `g:{groupId}:{memberId}`）；超级群采用读扩散（`SEQ_NUDGE`）不进入 `DELIVERY`。因此 `postman` 的在线投递热路径统一按 `message.receiverId` 执行路由查找与节点派发。
+1. **公网 Egress 单点收敛**：全集群仅 `postman` 需要公网 443 出站访问苹果、谷歌、华为、小米与极光推送网关，其余核心服务全部封闭在内网。
+2. **零数据库依赖（`enabled-domains: none`）**：推送状态机、日配额、用户免打扰配置与设备 Token 全部驻留 Redis，`readiness` 探针仅检查 `readinessState,redis`。主数据库发生抖动或主从切换时，离线推送仍可独立持续运行。
+3. **公网慢抖隔离**：外部厂商动辄百毫秒至数秒的 RTT 波动、连接挂死或限流被完全吸收在 `OFFLINE_PUSH` 队列（集群默认 `64` 分区）与 `postman` 舱壁内部，绝不阻塞在线实时消息流。
 
 | 核心组件 | 所在位置 | 职责边界 |
 | --- | --- | --- |
-| `DeliveryEventListener` | `postman/listener` | 批量消费 `DELIVERY`（组 `push-delivery`，`batchSize=200, batchIntervalMs=5, groupByKey=false`），经 `deliverBatch` 六阶段流水线与 `RequeueDecision` 完成路由聚合、合帧直推、结果收敛、同步定向重投与离线转交 |
-| `NettyGatewayPushTransport` | `common-core/gateway` | 纯内网 Netty 多路复用长连接直推客户端，维护节点地址缓存、多通道保序槽位、`≤64` 条二进制合帧、`HashedWheelTimer` 超时回收、断链/超时分离熔断与 AIMD 流控 |
-| `LocalAwareGatewayPushTransport` | `common-core/gateway` | 本地节点感知装饰器；`all-in-one` 模式命中同 JVM `LocalGatewayDeliveryHandler` 时跳过回环 TCP 编解码直接异步派发，远程节点与踢线透传至底层传输 |
-| `OnlineRouteService` | `common-core / infra-state` | 直连 Redis `online:user:v2:{userId}` 单 RTT 批量查路由（Standalone pipeline / Cluster 异步扇出）；未装配时回退 `OnlineRouteQueryService` Dubbo 查询 |
-| `OfflinePushEventFactory` / `OfflinePushEventProducer` | `common-core/push` & `postman/sender` | 离线事件唯一规范构造入口与 `QueueAdapter.send / sendBatch` 发布出口（Protobuf 序列化），禁止直连 `KafkaTemplate` |
-| `ControlNotificationDispatcherImpl` | `postman/delivery` | `@DubboService(retries = 0)`，供 `postbook` 与 `postmaster` 实时直推已读、送达、撤回、输入中及超级群 `SEQ_NUDGE`，支持复用预加载路由批量合帧直推，不触发离线推送 |
-| `ControlEventDeliveryScheduler` | `postman/task` | 将 64 个 `cursorShard` 切分为多桶并发轮询 `conversation_control_event` outbox，经 Redis 桶锁、批量 `claimBatch`、路由预检与 `markDeliveredBatch` 完成可靠补偿 |
-| `PostManDiagnosticsProvider` | `postman/ops` | 只读诊断接口，返回指定用户当前在线路由快照（节点、连接 ID、设备、平台与心跳时间） |
+| `OfflinePushEventListener` | `postman/listener` | 批量消费 `OFFLINE_PUSH`（组 `push-offline`，`batchSize=100, batchIntervalMs=5, groupByKey=false`），执行批内去重、上线前在线路由批量复检、`offlinePushBatchExecutor` 并发编排与按批下标失败隔离 |
+| `MessagePushServiceImpl` | `postman/service/impl` | 离线推送编排入口：驱动 `PushStateStore.claimPush`、`PushDecisionService` 裁决、规范字段清洗、注册 `LateSettlementCallback` 及按 `ownerToken` 围栏提交尝试终态 |
+| `PushDecisionService` | `postman/service` | 将 `PushClaim` 的投递态与认领状态映射为“放行推送”或四类拒绝结果（`SUPPRESSED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `TERMINAL_FAILED`） |
+| `RedisPushStateStore` | `postman/state` | 单 Key Redis HASH（`cheese_im:push_state:{serverMsgId}`）Lua 原子租约状态机与 UTC 日配额计数（`cheese_im:push_daily_quota:{date}:{userId}`） |
+| `OfflinePushServiceImpl` | `postman/service/impl` | 用户偏好与免打扰检查、日配额原子预占与失败归还、在 `offlinePushExecutor` 中结合单厂商 `Semaphore` 舱壁执行多端全量派发、超时两阶段守卫与坏 Token 自动摘除 |
+| `DeviceTokenServiceImpl` & `PushScheduledTasks` | `postman/service/impl` & `task` | 维护设备 Token 与 Android OEM `vendor` 映射、换号自动解绑、6 小时节流活跃续期，以及每 6 小时 Cluster 兼容 `SCAN` + `200` 批 `multiGet` 清理 |
+| `PushProvider` 实现集 | `postman/provider` | `APNsPushProvider`、`FCMPushProvider`、`HuaweiPushProvider`、`XiaomiPushProvider`、`JPushProvider` 与 `PushPayloadFields` 规范透传字段构造器 |
+| `PostManDiagnosticsProvider` | `postman/ops` | 只读诊断接口，按脱敏掩码输出用户已注册推送设备平台与 OEM 厂商标签 |
 
 ```mermaid
 classDiagram
-    class DeliveryEventListener {
-        +onBatch(messages)
-        -deliverBatch(messages)
-        -findUsersRoutes(receivers, senderOnly)
-        -flushBatchedNodeRequests(batched)
-        -requeuePartialFailures(failed)
-        -emitOfflineEvents(offlineEvents)
+    class OfflinePushEventListener {
+        +onBatch(payloads)
+        -deduplicateBatchEvents(events)
+        -findUsersRoutes(userIds)
+        -dispatchPush(event)
     }
-    class ControlEventDeliveryScheduler {
-        +deliverClaimableEvents()
-        -pollBucket(bucketIndex)
-        -deliverClaimedEvents(claimed)
+    class MessagePushServiceImpl {
+        +pushOffline(event) PushResult
+        +cancelPending(serverMsgId, userId)
+        +recordDeliveryState(serverMsgId, userId, state)
+        -settleAttempt(msgId, userId, ownerToken, outcome, error)
     }
-    class ControlNotificationDispatcherImpl {
-        +dispatch(req) boolean
-        +dispatchBatch(reqs) List~Boolean~
-        +dispatchBatchWithPreloadedRoutes(reqs, routes) List~Boolean~
+    class PushDecisionService {
+        +decide(claim) PushDecision
     }
-    class AsyncGatewayPushTransport {
+    class PushStateStore {
         <<interface>>
-        +supportsBatchDelivery() boolean
-        +pushDeliveryAsync(node, req)
-        +pushDeliveryBatchAsync(node, reqs)
-        +remainingCircuitOpenMillis(node) long
+        +claimPush(serverMsgId, userId) PushClaim
+        +completeSuccess(msgId, userId, ownerToken)
+        +completeRetryableFailure(msgId, userId, ownerToken, err)
+        +completeAmbiguous(msgId, userId, ownerToken, err)
+        +completeTerminalFailure(msgId, userId, ownerToken, err)
+        +completeSkipped(msgId, userId, ownerToken, reason)
+        +claimDailyQuota(userId, maxDailyCount) boolean
+        +releaseDailyQuota(userId)
     }
-    class LocalAwareGatewayPushTransport {
-        -delegate: AsyncGatewayPushTransport
-        -localHandler: LocalGatewayDeliveryHandler
+    class RedisPushStateStore
+    class OfflinePushServiceImpl {
+        -vendorBulkheads: ConcurrentHashMap~String, Semaphore~
+        +pushMessageToUser(msg, userId, lateCallback)
+        -dispatchAcrossProviders(userId, pushMessages, phase, results)
+        -selectPushProvider(platform, vendor) PushProvider
     }
-    class NettyGatewayPushTransport {
-        -endpointCache: ConcurrentHashMap
-        -nodeSessions: ConcurrentHashMap
-        -timeoutWheel: HashedWheelTimer
+    class DeviceTokenServiceImpl {
+        +saveDeviceToken(userId, platformId, token, vendor)
+        +findUserDeviceTokenEntries(userId)
+        +removeDeviceToken(userId, platformId)
+        +cleanupExpiredTokens() int
     }
-    class OfflinePushEventProducer {
-        +publish(key, event)
-        +publishBatch(events)
-    }
-    class OnlineRouteService {
+    class PushProvider {
         <<interface>>
-        +findByUser(userId)
-        +findByUsers(userIds)
+        +sendPush(pushMessage) PushResult
+        +getProviderName() String
+        +supportsPlatform(platformType) boolean
+        +isAvailable() boolean
     }
-    class OnlineDispatcher {
-        <<interface>>
-        +dispatchMessage(req)
-    }
+    class APNsPushProvider
+    class FCMPushProvider
+    class HuaweiPushProvider
+    class XiaomiPushProvider
+    class JPushProvider
 
-    DeliveryEventListener --> OnlineRouteService : 批量查路由
-    DeliveryEventListener --> AsyncGatewayPushTransport : 按节点合帧直推
-    DeliveryEventListener --> OfflinePushEventProducer : 批转 OFFLINE_PUSH
-    DeliveryEventListener --> OnlineDispatcher : 缺节点/禁直推降级
-    ControlEventDeliveryScheduler --> ControlNotificationDispatcherImpl : 透传预加载路由
-    ControlEventDeliveryScheduler --> OnlineRouteService : 整桶路由预检
-    ControlNotificationDispatcherImpl --> AsyncGatewayPushTransport : 控制通知合帧直推
-    ControlNotificationDispatcherImpl --> OnlineDispatcher : 降级投递
-    LocalAwareGatewayPushTransport ..|> AsyncGatewayPushTransport
-    NettyGatewayPushTransport ..|> AsyncGatewayPushTransport
-    LocalAwareGatewayPushTransport --> NettyGatewayPushTransport : 远程节点透传
+    OfflinePushEventListener --> MessagePushServiceImpl : 并发编排批次
+    MessagePushServiceImpl --> PushStateStore : 租约申请与围栏提交
+    MessagePushServiceImpl --> PushDecisionService : 资格裁决
+    MessagePushServiceImpl --> OfflinePushServiceImpl : 派发与迟到回调
+    RedisPushStateStore ..|> PushStateStore
+    OfflinePushServiceImpl --> DeviceTokenServiceImpl : 查设备 / 摘除坏 Token
+    OfflinePushServiceImpl --> PushStateStore : 日配额预占与归还
+    OfflinePushServiceImpl --> PushProvider : 舱壁隔离多端调用
+    APNsPushProvider ..|> PushProvider
+    FCMPushProvider ..|> PushProvider
+    HuaweiPushProvider ..|> PushProvider
+    XiaomiPushProvider ..|> PushProvider
+    JPushProvider ..|> PushProvider
 ```
 
 ---
 
-## 2. `DELIVERY` 批量在线投递与结果收敛
+## 2. `OFFLINE_PUSH` 批消费与三道防误推抑制
 
-`DeliveryEventListener` 消费 `TopicNames.DELIVERY`（集群默认 `128` 分区、`concurrency=8`、`batchSize=200`、`groupByKey=false`），将原本逐条执行的路由查询与网络 I/O 收敛为单批流水线：
+`OfflinePushEventListener` 消费 `TopicNames.OFFLINE_PUSH` 时，将消息解析、批内去重、在线复检、租约认领与并发厂商派发串联为一条确定性可重试流水线：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant K as Kafka DELIVERY
-    participant DEL as DeliveryEventListener
-    participant R as Redis (OnlineRouteService)
-    participant TR as NettyGatewayPushTransport
-    participant GW as postoffice GatewayPushServer (:5149)
-    participant OP as OfflinePushEventProducer
+    participant K as Kafka OFFLINE_PUSH
+    participant L as OfflinePushEventListener
+    participant OR as Redis (OnlineRouteService)
+    participant BP as offlinePushBatchExecutor
+    participant MPS as MessagePushServiceImpl
+    participant ST as RedisPushStateStore (Lua)
+    participant OPS as OfflinePushServiceImpl (offlinePushExecutor)
+    participant VP as PushProvider (单厂商 Semaphore)
 
-    K->>DEL: onBatch(messages ≤ 200)
-    Note over DEL: 汇总去重 receiverUsers 与单聊 senderOnlyUsers，记录队列等待耗时
-    DEL->>R: findByUsers(allUsers) 单 RTT 批查 online:user:v2:{uid}
-    R-->>DEL: 返回按 userId 聚合的 RouteSnapshot 列表
+    K->>L: onBatch(payloads ≤ 100)
+    Note over L: 逐条解码 Protobuf；遇损坏帧先执行健康前缀，再抛不可重试 BatchMessageProcessingException
+    L->>L: 1. 批内按 (serverMsgId, userId) 去重 (batch_dedup)
+    L->>OR: 2. 仅对非 NODE_DELIVERY_FAILED 事件批量 findByUsers
+    OR-->>L: 返回用户最新在线路由
+    Note over L: 已重新上线用户直接抑制 (online_suppressed)；剥离内部 triggerReason
 
-    loop 遍历批内接收方与单聊发件同步方
-        alt 接收方无在线路由 (ROUTE_ABSENT)
-            DEL->>DEL: needOfflinePush=true 时加入 offlineEvents 集合
-        else 命中在线路由
-            DEL->>DEL: 按 RouteSnapshot.gatewayNode 分组，剥离内部重试属性
-            DEL->>TR: 按节点聚合并调用 pushDeliveryBatchAsync(node, reqs)
+    L->>BP: 并发派发待推送事件 (保留原始 batchIndex)
+    BP->>MPS: pushOffline(event)
+    MPS->>ST: 3. claimPush Lua (检查 ONLINE_CONFIRMED/READ、已有终态与活跃租约)
+    ST-->>MPS: 返回 PushClaim (含 ownerToken 与 15s 租约)
+    alt 获准推送 (CLAIMED)
+        MPS->>OPS: pushMessageToUser(msg, userId, lateSettlementCallback)
+        OPS->>OPS: 校验推送开关、免打扰时段、设备列表与日配额 (maxDailyCount > 0 时预占)
+        loop 遍历用户全部已注册设备 (iOS / Android OEM)
+            OPS->>VP: tryAcquire(Semaphore, 200ms) -> sendPush(pushMessage)
+            VP-->>OPS: 返回 success / retryable / ambiguous / terminal
+            opt 命中厂商失效 Token 错误码
+                OPS->>OPS: 立即 removeDeviceToken 摘除死 Token
+            end
         end
+        OPS-->>MPS: 聚合多端结果 (未成功时归还已预占日配额)
+        MPS->>ST: complete* Lua (校验 ownerToken 围栏提交终态或 15s AMBIGUOUS 冷却)
     end
-
-    par 多目标网关节点并发合帧推送
-        TR->>GW: DELIVERY_BATCH_REQ (按 userId 分槽, ≤ 64 条/帧)
-        GW-->>TR: DELIVERY_BATCH_RESP (逐项 GatewayPushStatus)
-    end
-
-    TR-->>DEL: 汇聚每个 (userId, node) 的 NodeDispatchOutcome
-    Note over DEL: 单聊 senderSync 通过 whenComplete 异步收口告警，不阻塞主消费线程
-    DEL->>OP: publishBatch(offlineEvents) -> OFFLINE_PUSH
-    alt 存在全部节点均未送达且可重试的瞬态失败条目
-        DEL->>K: 有界退避后同步 queueAdapter.sendBatch 重投 DELIVERY (超限项转 OFFLINE_PUSH)
+    MPS-->>L: 返回 PushResult
+    alt 结果为 RETRYABLE_FAILED / AMBIGUOUS / TERMINAL_FAILED
+        L-->>K: 携带首个失败 batchIndex 抛出 BatchMessageProcessingException
     end
 ```
 
-### 2.1 四类投递结果收敛语义
+### 三道防误推抑制机制
 
-对每条消息的每个接收方，`DeliveryEventListener` 汇总其名下全部在线网关节点的返回结果，按以下优先级严格收敛：
-
-| 收敛分支 | 触发条件 | 处理动作 | 指标与可观测标记 |
+| 抑制层级 | 执行位置 | 触发条件与边界 | 保护效果 |
 | --- | --- | --- | --- |
-| **在线送达** | 任一目标网关节点返回 `DELIVERED` | 视为在线投递完成；若同用户其他在线节点同时出现瞬态失败，不重投也不转离线推送，缺口设备在重连后通过增量同步补拉 | 出现多端局部失败时记录 `cheeseim.delivery.retry{action=partial_node_gap}` 并输出告警 |
-| **无路由转离线** | `OnlineRouteService` 返回空路由快照 | 当 `options.needOfflinePush == true` 时，经 `OfflinePushEventFactory` 构造 `ROUTE_ABSENT` 事件并在批末批量发布至 `OFFLINE_PUSH` | `OfflinePushTriggerReason.ROUTE_ABSENT` |
-| **全节点确定性失联** | 无节点送达，且全部目标节点返回 `NO_CONN`、`UNWRITABLE` 或 `ENDPOINT_MISSING` | 属于终态未达，不重试；当 `needOfflinePush == true` 时按 `NODE_DELIVERY_FAILED` 批量发布至 `OFFLINE_PUSH` | `OfflinePushTriggerReason.NODE_DELIVERY_FAILED` |
-| **全节点未达且存在可重试瞬态故障** | 无节点送达，至少一个节点返回 `TIMEOUT`、`CIRCUIT_OPEN`、`CHANNEL_UNAVAILABLE`、`INFLIGHT_LIMIT`、`TRANSPORT_ERROR`、`EMPTY_RESPONSE`、`REMOTE_REJECTED` 或 `REMOTE_FAILED` | 进入同步定向重投决策；超过次数或累计时限预算的条目自动转为 `OFFLINE_PUSH`（`NODE_DELIVERY_FAILED`）兜底 | `targeted_requeue` / `offline_fallback` / `in_place_retry` / `full_batch_replay` |
+| **第一道：批内去重（`batch_dedup`）** | `OfflinePushEventListener.deduplicateBatchEvents` | 同批次出现相同 `(serverMsgId, userId)` 事件 | 合并重复事件，避免并发线程同批抢占同一 Redis 租约触发 `IN_FLIGHT` 导致健康批次误重试；若重复项含 `NODE_DELIVERY_FAILED`，保留高优先级补偿语义 |
+| **第二道：在线路由复检（`online_suppressed`）** | `OfflinePushEventListener.handleBatch` | 触发原因为 `ROUTE_ABSENT` 且消费时 `OnlineRouteService.findByUsers` 返回非空路由 | 抑制队列排队期间已重连上线的用户，避免在线端重复弹窗；`NODE_DELIVERY_FAILED`（所有在线节点已确认投递失败）显式跳过该抑制以保留补偿资格 |
+| **第三道：状态机与用户偏好门控** | `RedisPushStateStore` + `PushDecisionService` + `OfflinePushServiceImpl` | 已 `ONLINE_CONFIRMED` / `READ`、已 `SUCCEEDED` / `SKIPPED` / `CANCELLED`、用户关闭离线推送、命中免打扰窗口、无有效设备 Token 或达当日配额上限 | 在调用第三方厂商 API 前短路收敛为 `SUPPRESSED`，既避免扰民，又节省公网调用配额；未定制推送配置的用户直接返回内存默认对象，不向 Redis 回写海量默认配置 |
 
-### 2.2 发件人多端同步与内部元数据剥离
+### 毒消息与批内失败隔离
 
-1. **非阻塞发件人同步**：单聊（`ChatType.PRIVATE`、非通知且 `senderId != receiverId`）会将 `senderId` 合并进同一批路由查询并复用合帧推送通道，但其 `CompletableFuture` 仅注册异步 `whenComplete` 告警回调，绝不在 Kafka 消费线程 `.join()` 阻塞接收方主链路。
-2. **内部控制属性隔离与深拷贝**：定向重投经 `ProtoMessageMapper` 深拷贝消息并在副本 `attributes` 中暂存 `_cheeseim_delivery_retry_count` 与 `_cheeseim_delivery_first_retry_ms`（严禁原地修改批内共享 `Message`）。构造 `DispatchPayload` 前，`stripInternalRetryAttribute` 剔除这两个内部键并保留 `gatewayRecvAtMs`，防止队列内部元数据泄漏至网关或客户端。
-
----
-
-## 3. 多通道二进制合帧直连推流
-
-`NettyGatewayPushTransport`（位于 `common-core`，由 `PostManGatewayPushConfiguration` 装配）取代高开销的逐条 RPC，直接与各 `postoffice` 节点的 `GatewayPushServer`（默认 `:5149`）维持内网持久 TCP 多路复用连接。
-
-```mermaid
-flowchart LR
-    BATCH["同节点待推请求 DispatchMessageReq 批"] --> LOCAL{"LocalAwareGatewayPushTransport\n是否命中同 JVM 节点?"}
-    LOCAL -->|"是 (all-in-one)"| DIRECT["LocalGatewayDeliveryHandler\n零回环进程内异步直派"]
-    LOCAL -->|"否 (远程节点)"| HASH["按 Math.floorMod(userId.hashCode(), 4)\n映射至 ChannelSlot 0..3"]
-    HASH --> CHUNK["按槽位二次切帧\n单帧 ≤ 64 条 且 ≤ maxFrameBytes / 2"]
-    CHUNK --> CONN["无锁 CAS 建连合并\nAtomicReference(PendingConnect)"]
-    CONN --> WIRE["LengthFieldPrepender(4) + Protobuf\nDELIVERY_BATCH_REQ + HashedWheelTimer(500ms)"]
-    WIRE --> GW["postoffice GatewayPushServer (:5149)"]
-```
-
-### 核心机制
-
-1. **原生传输与协议帧边界**：
-   - 自动选择 Linux `Epoll` / macOS `KQueue` / `NIO` EventLoopGroup，线协议采用 `4 字节大端长度前缀 + Protobuf GatewayPushFrame`（默认最大帧 `4 MiB`，客户端出站写水位放宽至 `1 MiB / 4 MiB` 以承载多路复用高并发批帧）。
-   - 每条连接配置 `IdleStateHandler(45s 读空闲, 15s 写空闲)`，写空闲自动发送 `PING` 帧保活，读空闲 45s 主动断链清理僵死 socket；每帧携带 `authToken` 通过网关服务端校验。
-2. **节点地址解析与缓存**：
-   - 各 `postoffice` 节点启动后在 Redis 写入 `gateway:push:node:{nodeId} -> host:port` 并定时心跳续期。
-   - `NettyGatewayPushTransport` 本地缓存解析结果（正常 TTL `10s`，缺失节点负缓存上限 `2s`）；遇到链路传输异常时立即驱逐对应 `gatewayNode` 缓存以便快速感知 Pod 漂移。
-3. **多通道保序与无锁并发建连**：
-   - 每个目标 `gatewayNode` 维护 `channelsPerNode`（默认 `4`）个 `ChannelSlot`，按 `userId` 哈希映射固定槽位，保证同一用户的下行投递帧在 TCP 通道上相对有序。
-   - 冷建连或断链重连使用 `AtomicReference<PendingConnect>` 无锁 CAS 合并，同一槽位的并发请求共享单个 `CompletableFuture<Channel>`，避免 `synchronized` 持锁等待 `500ms` 建连超时。
-4. **双阈值合帧与 O(1) 超时回收**：
-   - `pushDeliveryBatchAsync` 先按槽位分组，再同时受单帧条数上限（`maxBatchFrameItems = 64`）与估算字节上限（`max(64 KiB, maxFrameBytes / 2)`）切分打包为 `DELIVERY_BATCH_REQ`。
-   - 所有在途请求交由独立守护线程 `HashedWheelTimer`（`10ms` tick，`512` 槽）执行 O(1) `500ms` 超时回收，避免高频请求在 Netty EventLoop 任务队列反复插入/取消定时节点。
-5. **降级与单机零回环**：
-   - 仅当 `RouteSnapshot.gatewayNode` 缺失或直推客户端未启用时，才降级调用 `OnlineDispatcher.dispatchMessage`；绝不跳过路由表广播。
-   - `all-in-one` 模式下 `LocalAwareGatewayPushTransport` 检测到目标节点即当前 JVM 时直接异步投递至 `LocalGatewayDeliveryHandler`，绕过本地回环编解码。
+- **反序列化毒消息前缀保护**：`onBatch` 逐条解析 Protobuf 载荷；若第 `i` 条损坏，先执行前 `0..i-1` 条有效事件，再抛出 `BatchMessageProcessingException.nonRetryable(i, ...)` 精准定位毒消息下标。
+- **并发失败按原下标收敛**：批内每条任务均携带原始 `batchIndex`，执行失败时抛出 `OfflinePushDeliveryException`，外层统一包装为 `BatchMessageProcessingException(firstFailureIndex, ...)`。其中 `TERMINAL_FAILED` 实现 `NonRetryableQueueFailure`，由 `QueueAdapter` 跳过重试退避直接转入 `.DLT`。
 
 ---
 
-## 4. 分离熔断、AIMD 流控与同步定向重投
+## 3. 纯 Redis 租约状态机与 `ownerToken` 围栏
 
-### 4.1 断链/超时分离熔断与 AIMD 在途限流（`NodeSession`）
+### 3.1 单 Key 数据结构设计
 
-`NettyGatewayPushTransport` 为每个 `gatewayNode` 维护独立的 `NodeSession`，将**节点宕机/断链硬故障**与**下游处理变慢软背压**拆分为两条独立计数路径，防止轻度抖动误熔断整节点流量：
+`RedisPushStateStore` 将同一消息的送达状态与离线推送尝试全部收敛在**同一个 Redis HASH** 中，所有状态迁移均通过单 Key Lua 脚本原子完成（天然兼容 Redis Cluster，零 `CROSSSLOT`）：
+
+| Redis Key | 类型 | 默认 TTL | 字段与格式 |
+| --- | --- | --- | --- |
+| `cheese_im:push_state:{serverMsgId}` | HASH | `3,600s`（集群 `300s`） | `state:{userId}` 存储 `DeliveryState`；<br/>`attempt:{userId}` 存储 `v2\|{createdAt}\|{attemptState}\|{count}\|{leaseUntil}\|{ownerToken}\|{lastError}` |
+| `cheese_im:push_daily_quota:{yyyy-MM-dd}:{userId}` | STRING | 至次日 UTC 0 点 | 当日已预占推送计数；仅在用户配置 `maxDailyCount > 0` 时经 Lua 原子 `INCR` / 失败 `DECR` |
+
+### 3.2 租约状态机与 `ownerToken` 围栏
 
 ```mermaid
 stateDiagram-v2
-    [*] --> CLOSED
-    CLOSED --> CLOSED : "TIMEOUT -> AIMD 在途上限减半\n(effectiveLimit = max(floor, cur / 2))"
-    CLOSED --> CLOSED : "成功 -> 连续失败清零 + 加性恢复 (+16)"
-    CLOSED --> OPEN : "连续传输故障 >= 20\n或连续超时 >= 40"
-    OPEN --> OPEN : "窗口内拒绝 -> 返回 CIRCUIT_OPEN\n(若端点已摘除则短路 ENDPOINT_MISSING)"
-    OPEN --> HALF_OPEN_PROBE : "冷却 2000ms 到期\nCAS 仅放行单个探活帧"
-    HALF_OPEN_PROBE --> CLOSED : "探活成功 -> 闭合断路器并清零计数"
-    HALF_OPEN_PROBE --> OPEN : "探活失败 / 超时 -> 续期 2000ms 熔断窗口"
+    [*] --> CLAIMED : "claimPush Lua\n(签发 ownerToken + 15s 租约, count=1)"
+    CLAIMED --> SUCCEEDED : "completeSuccess Lua\n(校验 ownerToken, 写入 PUSH_TRIGGERED)"
+    CLAIMED --> SKIPPED : "completeSkipped Lua\n(关闭推送 / 免打扰 / 无设备 / 达日配额)"
+    CLAIMED --> RETRYABLE_FAILED : "completeRetryableFailure Lua\n(leaseUntil=0 立即释放, count 未达 maxAttempts)"
+    CLAIMED --> TERMINAL_FAILED : "completeTerminalFailure\n或可重试失败达 maxAttempts(3)"
+    CLAIMED --> AMBIGUOUS : "completeAmbiguous Lua\n(超时/结果未知, 保留 15s 冷却租约不删去重)"
+    CLAIMED --> CANCELLED : "cancelAttempt Lua"
+    AMBIGUOUS --> SUCCEEDED : "LateSettlementCallback 迟到成功\n(原 ownerToken 仍匹配时收敛)"
+    AMBIGUOUS --> CANCELLED : "cancelAttempt Lua"
+    RETRYABLE_FAILED --> CLAIMED : "Kafka 重试再次认领\n(递增 count, 签发新 ownerToken)"
+    AMBIGUOUS --> CLAIMED : "15s 冷却租约过期后重试接管\n(递增 count, 签发新 ownerToken)"
+    CLAIMED --> CLAIMED : "节点崩溃导致 15s 租约过期\n其他副本接管 (count 未达 maxAttempts)"
+    CLAIMED --> TERMINAL_FAILED : "过期重领时 count ≥ maxAttempts\n(返回 EXHAUSTED 原子收敛)"
 ```
 
-- **两类失败分离处置**：
-  - **连接/传输硬故障**（建连失败、`!channel.isActive()`、`TRANSPORT_ERROR`）：累计 `consecutiveTransportFailures`，达阈值 `20`（`@RuntimeTunable` 可热调）立即熔断 `2,000ms`，并失效端点缓存。
-  - **请求超时软背压**（`TIMEOUT`）：首先对单节点在途并发上限 `effectiveInFlightLimit`（默认 `16,384`）执行 **AIMD 乘性减半**（下限 `floor = max(64, maxInFlightPerNode / 16)`），每次成功响应加性恢复 `+16`；仅当连续超时达到更高阈值 `40` 才熔断。
-  - **写缓冲背压（`!channel.isWritable()`）**：直接返回 `INFLIGHT_LIMIT`，**既不累加断路器计数也不驱逐节点端点缓存**，将短时网络拥塞与节点故障隔离。
-- **单探针防惊群与死亡节点短路**：
-  - 熔断窗口到期后，通过 `halfOpenProbeInFlight.compareAndSet(false, true)` 仅放行 1 个探活帧，其余并发请求继续快速返回 `CIRCUIT_OPEN`，避免节点恢复瞬间被全量积压流量击穿。
-  - 熔断窗口内每次拒绝前仍会核对 `resolveEndpoint(gatewayNode)`；若目标 Pod 已被 K8s 销毁且 Redis 端点键过期/摘除，直接短路返回终态 `ENDPOINT_MISSING`，使上游立即转离线推送而不白等熔断恢复。
+- **防旧写覆盖（`ownerToken` 围栏）**：每次 `claimPush` 均签发全新 UUID `ownerToken`。所有 `complete*` Lua 脚本第一条校验即 `if owner ~= ARGV[3] then return {0, 'OWNER_MISMATCH'} end`，彻底阻断超时卡死的旧执行线程在租约被新副本接管后回写污染状态。
+- **`AMBIGUOUS` 冷却租约与 Kafka 重试窗口对齐**：
+  - 当厂商调用发生读超时、执行中断或批等待超时（且已进入厂商调用阶段）时，状态机切入 `AMBIGUOUS` 并写入 `leaseUntil = now + 15,000ms` 的冷却窗口，**保留去重记录而不删除键**。
+  - `application-postman.yml`（含 `cluster` profile）显式配置消费重试为 `max-attempts = 6`、`retry-interval-millis = 4000`（5 次重试总跨度 `20s > 15s` 冷却期）：冷却期内重试收到 `AMBIGUOUS_ACTIVE` 维持保护，冷却期满后第 4/5 次重试可正常接管重发，避免在冷却窗口未结束前误入 `.DLT`。
+- **超时两阶段守卫与 `LateSettlementCallback`**：
+  - `OfflinePushServiceImpl` 为每个派发任务维护 `AtomicInteger taskPhase`（`PHASE_PENDING(0)` → `PHASE_DISPATCHED(1)` / `PHASE_ABORTED(2)`）。
+  - 若 `batch-timeout-ms`（默认 `30s`）超时发生在进入厂商调用前，CAS 将阶段置为 `PHASE_ABORTED` 并记 `RETRYABLE_FAILED`，已排队的滞后任务检测到 `PHASE_ABORTED` 后直接退出不再发起外部请求。
+  - 若超时时任务已进入厂商调用（`PHASE_DISPATCHED`），当前批次记为 `AMBIGUOUS`；当后台厂商调用最终完成后，通过 `LateSettlementCallback` 携带原 `ownerToken` 异步回写 `settleAttempt`，若尚未被新副本接管则原地收敛为 `SUCCEEDED`。
 
-### 4.2 同步有界退避定向重投（零静默丢包）
+---
 
-当整批中出现部分或全部条目的可重试瞬态失败时，`DeliveryEventListener` 在**提交 Kafka offset 之前**同步执行定向重投或就地兜底，消除异步内存定时重投在进程崩溃时静默丢消息的风险：
+## 4. 双线程池隔离、单厂商舱壁与多端全量派发
+
+```mermaid
+flowchart LR
+    K["Kafka push-offline\n(默认 3 / 集群 8 并发)"] --> BPOOL["offlinePushBatchExecutor\n(64~128 线程, 队列 1024, AbortPolicy)\n批次内事件并发编排"]
+    BPOOL --> VPOOL["offlinePushExecutor\n(64~128 线程, 队列 512, AbortPolicy)\n多用户/多设备派发"]
+    VPOOL --> S1["Semaphore(64)\nAPNs 舱壁"] --> P1["APNsPushProvider"]
+    VPOOL --> S2["Semaphore(64)\nFCM 舱壁"] --> P2["FCMPushProvider"]
+    VPOOL --> S3["Semaphore(64)\nHuawei 舱壁"] --> P3["HuaweiPushProvider"]
+    VPOOL --> S4["Semaphore(64)\nXiaomi 舱壁"] --> P4["XiaomiPushProvider"]
+    VPOOL --> S5["Semaphore(64)\nJPush 舱壁"] --> P5["JPushProvider"]
+```
+
+1. **双池物理隔离防自死锁**：
+   - `OfflinePushEventListener` 使用 `offlinePushBatchExecutor` 并发编排单批内多个事件，而 `OfflinePushServiceImpl` 在 `offlinePushExecutor` 中提交并等待单用户派发任务。
+   - 两池物理隔离且均配置有界队列与 `AbortPolicy`（禁止使用 JVM 公共 `ForkJoinPool`），彻底消除父子任务共享同一线程池时因 `.get()` 嵌套阻塞导致的线程饥饿与自死锁。
+   - 优雅停机时两池均启用 `waitForTasksToCompleteOnShutdown = true` 与 `awaitTerminationSeconds = 25`，保证停机前在途厂商请求有序收口。
+2. **单厂商独立 `Semaphore` 并发舱壁**：
+   - `OfflinePushServiceImpl` 为每个厂商维护独立 `Semaphore`（`modules/postman.yml` 默认每厂商 `64` 许可，严格低于 `offlinePushExecutor` 最大 `128` 线程，且支持 `@RuntimeTunable` 热调）。
+   - 获取许可超时 `200ms`（可热调）即刻返回 `RETRYABLE_FAILED` 并打点 `bulkhead_rejected`。即使某一家厂商网关发生严重慢抖或连接挂死，最多占用 64 个并发槽位，其余 4 家厂商吞吐不受影响。
+3. **多端全量派发与结果聚合**：
+   - 对同时绑定多个设备（如 iOS 手机 + Android 手机/平板）的用户，`dispatchAcrossProviders` 遍历全部已注册设备逐端派发，**绝不在首个设备成功后提前返回**。
+   - 聚合结果时：只要任意一台设备推送成功即收敛为 `SUCCEEDED`；若全部设备均未成功，按 `anyAmbiguous → AMBIGUOUS` > `anyRetryable → RETRYABLE_FAILED` > `TERMINAL_FAILED` 优先级结算。
+
+---
+
+## 5. 五厂商路由、规范载荷与坏 Token 自愈
+
+### 5.1 Android OEM 精准路由与规范透传载荷
+
+- **厂商选择顺序（`selectPushProvider`）**：优先寻找同时满足 `supportsPlatform(platformType) && isAvailable()` 且 `providerName` 忽略大小写等于设备 `vendor` 标签的实现；未上报 `vendor` 或对应 OEM 通道未开启时，自动回退至同平台首个可用 `PushProvider`。
+- **规范透传载荷（`PushPayloadFields`）**：所有厂商推送均统一携带 `conversationId`（`s:/g:/n:/ng:`）、`seq`、`groupId`、`messageId`、`senderId`、`conversationType`、`messageType`（同时兼容旧字段名 `conversationID`/`messageID`/`senderID`/`groupID`），供移动端点击通知栏后精准跳转并按 `seq` 补拉；同时严格过滤 `_cheeseim_*` 内部队列控制属性。
+
+### 5.2 五厂商通道支持与可靠性矩阵
+
+| 厂商通道 | 实现类 | 适用平台 | 连接与超时约束 | 可重试 / 模糊分类 | 失效 Token 自动摘除触发条件 |
+| --- | --- | --- | --- | --- | --- |
+| **APNs** | `APNsPushProvider` | iOS | Pushy HTTP/2 长连接（默认 `concurrent-connections=16`，最小 4），单次等待 `5s`，停机显式 `close().get(5s)` | 可重试：`TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`；<br/>超时/执行异常/中断归 `AMBIGUOUS` | `BadDeviceToken`、`Unregistered`、`DeviceTokenNotForTopic` |
+| **FCM** | `FCMPushProvider` | Android | Firebase Admin SDK，显式配置 `connectTimeout=5s`、`readTimeout=8s` | 可重试：`INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / 空码；<br/>`SocketTimeoutException` / `TimeoutException` 归 `AMBIGUOUS` | `UNREGISTERED` |
+| **Huawei Push Kit** | `HuaweiPushProvider` | Android (OEM) | OAuth2 `client_credentials` 令牌提前 5 分钟刷新；`80200003` 在 `tokenRefreshLock` 内执行 **CAS 匹配失效**防并发误清 | 可重试：`81000001`、`82000005`、`80200003`；读超时归 `AMBIGUOUS` | `80300007` |
+| **Xiaomi Push** | `XiaomiPushProvider` | Android (OEM) | 表单 `extra.<key>` 展平透传；按 `floorMod(messageID.hashCode(), 100_000)` 生成独立 `notify_id` 防通知栏槽位覆盖 | 可重试：`20302`、`66001`；读超时归 `AMBIGUOUS` | `20301`（归类终态并触发摘除） |
+| **JPush** | `JPushProvider` | iOS / Android | 显式 `connectTimeout=3s`、`readTimeout=5s`、`maxRetryTimes=0`（重试权收口状态机） | HTTP `>=500` / `429` 或 `2002` 可重试；`APIConnectionException.isReadTimedout()` 归 `AMBIGUOUS` | `1011` |
+
+当厂商返回上述失效 Token 拒绝特征时，`OfflinePushServiceImpl` 立即调用 `DeviceTokenServiceImpl.removeDeviceToken` 摘除死 Token，阻断后续无效公网请求循环。
+
+---
+
+## 6. 设备 Token 全生命周期治理
+
+`DeviceTokenServiceImpl` 在 Redis 中维护三键索引，覆盖**注册换号解绑、读路径节流续期、厂商报错自愈摘除与定时过期清理**完整生命周期：
+
+| Redis Key | 类型 | TTL | 存储内容与用途 |
+| --- | --- | --- | --- |
+| `cheese_im:user_device_token:{userId}` | HASH | `30 天`（`cacheExpireDays`） | `<platformId> -> deviceToken` 与 `vendor:<platformId> -> vendor`；`findUserDeviceTokenEntries` 返回 `Optional`，无设备用户仅 1 次 `HGETALL` |
+| `cheese_im:device_token:{deviceToken}` | HASH | `37 天`（`cacheExpireDays + 7`） | 反向索引 `userID`、`platformID`、`vendor`、`createTime`、`lastActiveTime` |
+| `cheese_im:token_active_time:{deviceToken}` | STRING | `37 天`（`cacheExpireDays + 7`） | 最后活跃毫秒时间戳，专供定时扫描识别超期 Token |
 
 ```mermaid
 flowchart TD
-    FAIL["收集无节点送达的可重试失败项 retryableDeliveries"] --> HAS_Q{"QueueAdapter 可用?"}
-    HAS_Q -->|"是"| BUDGET["逐条核定重投预算\n节点不可达 ≤ 1 次 / 其余 ≤ 3 次\n且累计耗时小于 10s"]
-    BUDGET -->|"已耗尽预算"| TO_OFF["收集为 NODE_DELIVERY_FAILED\n批末发布 OFFLINE_PUSH 兜底"]
-    BUDGET -->|"仍有预算"| META["写入重试次数与首次重试时间\n保留原 DELIVERY 分区键"]
-    META --> BACKOFF["有界退避等待\n50 -> 100 -> 200 -> 400ms\n(CIRCUIT_OPEN 结合剩余熔断时长)"]
-    BACKOFF --> SYNC_PUB["同步 queueAdapter.send / sendBatch\n等待 Broker ACK"]
-    SYNC_PUB -->|"成功"| DONE["当前批次安全返回并提交 offset"]
-    SYNC_PUB -->|"失败"| INPLACE
-    HAS_Q -->|"否"| INPLACE{"首次批内尝试 且 属于背压类失败?\n(CIRCUIT_OPEN / TIMEOUT / INFLIGHT_LIMIT)"}
-    INPLACE -->|"是"| WAIT["就地等待 (默认 200ms;\n熔断按剩余时长 + 50ms, 上限 1200ms)\n仅重试失败子集一次"]
-    INPLACE -->|"否 / 就地重试仍失败"| THROW["抛出 IllegalStateException\n交由队列容器整批重放 / .DLT"]
+    REG["1. 注册/登录上报 saveDeviceToken(userId, platformId, token, vendor)"] --> REBIND{"反向索引存在旧 userId 且不同?"}
+    REBIND -->|"是"| UNBIND["删除旧账号 user_device_token 中的旧 platformId 与 vendor 字段\n(防换号后跨账号隐私泄露)"]
+    REBIND -->|"否"| WRITE["写入三键索引\nuser_device_token=30d / 反向索引与活跃时间=37d"]
+    UNBIND --> WRITE
+
+    READ["2. 推送读取 findUserDeviceTokenEntries(userId)"] --> THROTTLE{"本地 BoundedLocalCache(20w)\n6 小时节流命中?"}
+    THROTTLE -->|"未命中"| TOUCH["刷新三键 TTL 与 lastActiveTime\n防止长期活跃用户 30 天后失联"]
+    THROTTLE -->|"命中"| SKIP_TOUCH["跳过续期写操作，降低 Redis 写放大"]
+
+    EVICT["3. 厂商返回失效 Token 错误码"] --> DEL["立即 removeDeviceToken 同步删除三键"]
+
+    CRON["4. PushScheduledTasks 每 6 小时清理"] --> LOCK["抢占分布式锁 (5min TTL + Lua 原子释放)"]
+    LOCK --> SCAN["Cluster 按主节点游标 SCAN active_time:* (上限 50,000 键)\n按 200 批 multiGet 筛选超 30 天死 Token"]
+    SCAN --> CLEAN["查反向索引并调用 removeDeviceToken 摘除 user_device_token 僵尸字段"]
 ```
 
-- **分级重试预算**：基于类型化枚举 `GatewayPushFailureReason` 精确区分预算——节点不可达类（`CIRCUIT_OPEN` / `CHANNEL_UNAVAILABLE` / `TRANSPORT_UNAVAILABLE`）定向重投上限收敛为 **1 次**，其余瞬态失败上限 **3 次**，且均受 **`10,000ms` 累计重投时限** 约束；超限条目自动转入 `OFFLINE_PUSH` 兜底，避免网关 Pod 故障期间整批打入 `delivery.DLT` 造成离线推送丢失。
-- **保序分区键不变**：重投回 `DELIVERY` 时严格沿用原投递分区键（群聊 `g:{groupId}:{memberId}`，单聊规范会话键），保持同会话/同成员落回原分区。
+- **为何引入 `+7 天` 清理宽限期**：若 `activeTimeKey` 与 `userTokenKey` 采用相同的 30 天 TTL，过期后键自动消失将导致 `user_device_token:{userId}` Hash 内的单台僵尸设备字段长期残留（因同账号其他设备活跃续期了整个 Hash 的 TTL）。将 `device_token:*` 与 `token_active_time:*` 多保留 7 天，确保每 6 小时执行的 `PushScheduledTasks` 有充足窗口定位超期设备并精准删除 Hash 死字段。
 
 ---
 
-## 5. 在线控制通知直推与多桶分片 Outbox 补偿
+## 7. 配置矩阵、探针与观测指标
 
-除聊天消息外，已读回执（`CHAT_READ`）、送达回执（`CHAT_DELIVERY`）、消息撤回（`CHAT_REVOKE`）、输入中（`CHAT_TYPING`）与超级群序号提示（`SEQ_NUDGE`）均经 `postman` 推送至在线端，**全部不触发离线推送**：
+### 7.1 运行形态与探针
 
-1. **实时直推路径（`ControlNotificationDispatcherImpl`）**：
-   - 作为 Dubbo 服务（`retries = 0`）供 `postbook` 与 `postmaster` 直接调用 `dispatch` / `dispatchBatch`。
-   - 内部与 `DeliveryEventListener` 共享同一套 `OnlineRouteService` 批查 + `NettyGatewayPushTransport` 按节点合帧直推能力；离线端无需在线补推，由客户端重连后通过控制事件游标接口追赶。
-2. **多桶分片 Outbox 补偿路径（`ControlEventDeliveryScheduler`）**：
-   - `postbook` 与 `postmaster` 将需要可靠收敛的控制事件（`READ_ADVANCED`、`MESSAGE_REVOKED`、`MESSAGE_SEND_REJECTED`）持久化到 `conversation_control_event` 表（按 64 个 `cursorShard` 分布）。**`DELIVERY_ADVANCED` 已退出持久化 Outbox**，改为 `DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推，权威水位由 `uc:delivered:*` 与 `im_user_conversation_delivery_state` 保存，离线发件人经会话同步收敛。
-   - 若实时直推因网络抖动或节点切换未能送达在线目标，由 `ControlEventDeliveryScheduler` 周期性分桶补偿并推进至 `DELIVERED`：
+- **进程装配**：独立启动类 `PostMan` 加载 `application-postman.yml`（合并 `modules/postman.yml` 与 `profiles/cluster.yml`）。
+- **端口与零 DB 边界**：关闭业务 Web 端口（`server.port: -1`），暴露 Dubbo 协议端口 `20882` 与管理端口 `19082`；显式声明 `cheeseim.storage.enabled-domains: none`，`/actuator/health/readiness` 仅检查 `readinessState,redis`。
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant SCH as ControlEventDeliveryScheduler (8/16 桶并发)
-    participant R as Redis (桶锁 + OnlineRouteService)
-    participant DB as Business Storage (conversation_control_event)
-    participant DISP as ControlNotificationDispatcherImpl
-    participant GW as postoffice GatewayPushServer (:5149)
+### 7.2 核心参数对照表
 
-    SCH->>R: SET NX PX 5000 争抢 bucket 锁 (cheese_im:lock:control_event_delivery_poll:{bucket})
-    SCH->>DB: findClaimableInShardRange(startShard, endShard, batchSize)
-    alt 候选为空
-        SCH->>SCH: 连续空扫指数退避 (跳过 1 -> 2 -> 4 -> 7 个周期)
-    else 命中候选事件
-        SCH->>DB: claimBatch(candidates, lease=30s) 原子领取并递增 deliveryAttempt
-        SCH->>R: findByUsers(allTargetUserIds) 单轮批查整桶在线路由
-        loop 过滤目标用户
-            alt 所有目标用户均确认离线
-                SCH->>SCH: 首轮直接加入 toMarkDelivered (离线端经 /control-events 游标补齐)
-            else 存在在线目标
-                SCH->>DISP: dispatchBatchWithPreloadedRoutes(reqs, routesByUser)
-                DISP->>GW: 复用预加载路由按节点合帧直推 (deliveryId = eventId)
-                GW-->>DISP: 返回每项投递结果
-            end
-        end
-        SCH->>DB: markDeliveredBatch(成功 / 全离线 / 达 maxAttempts=3 毒丸事件)
-    end
-    SCH->>R: Lua 脚本校验 owner 后原子释放 bucket 锁
-```
-
-### 补偿器关键不变量
-
-- **消除重复 Redis 扇出**：`ControlEventDeliveryScheduler` 整桶只执行一次 `OnlineRouteService.findByUsers`，先过滤掉全离线事件，再将已查出的路由表直接传入 `ControlNotificationDispatcherImpl.dispatchBatchWithPreloadedRoutes`，彻底避免调度器与分发器各查一次 Redis。
-- **首轮收敛全离线事件**：对所有目标均无在线路由的事件，首轮即标记 `DELIVERED`，消除 3 轮共 90 秒的无效 DB 扫描与重试；离线客户端上线后通过 `GET /api/im/conversations/control-events` 游标补齐。
-- **幂等去重对齐**：补偿投递严格复用 `event.getEventId()` 作为 `deliveryId`，与实时直推共享 `postoffice` 侧去重键（含 `userId + connectionId` 维度），既不会重复提醒同一设备，也不会在多目标之间互相抑制。
-- **毒丸收敛与分片保护**：单事件失败或反序列化异常时在 30s 租约到期后自动重领；达到 `maxAttempts`（默认 `3` 次）强制标记 `DELIVERED`，防止毒丸记录永久阻塞分片头部。
-
----
-
-## 6. 配置矩阵、探针与约束边界
-
-### 6.1 运行形态与探针
-
-- **进程装配**：独立启动类 `PostMan` 加载 `application-postman.yml`（合并 `shared/direct-push-client.yml`、`modules/postman.yml` 与 `profiles/cluster.yml`）。
-- **端口与存储域**：关闭业务 Web 端口（`server.port: -1`），暴露 Dubbo 协议端口 `20883` 与管理端口 `19083`；存储域启用 `cheeseim.storage.enabled-domains: business`（供控制事件 outbox 补偿访问业务库），`/actuator/health/readiness` 检查 `readinessState,storage,redis`。
-
-### 6.2 核心参数对照表
-
-| 配置键 | 默认值 | 集群覆盖值 | 动态热调 | 说明 |
+| 配置键 | 默认值（`modules/postman.yml`） | 集群覆盖值 | 动态热调 | 说明 |
 | --- | --- | --- | --- | --- |
-| `cheeseim.queue.listeners.push-delivery.concurrency` | `3` | `8` | 否 | `DELIVERY`（集群 128 分区）消费并发度 |
-| `cheeseim.queue.listeners.push-delivery.batch-size` | `200` | `200` | 否 | 单微批最大消费消息数 |
-| `cheeseim.queue.listeners.push-delivery.batch-interval-millis` | `5` | `10` | 否 | 微批聚攒时间窗口（ms） |
-| `cheeseim.direct-push.client.channels-per-node` | `4` | `4` | 否 | 每 `postoffice` 节点长连接数（按 `userId` 哈希保序） |
-| `cheeseim.direct-push.client.max-batch-frame-items` | `64` | `64` | 否 | 单帧 `DELIVERY_BATCH_REQ` 最大消息条数 |
-| `cheeseim.direct-push.client.max-in-flight-per-node` | `16384` | `16384` | 否 | 单节点 AIMD 在途并发上限 |
-| `cheeseim.direct-push.client.request-timeout-ms` | `500` | `500` | 是（`50~5000`） | 单帧直推等待网关响应超时（ms） |
-| `cheeseim.direct-push.client.connect-timeout-ms` | `500` | `500` | 否 | TCP 建连超时（ms） |
-| `cheeseim.direct-push.client.endpoint-cache-ttl-ms` | `10000` | `10000` | 否 | 节点直推地址本地缓存 TTL（ms） |
-| `cheeseim.direct-push.client.circuit-breaker-failure-threshold` | `20` | `20` | 是（`3~200`） | 连续传输硬故障熔断阈值 |
-| `cheeseim.direct-push.client.timeout-circuit-breaker-failure-threshold` | `40` | `40` | 否 | 连续超时熔断阈值 |
-| `cheeseim.direct-push.client.circuit-breaker-open-ms` | `2000` | `2000` | 是（`1000~30000`） | 熔断打开后进入单探针半开前的冷却时长（ms） |
-| `cheeseim.control-event.delivery.poll-buckets` | `8` | `16` | 否 | 控制事件 64 分片并发轮询桶数 |
-| `cheeseim.control-event.delivery.batch-size` | `100` | `200` | 否 | 单桶单轮扫描与领取上限 |
-| `cheeseim.control-event.delivery.poll-interval-ms` | `1000` | `500` | 否 | 控制事件补偿调度间隔（ms） |
-| `cheeseim.control-event.delivery.claim-lease-ms` | `30000` | `30000` | 否 | 单条控制事件领取租约时长（ms） |
-| `cheeseim.control-event.delivery.max-attempts` | `3` | `3` | 否 | 控制事件最大在线补偿尝试次数 |
+| `cheeseim.queue.listeners.push-offline.concurrency` | `3` | `8` | 否 | `OFFLINE_PUSH`（集群 64 分区）消费并发度 |
+| `cheeseim.queue.listeners.push-offline.batch-size` | `100` | `100` | 否 | 单微批最大消费事件数 |
+| `cheeseim.queue.consumer.max-attempts` | `6` | `6` | 否 | 含 5 次重试（跨度 `20s > 15s` `AMBIGUOUS` 租约） |
+| `cheeseim.queue.consumer.retry-interval-millis` | `4000` | `4000` | 否 | 重试间隔（集群显式保留 `4s`，不被全局 `1s` 覆盖） |
+| `cheeseim.push-state.lease-ms` | `15000` | `15000` | 否 | `CLAIMED` 与 `AMBIGUOUS` 冷却租约时长（ms） |
+| `cheeseim.push-state.ttl-seconds` | `3600` | `300` | 否 | `cheese_im:push_state:{serverMsgId}` 键 TTL（s，集群缩短以控制高吞吐 Redis 内存） |
+| `cheeseim.push-state.max-attempts` | `3` | `3` | 否 | 单条离线推送状态机最大尝试次数 |
+| `cheeseim.push.executor.batch-core/max-pool-size` | `64 / 128` | `64 / 128` | 否 | 批量编排线程池容量（队列 `1024`） |
+| `cheeseim.push.executor.core/max-pool-size` | `64 / 128` | `64 / 128` | 否 | 厂商派发线程池容量（队列 `512`） |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `64` | 是（`1~256`） | 单厂商独立 `Semaphore` 并发上限（小于共享池上限） |
+| `cheeseim.push.executor.vendor-permit-acquire-timeout-ms` | `200` | `200` | 是（`10~5000`） | 获取单厂商舱壁许可最大等待时间（ms） |
+| `cheeseim.push.executor.batch-timeout-ms` | `30000` | `30000` | 否 | 单次多用户提交批次等待超时（ms） |
+| `cheeseim.push.device-token.cache-expire-days` | `30` | `30` | 否 | 设备 Token 活跃有效期（清理宽限期 `+7` 天） |
+| `cheeseim.push.device-token.cleanup-interval-hours` | `6` | `6` | 否 | 过期设备 Token 定时清理间隔（小时） |
 
-### 6.3 关键指标与硬约束
+### 7.3 观测指标与运维约束
 
-- **核心指标**：`STAGE_DELIVERY_QUEUE_WAIT`（`DELIVERY` 队列等待耗时）、`STAGE_ROUTE_AND_DIRECT_PUSH`（整批路由查询与直推耗时）、`ImMetrics.directPush` / `postmanPushByTarget`（按目标节点与结果分类）、`cheeseim.delivery.retry`（区分 `targeted_requeue`、`offline_fallback`、`in_place_retry`、`full_batch_replay`、`partial_node_gap`）。
+- **核心指标**：`STAGE_OFFLINE_PUSH`（离线推送批耗时）、`ImMetrics.offlinePush`（按厂商与 `success` / `retryable` / `ambiguous` / `terminal` / `error` 分桶）、`ImMetrics.offlinePushOutcome`（记录 `batch_dedup`、`online_suppressed`、`suppressed`、`bulkhead_rejected`、`rejected`、`timeout`、`no_provider`）。
 
-<Pitfall title="不可破坏的架构红线">
-1. 禁止在 `DeliveryEventListener` 直连 `KafkaTemplate.send`，所有离线事件必须经 `OfflinePushEventProducer` → `QueueAdapter.send / sendBatch` 发布。
-2. 禁止不读取 `RouteSnapshot.gatewayNode` 就直接调用 `OnlineDispatcher.dispatchMessage`；跨节点在线投递必须优先经 `NettyGatewayPushTransport` 定向直推。
-3. 禁止向 `postman` 引入公网厂商推送依赖，离线推送状态与第三方 SDK 边界严格归属 `postbox`。
+<Pitfall title="运维与调参注意事项">
+1. 调整 `cheeseim.push-state.lease-ms` 或 `cheeseim.queue.consumer.retry-interval-millis` 时，必须保持 `(max-attempts - 1) * retry-interval-millis > lease-ms`，否则 `AMBIGUOUS` 事件会在冷却租约到期前提前耗尽重试次数并误入 `offlinepush.DLT`。
+2. 调整 `max-concurrency-per-vendor` 时应严格小于 `offlinePushExecutor` 的 `max-pool-size`，以保留跨厂商舱壁余量。
+3. 五家厂商通道默认均为 `enabled: false`，生产环境按实际证书与密钥配置逐一开启，凭据一律通过环境变量或 Kubernetes Secret 注入。
 </Pitfall>
 
 ---
@@ -340,5 +331,5 @@ sequenceDiagram
 ## 相关文档
 
 - 权威设计源：`server/services/postman/ARCH.md` 与 `server/services/postman/docs/DESIGN.md`
-- 上下游关联：[postmaster 深度设计](/docs/server/postmaster) · [postoffice 深度设计](/docs/server/postoffice) · [postbox 深度设计](/docs/server/postbox)
-- 端到端链路：[消息生命周期、定序与 ACK](/docs/concepts/message-lifecycle) · [设备送达水位（CHAT_DELIVERY）](/docs/concepts/delivery-ack-flow) · [已读回执（CHAT_READ）](/docs/concepts/read-receipt-flow)
+- 上游关联：[postmaster 深度设计](/docs/server/postmaster) · [postoffice 深度设计](/docs/server/postoffice)
+- 端到端链路：[消息生命周期、定序与 ACK](/docs/concepts/message-lifecycle) · [单聊送达水位（CHAT_DELIVERY）](/docs/concepts/delivery-ack-flow)

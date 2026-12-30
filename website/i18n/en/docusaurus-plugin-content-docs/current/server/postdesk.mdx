@@ -31,7 +31,7 @@ description: Stateless HTTP control-plane gateway featuring isolated C-end and S
 | Controller | Base Path | Auth Channel | Capabilities |
 | --- | --- | --- | --- |
 | `AuthController` | `/api/auth` | C-end IM Token | Logout (`jti` revocation), single-device kickoff, all-device force logout (target identity derived strictly from `SessionPrincipal`) |
-| `ConversationController` | `/api/im/conversations` | C-end IM Token | List/all/batch conversations, IDs & hash, incremental sync, max-seqs, read snapshots, pin/mute/update/delete, multi-conversation history pull, control-event catch-up, read advance, and message revoke |
+| `ConversationController` | `/api/im/conversations` | IM Token | `sync/incremental` · `read-snapshots` · `mutations` · `send-status` · `sync/pull` |
 | `FriendController` | `/api/im/friends` | C-end IM Token | Friend list, inbound/outbound friend requests, send/accept/reject/cancel |
 | `BlacklistController` | `/api/im/blacklist` | C-end IM Token | List, block, and unblock users |
 | `GroupController` | `/api/im/groups` | C-end IM Token | Current user's group summaries (single conversation query + 200-item sharded `queryMemberGroups`), details, and membership operations |

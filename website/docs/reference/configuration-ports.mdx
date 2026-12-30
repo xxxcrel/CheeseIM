@@ -13,15 +13,14 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 
 | 模块 / 模式 | 对外/业务通道 | 管理探针通道（内网受限） | RPC 角色 |
 | --- | --- | --- | --- |
-| `bootstrap-all` (`all-in-one`) | HTTP 控制面 · WebSocket (`/ws`) · TCP 长连接 · 进程内直投 | Actuator 管理端点 | `injvm` |
-| `postdesk` | HTTP 控制面（客户端 API 与 `/api/server/**` S2S 管理面） | Actuator 管理端点 | Dubbo consumer |
-| `postbook` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
-| `postdepot` | 内部 HTTP 端点 | Actuator 管理端点 | Dubbo provider |
-| `postoffice` | WebSocket (`/ws`) · TCP 长连接 · 内网直推接收端 | Actuator 管理端点 | Dubbo provider |
-| `postmaster` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
-| `postbox` | —（纯异步队列消费） | Actuator 管理端点 | Dubbo provider |
-| `postman` | —（纯异步队列消费 + 内网直推出站） | Actuator 管理端点 + `/ops/**` | Dubbo provider |
-| `ops-center` | 内网运维控制面 HTTP（默认 `127.0.0.1:18090`） | Actuator 管理端点（默认 `19090`） | — |
+| `bootstrap-all` (`all-in-one`) | HTTP 18079 · WebSocket 5147 · TCP 5148 | 19079 | `injvm` |
+| `postdesk` | HTTP 18079 · `/api/im/**` · `/api/server/**` | 19079 | Dubbo consumer |
+| `postbook` | HTTP 18085 | 19085 | Dubbo 20885 |
+| `postdepot` | HTTP 18086 | 19086 | Dubbo 20886 |
+| `postoffice` | WebSocket 5147 (`/ws`) · TCP 5148 · DirectPush 5149 | 19080 | Dubbo 20880 |
+| `postmaster` | 消费 `ingress` 和 `group-fanout`，发布 `offlinepush` | 19081 | Dubbo 20881 |
+| `postman` | 消费 `offlinepush` | 19082 | Dubbo 20882 |
+| `ops-center` | HTTP `127.0.0.1:18090` | 19090 | — |
 
 ## 集群高并发关键配置默认值
 
@@ -38,6 +37,10 @@ description: 核心配置文件叠加顺序、各服务监听通道划分以及�
 | `CHEESEIM_NODE_ID` | 集群网关必填 | `postoffice` 使用稳定节点 ID，Helm 通过 Pod 名注入 |
 | `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | 对齐普通群 500 人上限，全员走单页内存快路径 |
 | `cheeseim.delivery.super-group.nudge-threads` | `16` | 超级大群水位提示异步池线程数 |
-| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `postbox` 单厂商并发信号量舱壁 |
+| `cheeseim.push.executor.max-concurrency-per-vendor` | `64` | `postman` 单厂商并发信号量舱壁 |
 | `cheeseim.storage.postgres.prepare-threshold` | `0` | 集群适配 PgBouncer Transaction Pooling |
-| `cheeseim.queue.consumer.max-attempts` | `6` | 与 `group-fanout`（20s）租约窗口匹配；`INGRESS` 幂等由批内去重与历史事务 `commitBatch` 唯一裁决 |
+| `cheeseim.queue.consumer.max-attempts` | `6` | 消费失败重试预算，具体处理取决于监听器与异常分类 |
+| `cheeseim.delivery.group-fanout.member-page-size` | `500` | 普通群成员快照页大小 |
+| `cheeseim.delivery.group-fanout.batch-size` | `500` | 授权成员投递批大小 |
+| `cheeseim.postmaster.online-delivery.shards` | `16` | 每个分片一个工作线程 |
+| `cheeseim.postmaster.online-delivery.queue-capacity` | `2048` | 每分片排队的任务数 |

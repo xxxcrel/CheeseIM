@@ -118,7 +118,7 @@ sequenceDiagram
 | **`LoginLeaseStore` global login lease** | Redis `online:lease:v3:{hashTag}:active/meta` | 1. Split-brain concurrent logins under same-platform kicking or multi-device limits;<br/>2. Out-of-order cross-node kick messages | Each authentication generates a monotonically increasing **`generation`**. Kicks and cleanup may delete only older connections with a generation `<=` the specified generation, never a newly reconnected connection |
 | **`RouteHeartbeat` online route** | Redis `online:user:v2:{userId}` HASH, TTL **600s** | 1. A quiet persistent connection's route expiring early and causing a message to be sent as an offline push;<br/>2. A permanent “ghost online” state after a node crash | Both Lua renewal and disconnect deletion check **`connectionId`**, preventing delayed cleanup for an old connection from deleting a new route for the same device |
 | **`sessionValidatedAt` revocation-check lease** | In-memory `UserConnection` field, valid for **60s** | Avoids querying the Redis revocation table on every `HEARTBEAT`, while ensuring a banned user or a user who changed their password loses fast-path eligibility within 60s | Combined with EventLoop reads of `volatile` state and business-command rechecks, it preserves 0-RTT heartbeat throughput while bounding permission convergence |
-| **`DeliveryDedupStore` delivery-deduplication lease** | Single-key Redis Lua, TTL **120s** + local L1 terminal-state cache | 1. Duplicate MQ delivery causing the client to receive the same message twice;<br/>2. Marking a message delivered before a failed Socket write, which would lose it | Uses two phases, `claim(ownerToken) -> Netty write -> commit/abort`, and validates `ownerToken` to prevent a late commit after timeout |
+| `LocalDeliveryDedupStore` | Local in-flight and bounded completed entries | Suppress repeated writes on the same connection | Scope by `connectionId` and settle the claim on write completion |
 
 ---
 
@@ -221,54 +221,44 @@ sequenceDiagram
 
 ---
 
-## 7. Three Backpressure Defenses and Downstream Delivery Deduplication
+## 7. Backpressure and downstream deduplication
 
-### 7.1 Three backpressure defenses: from ingress to direct memory
+### 7.1 In-flight sends and outbound watermarks
 
 | Defense point | Trigger and threshold | Action | Failure prevented |
 | --- | --- | --- | --- |
 | **1. In-flight ingress concurrency** (`ChatSendMessageHandler`) | A connection reaches `max-inflight-sends-per-conn` (**16** by default) for asynchronous `CHAT_SEND` requests | Reject enqueue immediately and return `1006 RATE_LIMITED` (**keep the connection open**) | Prevents a high-rate script client from filling `MessageSendPipeline` and the Kafka producer buffer |
 | **2. Slow-connection outbound watermarks** (`OutboundBackpressureHandler`) | `!channel.isActive()` or the write buffer exceeds the high watermark (default **64 KiB / 256 KiB**, `!isWritable()`) | Immediately release the direct-memory `ByteBuf` with `ReferenceCountUtil.release(msg)`, fail the write promise, and **actively close the slow connection** | Prevents a weak-network or stalled client that does not read from building an unbounded Netty outbound queue and causing host-wide direct-memory OOM |
-| **3. Bounded downstream completion pool** (`DeliveryWriteFinalizer`) | The bounded `ArrayBlockingQueue` of the `ThreadPoolExecutor` is full | Reject the task with `AbortPolicy` and log an error; **never fall back to synchronous Redis writes on the EventLoop** | Prevents Redis latency from blocking the public EventLoop; an uncommitted `claim` expires automatically after its 120s TTL |
 
-### 7.2 Downstream delivery deduplication and asynchronous finalization with `DeliveryWriteFinalizer`
+### 7.2 Connection-level deduplication and timeouts
 
-`OnlineDispatcherImpl`, in-process bounded atomic dedup `LocalDeliveryDedupStore` (`inFlight` entries are never capacity-evicted; terminal entries use a per-`connectionId` O(1) bounded ring buffer released immediately on disconnect, with zero global table scans and zero Redis access), and `DeliveryWriteFinalizer` provide **no duplicate delivery, recovery after failed writes, and no blocking of EventLoop or Lettuce I/O threads**:
+`OnlineDispatcherImpl` claims `(deliveryId, userId, connectionId)` locally. `LocalDeliveryDedupStore` tracks in-flight writes and bounds completed entries per connection. Disconnecting releases connection state. Clients still deduplicate by message identity across reconnects.
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant PMN as postman / DirectPush
-    participant OD as OnlineDispatcherImpl
-    participant DEDUP as LocalDeliveryDedupStore (in-process bounded atomic dedup)
-    participant EL as Netty EventLoop (Socket)
-    participant FIN as DeliveryWriteFinalizer (dedicated completion pool)
-
-    PMN->>OD: Send message for delivery (deliveryId, userId, deviceId)
-    OD->>DEDUP: 1. Check local L1 terminal-state cache -> on miss, Redis Lua claim
-    alt Already delivered (DELIVERED) or another thread is sending (IN_PROGRESS)
-        DEDUP-->>OD: Skip / return deduplication state
-    else Claim acquired (ACQUIRED, with ownerToken)
-        OD->>EL: 2. Write to Socket (returns ChannelFuture)
-        OD->>FIN: 3. awaitAndFinalizeAsync(writeFuture, claim, timeoutMs)
-        alt writeFuture completes before timeout
-            EL-->>FIN: Callback leaves EventLoop and is submitted to the dedicated completion pool
-            alt Write succeeds
-                FIN->>DEDUP: Atomic commit after checking ownerToken -> mark DELIVERED
-                FIN-->>PMN: Return OK
-            else Write fails (disconnect / backpressure)
-                FIN->>DEDUP: Atomic abort after checking ownerToken -> remove claim so retry/offline push is possible
-                FIN-->>PMN: Return SEND_FAILED
-            end
-        else Write is still pending after timeoutMs
-            FIN-->>PMN: Return WRITE_PENDING first
-            Note over EL,FIN: When writeFuture eventually completes, lateSettlement still commits or aborts asynchronously in the completion pool, avoiding a stuck claim
+    participant M as postmaster
+    participant G as OnlineDispatcherImpl
+    participant D as LocalDeliveryDedupStore
+    participant N as Netty channel
+    M->>G: Direct push
+    G->>D: Claim delivery on connection
+    alt Already delivered or in progress
+        G-->>M: Return existing status
+    else Acquired
+        G->>N: Write and observe ChannelFuture
+        opt Timeout wins
+            G-->>M: WRITE_PENDING
+        end
+        N-->>G: Final write outcome
+        G->>D: Commit success or abort failure
+        opt Completion won before timeout
+            G-->>M: Return write result
         end
     end
 ```
 
-- **Two-phase semantics (write to Socket before `commit`)**: If `DELIVERED` is stored before writing to Socket, a full TCP write buffer or a half-open peer can cause the write to fail after the message is marked delivered. The message would then be neither retried nor sent through offline push, causing silent loss. Write asynchronously first, then `commit` or `abort` based on the terminal `ChannelFuture` state so failures can be recovered.
-- **Dedicated completion-pool isolation**: `writeFuture` callbacks run on a Netty EventLoop, while `commitAsync` callbacks run on a Lettuce I/O thread. Submitting finalization to the dedicated bounded `DeliveryWriteFinalizer` pool avoids cross-framework I/O thread deadlocks and connection-pool exhaustion.
+Write completion and timeout share an atomic guard. A timeout ends the caller’s wait. The listener still commits or aborts in memory based on the final outcome. `SOCKET_WRITTEN` cannot establish local persistence on the recipient’s device.
+
 - **Single gateway error path**: All protocol errors go through `GatewayErrorMapper`, which builds TCP command `90` (`ProtoErrorResponse`) or WS `ProtoServerEnvelope.error`. `ErrorMessageResolver` supplies a safe English default message.
 
 ---

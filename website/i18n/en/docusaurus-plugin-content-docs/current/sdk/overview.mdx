@@ -35,7 +35,7 @@ flowchart LR
 
 | Language / Platform | Status | Notes |
 | --- | --- | --- |
-| **Go SDK (`sdks/go`)** | <StatusBadge status="validated" /> | Complete official implementation: `client` (HTTP + TCP Protobuf) + `engine` (local storage abstraction, delivery ACK retries, paginated control events, gap-fill sync) |
+| **Go SDK (`sdks/go`)** | <StatusBadge status="implemented" /> | `client` exposes HTTP and TCP. `engine` handles gaps, revocations, direct chat ACKs and pending sends. |
 | **Web TypeScript Protocol Layer** | <StatusBadge status="validated" /> | Shipped within `apps/CheeseWeb/src/protocol` + `src/engine` (WS Binary Frame + IndexedDB); not yet extracted as a standalone npm package |
 | **iOS / Android Native SDKs** | <StatusBadge status="planned" /> | Planned; currently you can integrate by generating bindings from `message_protocol.proto` and calling the standard HTTP control plane |
 
@@ -44,6 +44,6 @@ flowchart LR
 | Dimension | `sdks/go/client` | `sdks/go/engine` |
 | --- | --- | --- |
 | Best For | Bots, load generators, lightweight tools, or custom storage state machines | Production IM clients (such as `CheeseBox` and `CheeseDesk`) |
-| Core Capabilities | Token login/refresh, TCP send/receive, HTTP social/conversation/sync APIs, event channel | Wraps `client` with a local `Store` interface, transactional pending delivery ACK replay, automatic coverage gap-fill pulling, paginated control event catch-up, revoke tombstones, and in-memory typing throttling |
+| Capabilities | Login, TCP, HTTP and event streams | Local store, gap filling, direct chat receipts, revocations and send reconciliation |
 
 Next step: read [Go SDK Initialization & Architecture](/docs/sdk/go-sdk).

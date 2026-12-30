@@ -1,6 +1,6 @@
 ---
 title: Message Send Pipeline Design
-description: A detailed look at idempotent claims, durable mapping recovery, permission-bound policy, and fully asynchronous thread offloading in the stateless message send pipeline.
+description: Gateway and server sends, deterministic identity, permission checks, durable deduplication and acceptance.
 ---
 
 # Message Send Pipeline Design <StatusBadge status="implemented" />
@@ -10,16 +10,13 @@ description: A detailed look at idempotent claims, durable mapping recovery, per
 </Intro>
 
 <YouWillLearn>
-- How `postoffice` and `postmaster` share the same stateless send pipeline
-- Deterministic `serverMsgId` + `payloadFingerprint` and sole adjudication in history store `im_message_idempotency`
-- Zero per-message Redis claims: gateway vs. S2S boundaries (S2S `forDurableRecovery` retains only the pure DB long-horizon mapping check)
-- The post-Broker-ACK `accepted` semantics and inline policy binding that saves an RTT
-- Thread isolation across the fully asynchronous Prepare / MQ IO / Completion stages
+- How both send paths share message preparation
+- How the server handles matching retries, conflicts and rejection after acceptance
 </YouWillLearn>
 
 ## 1. Positioning and Reuse by Two Entry Points
 
-`MessageSendPipeline` depends only on `common-core` ports (`IngressMessagePublisher`, `MessageHistoryRepository`, `MessageContentFilter`, `OpsEmergencyGuard`, and the permission-service Supplier). It is not coupled to a specific storage engine or queue implementation, and distinguishes its two entry modes through named static factories (hiding the multi-argument constructor, with preparation outcomes modeled as sealed `PreparedSend` = `ImmediateResult | ReadyToPublish`). **Per-message Redis claiming (`MessageSendInboxStore` / `send-inbox` / `idem:message-send`) has been removed**: gateway and S2S paths converge on deterministic `serverMsgId` + `payloadFingerprint` adjudicated solely by `postmaster`'s history store `im_message_idempotency`.
+`MessageSendPipeline` prepares identity, options, content checks, permissions and publication. The two entry points differ in mapping lookup and execution.
 
 | Entry point | Module | Factory & scheduling mode | `MessageHistoryRepository` | Use case |
 | --- | --- | --- | --- | --- |
@@ -30,141 +27,71 @@ description: A detailed look at idempotent claims, durable mapping recovery, per
 
 ```mermaid
 flowchart TD
-    A["sendMessage / sendMessageAsync"] --> B["1. Basic validation and emergency maintenance guard"]
-    B --> C["2. Fill gatewayRecvAtMs / default MessageOptions"]
-    C --> D["3. Build canonical conversationId and payloadFingerprint"]
-    D --> E["4. Generate deterministic serverMsgId (zero per-message Redis claim)"]
-    E --> I{"5. Durable mapping recovery<br/>(only when S2S forDurableRecovery injects a history repository)"}
-
-    I -->|match and fingerprint agrees| J["Restore original serverMsgId / sendTime and mark ACCEPTED"]
-    I -->|match but fingerprint conflicts| K["Release lease and reject: IDEMPOTENCY_CONFLICT"]
-    I -->|miss or skipped by gateway| L{"6. Initial policy check (effectiveOfflinePush == null)"}
-
-    L -->|content or permission denied| M["Release lease and propagate rejection"]
-    L -->|allowed| N["Bind effective offline-push policy (inline or bindEffectiveOfflinePush)"]
-    L -->|lease recovery has existing policy| N
-
-    N --> O["7. Publish to INGRESS queue"]
-    O -->|Broker ACK| P["markAccepted and return accepted=true"]
-    O -->|publish error| Q["release lease and propagate exception"]
+    A["Gateway or server send"] --> B["Normalize fields and derive identity"]
+    B --> C{"Durable mapping lookup enabled?"}
+    C -->|Yes| D{"Existing mapping?"}
+    D -->|Match| E["Recover committed result"]
+    D -->|Conflict| F["IDEMPOTENCY_CONFLICT"]
+    D -->|Missing| G["Filter content and check permission"]
+    C -->|No| G
+    G -->|Denied| H["Return error"]
+    G -->|Allowed| I["Apply push policy and publish ingress"]
+    I --> J["Broker acceptance"]
+    I --> K["postmaster · commitBatch"]
 ```
 
 ## 3. Key Stage Details
 
 ### 3.1 Stable Identity and Tamper-Resistant Fingerprint
 
-Before the Redis idempotency claim, the pipeline normalizes the message:
+The pipeline normalizes the message and derives its identity before publishing.
 
 1. **Clear server-reserved state:** reset `payloadFingerprint` and `membershipVersion` to prevent contamination from upstream passthrough.
 2. **Emergency read-only guard:** use `OpsEmergencyGuard` to check global maintenance read-only mode (`isMaintenanceReadonly`) and the group-chat send switch (`isGroupChatSendEnabled`).
 3. **Canonical conversation and fingerprint:**
    - Call `ConversationIdUtil.buildCanonicalConversationId(msg)` to produce the canonical conversation ID (`s:` / `g:` / `n:` / `ng:`).
-   - Call `MessageSendFingerprint.payload(msg)` for the payload fingerprint and `MessageSendFingerprint.identity(senderId, conversationId, clientMsgId)` for the idempotency-key hash used by `RedisKeys.messageSendInbox(identityHash)`.
+   - `MessageSendFingerprint.payload(msg)` computes the payload fingerprint. `deterministicServerMsgId(senderId, conversationId, clientMsgId)` derives a stable ID.
    - **Separate static options from dynamic policy:** only normalized client-static options contribute to the fingerprint. A dynamic `needOfflinePush` rewrite during permission checking does not change retry identity.
 
-### 3.2 Single Idempotency Adjudication and `serverMsgId` Semantics
+### 3.2 `serverMsgId` / `payloadFingerprint`
 
-The send pipeline no longer maintains per-message Redis `send-inbox` leases; idempotency and conflict adjudication converge on deterministic IDs and the history store's unique index:
+The primary key of `im_message_id_mapping` is `(conversation_id, sender_id, client_msg_id)`. A deterministic `serverMsgId` identifies the message. `payloadFingerprint` checks whether a retry carries the same content.
 
-| Concept | What it is | Problem it solves | Lifetime |
-| --- | --- | --- | --- |
-| **`serverMsgId`** | A globally unique server ID deterministically generated from `senderId + conversationId + clientMsgId` | Identifies the message for cross-client deduplication and history lookup | **Permanent** (`im_message_idempotency` / `MessageIdMapping` retained in the history store) |
-| **`im_message_idempotency`** | History-store table uniquely keyed by `(conversationId, senderId, clientMsgId)` with `payloadFingerprint` | Sole adjudicator for “same ID and same content reuses original `seq`; same ID and different content returns `CONFLICT`” | **Permanent** (committed atomically inside `commitBatch`) |
+### 3.3 Gateway and server retries
 
-### 3.3 Durable Replay Recovery and Two-Level Fallback
+- `postoffice` uses `forGateway` without reading history. A retry can reach `ingress` again. The history transaction in `postmaster` reuses a committed mapping without allocating a second sequence.
+- The `forDurableRecovery` path in `postmaster` can check mappings before publication. Changed content for the same identity can return `IDEMPOTENCY_CONFLICT` immediately. The consumer isolates conflicts from gateway submissions.
 
-After removing gateway `send-inbox`, **all replays and conflicts converge through optional DB interception at ingress plus sole history-transaction adjudication downstream**:
+### 3.4 Permission checks and publication
 
-1. **Synchronous ingress recovery (`postmaster` · `MessageSenderImpl`):**
-   `postmaster` holds `MessageHistoryRepository` in the same process. After `claim` returns `CLAIMED`, it calls `tryRecoverFromDurableMapping` without another network hop:
-   - Look up persisted `MessageIdMapping` by `(conversationId, senderId, clientMsgId)` and compare `payloadFingerprint` (for old history records without a fingerprint, read `MessageSlot` and compare the payload).
-   - **Fingerprint matches:** restore the original `serverMsgId` and `sendTime`, backfill Redis with `markAccepted`, return success, and do not write `INGRESS` again.
-   - **Fingerprint conflicts:** release the current `ownerToken` lease and synchronously return `IDEMPOTENCY_CONFLICT`.
-2. **Gateway has no DB dependency; downstream is the final fallback (`postoffice` · `GatewayMessageSender`):**
-   `postoffice` has no database dependency and **always passes `null` to skip `tryRecoverFromDurableMapping`**. `all-in-one` also passes `null`, ensuring local integration and production standalone deployment use the same code path and do not mask the real downstream fallback:
-   - **Why not add a lookup RPC at the gateway:** a synchronous Dubbo lookup of a history mapping is forbidden on the send hot path. It would make every normal first-send pay cross-process lookup latency to handle rare long-horizon replays.
-   - **How final consistency is guaranteed:** even when ingress skips the lookup, `MessageSendFingerprint.deterministicServerMsgId(senderId, canonicalConversationId, clientMsgId)` derives the same `serverMsgId`. After the message enters `INGRESS`, downstream `postmaster`'s `IngressEventListener` makes the authoritative decision inside the same history transaction as `MessageHistoryRepository.commitBatch`, using the business triple and `payloadFingerprint`:
-     - **Replay with the same content:** reuse the committed `seq`, `serverMsgId`, and `sendTime`; **do not allocate a sequence again or create another visible message**.
-     - **Tampering with different content:** throw `HistoryIdentityConflictException`. `IngressEventListener` reduces the batch and isolates the bad message precisely to `.DLT`; **the original is not overwritten and normal messages in the same batch are not affected**.
+1. `prepareExecutor` offloads preparation from ordered gateway threads. Content or permission failures can end the request immediately.
+2. Direct chat checks include relationships, blocks and receive options. Group send permission is independent of recipient checks during fanout.
+3. The gateway reports acceptance after `QueueAdapter.sendAsync` completes. If the ACK is missing, retry with the original `clientMsgId` and content.
+4. **Group rejection after acceptance**. When the consumer rejects a send, `IngressSendRejectionNotifier` attempts to cache the rejection and notify the sender. Query `send-status` after reconnect. If neither history nor rejection evidence is found, keep the item `PENDING`.
 
-| Replay after Redis inbox expiry | `GatewayMessageSender` (`postoffice`, `historyRepo = null`) | `MessageSenderImpl` (`postmaster`, injected `historyRepo`) |
-| --- | --- | --- |
-| **Same `clientMsgId` + same content** | Gateway returns the same deterministic `serverMsgId` (`acceptedAt` is the current attempt's time) and publishes one more `INGRESS`; downstream `postmaster` deduplicates in its transaction without allocating another sequence | Ingress lookup hits and returns the original `serverMsgId` and `acceptedAt` directly, without re-enqueueing |
-| **Same `clientMsgId` + changed content (different fingerprint)** | Gateway first returns `ACCEPTED`; downstream `postmaster` detects the fingerprint conflict in the history transaction and isolates it to `.DLT` | Ingress lookup detects the fingerprint conflict, releases the lease, and returns `IDEMPOTENCY_CONFLICT` synchronously |
-| **History and sequence consistency** | **Consistent** (uniquely adjudicated by the `postmaster` `commitBatch` history transaction) | **Consistent** (ingress interception plus downstream transaction guarantee) |
-
-### 3.5 Permission Checks and Inline Offline-Push Optimization (Save a Second Redis RTT)
-
-When `claim.effectiveOfflinePush()` is empty (first attempt, not lease recovery):
-
-1. **Content filter:** if a `MessageContentFilter` is configured, evaluate the content first. If blocked, immediately `release` the lease and return `MSG_CONTENT_BLOCKED`.
-2. **Aggregated permission checks:**
-   - **Group chat (`ChatType.GROUP`):** call `GroupMessageSendPermissionService.check` to check group existence and status (dissolved/banned), membership, and mute status. On failure, release the lease and map to the corresponding `ErrorCode`.
-   - **Private chat (`ChatType.PRIVATE`):** for non-system notifications, call `MessageSendPermissionService.check` to check friends, block lists, and do-not-disturb; it may rewrite `options.needOfflinePush`.
-3. **Inline policy optimization (`inlineOfflinePushSupported`):**
-
-```mermaid
-flowchart TD
-    C["1. First claimLua<br/>write default defaultOfflinePush (usually true)<br/>set offlinePushBound = 0, return null"] --> P["2. Run content filter and permission checks<br/>(recipient do-not-disturb may change needOfflinePush to false)"]
-    P --> CHK{"resolvedOfflinePush == defaultOfflinePush ?"}
-    CHK -->|"Yes (most normal messages)"| FAST["Skip the second Redis Lua call!<br/>Reuse resolvedOfflinePush directly<br/>Redis's preset value is already correct"]
-    CHK -->|"No (for example, do-not-disturb changes it to false)"| BIND["Run a second bindOfflinePushLua call<br/>check ownerToken fencing<br/>overwrite offlinePush and set offlinePushBound = 1"]
-```
-
-**Optimization rationale and constraints:**
-- **Remove the second RTT from the common path:** without a preset in `claim`, every message would need another `bindEffectiveOfflinePush` Redis Lua round trip after permission checks, doubling Redis QPS and per-message latency under high concurrency.
-- **No second Redis RTT:** without `send-inbox`, permission check results travel directly in memory to `INGRESS` publication with zero per-message Redis interaction on the normal path.
-- **Validate the `offlinePushBound` state bit:** the preset in `claim` has not yet passed permission checks, so the bit is `0`. If a request crashes before permission checks and a retry takes over after lease expiry, `claimLua` sees `offlinePushBound == 0` and still returns `null`, forcing the new owner to recompute permissions. This prevents an unchecked default from taking effect. Lease recovery reuses a policy directly only after `bindOfflinePushLua` explicitly writes it and sets `offlinePushBound = 1`.
-- **Keep static and dynamic fields orthogonal:** a recipient may change do-not-disturb during a retry window. Removing `needOfflinePush` from the static payload fingerprint prevents a valid retry from being misclassified as `IDEMPOTENCY_CONFLICT`.
-
-### 3.6 Fully Asynchronous Three-Stage Flow and Broker ACK Finalization
-
-On the `postoffice` gateway, `GatewayMessageSender.sendMessageAsync` calls `MessageSendPipeline.sendMessageAsync(req, prepareExecutor)`. After removing `send-inbox`, `completionExecutor` is no longer used and each send runs in two async stages:
-
-```mermaid
-flowchart LR
-    A["Gateway shard thread<br/>(BusinessMessageExecutor)"] -->|"1. Offload preparation"| B["Prepare stage<br/>(postoffice-send-prepare-*)<br/>Redis claim + permission checks"]
-    B -->|"2. Non-blocking write"| C["MQ IO stage<br/>(QueueAdapter.sendAsync)<br/>write INGRESS and await Broker ACK"]
-    C -->|"3. Zero-blocking inline callback"| D["Channel EventLoop<br/>build and write ACK / ERROR"]
-    D -->|"switch back with inEventLoop"| E["Netty EventLoop<br/>write CHAT_SEND_ACK / ERROR"]
-```
-
-**Blocking boundaries between the three stages:**
-1. **Offload `Prepare` to `prepareExecutor`:** one gateway shard thread serves multiple connections. Synchronously waiting for Redis `claim` and `postbook` permission RPCs on the shard thread can cause head-of-line blocking across connections after a brief 50 ms downstream stall.
-2. **Inline zero-blocking Broker ACK callback:** After removing `send-inbox`, the `QueueAdapter.sendAsync` callback performs no blocking Redis `markAccepted` / `release` I/O; it constructs the response inline and dispatches back to the channel EventLoop, eliminating the completion-pool `AbortPolicy` rejection window.
-3. **Call `markAccepted` only after Broker ACK:** if the request is marked `accepted` immediately after claim or before sending, an MQ write failure or gateway crash would make a client retry hit `ACCEPTED` and receive success while the message is silently lost. Therefore wait for Broker ACK, then call `markAccepted`; on failure, precisely release the lease with `releaseAfterFailure(inboxKey, ownerToken, failure)` and preserve the original fault with `addSuppressed`.
-4. **Post-ACK group rejection convergence:** the gateway allows a short-TTL L1 cache for positive group send permissions (`15s` default in clusters). If the sender is kicked or muted within that cache window so the message receives `CHAT_SEND_BROKER_ACCEPTED` but fails authoritative `postmaster` permission re-checking, `IngressEventListener` uses `IngressSendRejectionNotifier` to persist `ControlEventType=7 (MESSAGE_SEND_REJECTED)` and best-effort push `CHAT_RECV(content_type=7004)` online, converging the sender's state from `broker_accepted` to `failed` (with offline catch-up via `/api/im/conversations/control-events`). Legitimate replays with an already committed history mapping never trigger false rejections.
-
-### 3.7 Lease Failure Scenarios and Recovery Flow
+### 3.5 Disconnect after acceptance
 
 ```mermaid
 sequenceDiagram
-    participant A as Request A (arrives first, gets ownerToken=T1)
-    participant B as Request B (retry after timeout, gets ownerToken=T2)
-    participant R as Zero per-message Redis claim
-    participant MQ as INGRESS Queue
-    participant DB as MessageHistoryRepository
-
-    A->>R: claim(inboxKey, T1)
-    R-->>A: CLAIMED (lease TTL set)
-    Note over A: Downstream permission RPC stalls beyond lease TTL
-    B->>R: claim(inboxKey, T2)
-    R-->>B: CLAIMED (lease expired<br/>T2 takes over<br/>previously bound policy is returned if present)
-    Note over A: A wakes up and publish or validation fails
-    A->>R: release(inboxKey, T1)
-    R-->>A: Release rejected (ownerToken does not match T2<br/>fencing applies!)
-    B->>MQ: publishAsync
-    MQ-->>B: Broker ACK
-    B->>R: markAccepted(inboxKey, serverMsgId)
+    participant S as Sender
+    participant G as postoffice
+    participant M as postmaster
+    participant D as postdesk
+    S->>G: CHAT_SEND
+    G-->>S: CHAT_SEND_ACK
+    Note over S,G: Connection lost
+    alt History committed
+        M->>M: Store mapping and sequence
+    else Group permission denied
+        M->>M: Record rejection in sender hash
+    end
+    S->>D: POST send-status
+    D->>M: Check history and rejection records
+    M-->>D: COMMITTED / REJECTED / PENDING
+    D-->>S: Results by clientMsgId
 ```
 
-| Failure scenario | Cause | Safe resolution |
-| --- | --- | --- |
-| **A delayed old request wakes and deletes a new request's lease** | Request A stalls in an RPC or GC longer than the lease TTL, while request B takes over with `ownerToken=T2` | Both `release` and `bindEffectiveOfflinePush` validate the `ownerToken`; T1 cannot overwrite or release T2's lease |
-| **Recipient changes do-not-disturb during lease recovery** | Request A binds `effectiveOfflinePush=true` but fails during MQ; after lease expiry request B takes over | `claim` returns non-null `effectiveOfflinePush=true`; the pipeline skips filter/permission recomputation and rebinding, keeping the policy stable for this message |
-| **Process crashes** | `postoffice` is killed with `kill -9` or loses power | No per-message Redis lease lingers; client retries remain idempotent via deterministic `serverMsgId` and history-store `im_message_idempotency` |
-| **MQ publish and Redis `release` both fail** | MQ and Redis have simultaneous network jitter | `releaseAfterFailure` catches the release error and attaches it to the original exception with `addSuppressed`, so **cleanup infrastructure failure does not hide the original business/MQ error**; the lease expires by TTL |
-| **Broker ACK succeeds but `markAccepted` fails** | The message is in the queue, but the connection drops while writing the Redis terminal state | Downstream `postmaster` consumes `INGRESS` and persists `MessageIdMapping`. On retry, even if Redis expiry returns `CLAIMED`, the `postmaster` entry point recovers in `tryRecoverFromDurableMapping`; the `postoffice` entry point deterministically generates the same `serverMsgId` and downstream `postmaster` deduplicates the business triple in its `commitBatch` transaction, so neither path allocates another sequence |
+Only `COMMITTED` confirms a history commit. `PENDING` can mean that processing is incomplete or a rejection record has expired or is unavailable.
 
 ## Related Documentation
 
