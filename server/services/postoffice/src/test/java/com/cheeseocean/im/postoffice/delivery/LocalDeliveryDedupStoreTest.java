@@ -278,6 +278,25 @@ class LocalDeliveryDedupStoreTest {
         }
     }
 
+    @Test
+    void lateCommitAfterEvictConnectionMustNotRecreateDeliveredRing() {
+        AtomicLong now = new AtomicLong(1_000L);
+        LocalDeliveryDedupStore store = new LocalDeliveryDedupStore(600, 30, 16, now::get);
+
+        DeliveryDedupStore.Claim inFlight = store.claim("d-late", "u-1", "conn-gone");
+        assertThat(inFlight.status()).isEqualTo(DeliveryDedupStore.ClaimStatus.ACQUIRED);
+        assertThat(store.deliveredConnectionCount()).isEqualTo(1);
+
+        // 连接断开后摘除 ring，随后晚到的写完成回调不得在 deliveredByConn 中重建残留条目。
+        store.evictConnection("conn-gone");
+        assertThat(store.deliveredConnectionCount()).isZero();
+
+        assertThat(store.commit(inFlight)).isFalse();
+        assertThat(store.inFlightSize()).isZero();
+        assertThat(store.deliveredConnectionCount()).isZero();
+        assertThat(store.deliveredCount("conn-gone")).isZero();
+    }
+
     @SuppressWarnings("unchecked")
     private static <T> ObjectProvider<T> provider(T value) {
         ObjectProvider<T> provider = mock(ObjectProvider.class);

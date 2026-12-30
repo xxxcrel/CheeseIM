@@ -1,43 +1,50 @@
 package com.cheeseocean.im.postoffice.delivery;
 
+import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchPayload;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchResult;
 import com.cheeseocean.im.common.api.enums.DispatchResultCode;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
-import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
+import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
+import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
 import io.netty.channel.ChannelFuture;
+import io.netty.util.concurrent.ScheduledFuture;
 import org.apache.dubbo.config.annotation.DubboService;
+import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 在线消息投递入口实现（支持同步 RPC 降级与直连推流全异步下发）。
+ *
+ * <p>本地去重为纯进程内 O(1) 内存操作，ChannelFuture 完成监听内直接执行 commit/abort 收口。</p>
  *
  * @author xxxcrel
  */
 @DubboService(interfaceClass = OnlineDispatcher.class)
 public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
 
+    private static final Logger log = CommonLoggers.POSTOFFICE;
+
     private final ConnectionManager connectionManager;
-    private final DeliveryWriteFinalizer deliveryWriteFinalizer;
     private final long writeTimeoutMs;
 
     public OnlineDispatcherImpl(
             ConnectionManager connectionManager,
-            DeliveryWriteFinalizer deliveryWriteFinalizer,
             ServerProperties serverProperties) {
         this.connectionManager = connectionManager;
-        this.deliveryWriteFinalizer = deliveryWriteFinalizer;
         this.writeTimeoutMs = Math.max(1L, serverProperties.getDelivery().getWriteTimeoutMs());
     }
 
@@ -172,7 +179,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
         if (deliveryId == null && payload.getMsg() != null) {
             deliveryId = payload.getMsg().getServerMsgId();
         }
-        // 本地有界去重为纯进程内内存操作（零网络 I/O），已完成的 claim 直接在当前分片工作线程处理，避免额外线程切换。
+        // 本地有界去重为纯进程内内存操作（零网络 I/O），已完成的 claim 直接在当前线程处理。
         CompletableFuture<DeliveryDedupStore.Claim> claimFuture =
                 connectionManager.claimDeliveryAsync(deliveryId, userId, connectionId);
         if (claimFuture == null) {
@@ -183,9 +190,8 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             return handleClaimedDeliveryAsync(connection, payload, deliveryId, claimFuture.getNow(null));
         }
         final String resolvedDeliveryId = deliveryId;
-        return claimFuture.thenComposeAsync(
-                claim -> handleClaimedDeliveryAsync(connection, payload, resolvedDeliveryId, claim),
-                deliveryWriteFinalizer.completionExecutor());
+        return claimFuture.thenCompose(
+                claim -> handleClaimedDeliveryAsync(connection, payload, resolvedDeliveryId, claim));
     }
 
     private CompletableFuture<DispatchResult> handleClaimedDeliveryAsync(
@@ -226,7 +232,128 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
             abortAsyncSafe(claim);
             return CompletableFuture.completedFuture(result(connectionId, false, DispatchResultCode.SEND_FAILED));
         }
-        return deliveryWriteFinalizer.awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
+        return awaitAndFinalizeAsync(writeFuture, claim, connectionId, writeTimeoutMs);
+    }
+
+    private CompletableFuture<DispatchResult> awaitAndFinalizeAsync(
+            ChannelFuture writeFuture,
+            DeliveryDedupStore.Claim claim,
+            String connectionId,
+            long timeoutMs) {
+        CompletableFuture<DispatchResult> resultFuture = new CompletableFuture<>();
+        AtomicBoolean timedOut = new AtomicBoolean(false);
+        AtomicReference<ScheduledFuture<?>> timeoutTaskRef = new AtomicReference<>();
+
+        // 先注册写完成回调，再挂载超时任务，防止 EventLoop 关闭拒绝调度时泄漏在途 claim。
+        writeFuture.addListener(completed -> {
+            ScheduledFuture<?> scheduled = timeoutTaskRef.get();
+            if (scheduled != null) {
+                scheduled.cancel(false);
+            }
+            boolean lateSettlement = !timedOut.compareAndSet(false, true);
+            finalizeWriteOutcome(writeFuture, claim, connectionId, lateSettlement, resultFuture);
+        });
+
+        if (!writeFuture.isDone()) {
+            try {
+                ScheduledFuture<?> timeoutTask = writeFuture.channel().eventLoop().schedule(() -> {
+                    if (timedOut.compareAndSet(false, true)) {
+                        resultFuture.complete(result(connectionId, false, DispatchResultCode.WRITE_PENDING));
+                    }
+                }, Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+                timeoutTaskRef.set(timeoutTask);
+                if (writeFuture.isDone()) {
+                    timeoutTask.cancel(false);
+                }
+            } catch (RejectedExecutionException rejected) {
+                log.debug("event=delivery_timeout_schedule_rejected connectionId={} key={}",
+                        connectionId, claim.key());
+            }
+        }
+        return resultFuture;
+    }
+
+    private void finalizeWriteOutcome(
+            ChannelFuture writeFuture,
+            DeliveryDedupStore.Claim claim,
+            String connectionId,
+            boolean lateSettlement,
+            CompletableFuture<DispatchResult> resultFuture) {
+        try {
+            if (writeFuture.isSuccess()) {
+                CompletableFuture<Boolean> commitFuture = connectionManager.commitDeliveryAsync(claim);
+                if (commitFuture != null) {
+                    commitFuture.whenComplete((committed, throwable) -> {
+                        boolean ok = throwable == null && Boolean.TRUE.equals(committed);
+                        if (lateSettlement) {
+                            if (!ok) {
+                                log.error("event=delivery_delayed_commit_failed key={}", claim.key());
+                            }
+                            return;
+                        }
+                        resultFuture.complete(ok
+                                ? result(connectionId, true, DispatchResultCode.OK)
+                                : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
+                    });
+                    return;
+                }
+                if (lateSettlement) {
+                    if (!connectionManager.commitDelivery(claim)) {
+                        log.error("event=delivery_delayed_commit_failed key={}", claim.key());
+                    }
+                    return;
+                }
+                resultFuture.complete(connectionManager.commitDelivery(claim)
+                        ? result(connectionId, true, DispatchResultCode.OK)
+                        : result(connectionId, false, DispatchResultCode.DEDUP_COMMIT_FAILED));
+                return;
+            }
+            CompletableFuture<Boolean> abortFuture = connectionManager.abortDeliveryAsync(claim);
+            if (abortFuture != null) {
+                abortFuture.whenComplete((aborted, throwable) -> {
+                    if (lateSettlement) {
+                        if (throwable != null || !Boolean.TRUE.equals(aborted)) {
+                            log.warn("event=delivery_delayed_abort_failed key={}", claim.key());
+                        }
+                        return;
+                    }
+                    resultFuture.complete(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+                });
+                return;
+            }
+            if (lateSettlement) {
+                if (!connectionManager.abortDelivery(claim)) {
+                    log.warn("event=delivery_delayed_abort_failed key={}", claim.key());
+                }
+                return;
+            }
+            connectionManager.abortDelivery(claim);
+            resultFuture.complete(result(connectionId, false, DispatchResultCode.SEND_FAILED));
+        } catch (RuntimeException exception) {
+            log.error("event=delivery_finalize_exception key={}", claim.key(), exception);
+            if (!lateSettlement) {
+                resultFuture.complete(result(connectionId, false,
+                        writeFuture.isSuccess() ? DispatchResultCode.DEDUP_COMMIT_FAILED : DispatchResultCode.SEND_FAILED));
+            }
+        }
+    }
+
+    private void finalizeWhenComplete(ChannelFuture writeFuture, DeliveryDedupStore.Claim claim) {
+        writeFuture.addListener(completed -> {
+            try {
+                if (writeFuture.isSuccess()) {
+                    if (!connectionManager.commitDelivery(claim)) {
+                        log.error("event=delivery_delayed_commit_failed key={}", claim.key());
+                    }
+                    return;
+                }
+                if (!connectionManager.abortDelivery(claim)) {
+                    log.warn("event=delivery_delayed_abort_failed key={}", claim.key());
+                }
+            } catch (RuntimeException exception) {
+                log.error("event=delivery_finalize_exception key={}", claim.key(), exception);
+            }
+        });
     }
 
     private CompletableFuture<Boolean> commitAsyncSafe(DeliveryDedupStore.Claim claim) {
@@ -277,7 +404,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
                 || (remainingNanos <= 0L && !writeFuture.isDone())
                 || (!writeFuture.isDone()
                 && !writeFuture.awaitUninterruptibly(remainingNanos, TimeUnit.NANOSECONDS))) {
-            deliveryWriteFinalizer.finalizeWhenComplete(writeFuture, claim);
+            finalizeWhenComplete(writeFuture, claim);
             return result(connectionId, false, DispatchResultCode.WRITE_PENDING);
         }
         if (writeFuture.isSuccess()) {

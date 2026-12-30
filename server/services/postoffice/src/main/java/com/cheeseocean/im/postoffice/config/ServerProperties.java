@@ -130,19 +130,10 @@ public class ServerProperties {
         }
     }
 
-    /** 在线投递等待 ChannelFuture 与延迟终态收口的有界资源配置。 */
+    /** 在线投递等待 ChannelFuture 的超时配置。 */
     @Data
     public static class DeliveryConfig {
         private long writeTimeoutMs = 100L;
-        /** <=0 时按 CPU 核数 * 2（至少 8）自动取值，支撑全异步下发后的并发去重 commit/abort。 */
-        private int completionThreads = 0;
-        private int completionQueueCapacity = 50_000;
-
-        public int getActualCompletionThreads() {
-            return completionThreads <= 0
-                    ? Math.max(8, Runtime.getRuntime().availableProcessors() * 2)
-                    : completionThreads;
-        }
     }
 
     /**

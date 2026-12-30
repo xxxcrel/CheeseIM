@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -71,15 +72,16 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         long now = clockMillis.getAsLong();
         String normalizedConnId = normalizeConnectionId(connectionId);
         String key = buildKey(deliveryId, userId, normalizedConnId);
+        ConnectionDeliveredRing ring = getOrCreateActiveRing(normalizedConnId);
 
-        if (isDelivered(normalizedConnId, key, now)) {
+        if (ring.containsValid(key, now)) {
             ImMetrics.dedup("delivered");
             return Claim.status(ClaimStatus.DELIVERED);
         }
 
         AtomicReference<Claim> outcome = new AtomicReference<>();
         inFlight.compute(key, (k, existing) -> {
-            if (isDelivered(normalizedConnId, k, now)) {
+            if (ring.containsValid(k, now)) {
                 outcome.set(Claim.status(ClaimStatus.DELIVERED));
                 return existing != null && existing.expiresAtMillis() > now ? existing : null;
             }
@@ -89,7 +91,7 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
             }
             String token = UUID.randomUUID().toString();
             outcome.set(Claim.acquired(k, token));
-            return new InFlightEntry(normalizedConnId, token, now + claimTtlMs);
+            return new InFlightEntry(normalizedConnId, token, now + claimTtlMs, ring);
         });
 
         Claim claim = outcome.get();
@@ -107,9 +109,10 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         AtomicBoolean committed = new AtomicBoolean(false);
         inFlight.computeIfPresent(claim.key(), (k, existing) -> {
             if (claim.token().equals(existing.token())) {
-                // 先写入 deliveredByConn 再移除 inFlight，消除 commit 窗口内并发 claim 漏重。
-                recordDelivered(existing.connectionId(), k, now + deliveredTtlMs);
-                committed.set(true);
+                // 仅当连接所属环未被 evictConnection 摘除时写入 deliveredByConn，防止断连后晚到回调重建残留。
+                if (existing.ring().putIfActive(k, now + deliveredTtlMs)) {
+                    committed.set(true);
+                }
                 return null;
             }
             return existing;
@@ -139,7 +142,10 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         if (connectionId == null || connectionId.isEmpty()) {
             return;
         }
-        deliveredByConn.remove(connectionId);
+        ConnectionDeliveredRing removed = deliveredByConn.remove(connectionId);
+        if (removed != null) {
+            removed.markEvicted();
+        }
     }
 
     @Override
@@ -170,19 +176,15 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         return ring == null ? 0 : ring.size();
     }
 
-    private boolean isDelivered(String normalizedConnId, String dedupKey, long nowMillis) {
-        ConnectionDeliveredRing ring = deliveredByConn.get(normalizedConnId);
-        return ring != null && ring.containsValid(dedupKey, nowMillis);
-    }
-
-    private void recordDelivered(String normalizedConnId, String dedupKey, long expiresAtMillis) {
-        deliveredByConn.compute(normalizedConnId, (connId, existing) -> {
-            ConnectionDeliveredRing ring = existing != null
-                    ? existing
-                    : new ConnectionDeliveredRing(perConnectionMaxEntries);
-            ring.put(dedupKey, expiresAtMillis);
-            return ring;
-        });
+    private ConnectionDeliveredRing getOrCreateActiveRing(String normalizedConnId) {
+        while (true) {
+            ConnectionDeliveredRing ring = deliveredByConn.computeIfAbsent(
+                    normalizedConnId, ignored -> new ConnectionDeliveredRing(perConnectionMaxEntries));
+            if (!ring.isEvicted()) {
+                return ring;
+            }
+            deliveredByConn.remove(normalizedConnId, ring);
+        }
     }
 
     private static String normalizeConnectionId(String connectionId) {
@@ -193,7 +195,11 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         return deliveryId + KEY_SEPARATOR + userId + KEY_SEPARATOR + normalizedConnId;
     }
 
-    private record InFlightEntry(String connectionId, String token, long expiresAtMillis) {
+    private record InFlightEntry(
+            String connectionId,
+            String token,
+            long expiresAtMillis,
+            ConnectionDeliveredRing ring) {
     }
 
     private record DeliveredSlot(String dedupKey, long expiresAtMillis) {
@@ -210,13 +216,29 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
         private final Map<String, DeliveredSlot> index;
         private int head;
         private int count;
+        private volatile boolean evicted;
 
         private ConnectionDeliveredRing(int capacity) {
             this.ring = new DeliveredSlot[capacity];
             this.index = new HashMap<>(Math.min(capacity * 2, 512));
         }
 
+        boolean isEvicted() {
+            return evicted;
+        }
+
+        synchronized void markEvicted() {
+            this.evicted = true;
+            Arrays.fill(ring, null);
+            index.clear();
+            head = 0;
+            count = 0;
+        }
+
         synchronized boolean containsValid(String dedupKey, long nowMillis) {
+            if (evicted) {
+                return false;
+            }
             DeliveredSlot slot = index.get(dedupKey);
             if (slot == null) {
                 return false;
@@ -228,6 +250,14 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
             return true;
         }
 
+        synchronized boolean putIfActive(String dedupKey, long expiresAtMillis) {
+            if (evicted) {
+                return false;
+            }
+            put(dedupKey, expiresAtMillis);
+            return true;
+        }
+
         synchronized void put(String dedupKey, long expiresAtMillis) {
             DeliveredSlot fresh = new DeliveredSlot(dedupKey, expiresAtMillis);
             if (count < ring.length) {
@@ -235,10 +265,10 @@ public class LocalDeliveryDedupStore implements DeliveryDedupStore {
                 ring[writeIdx] = fresh;
                 count++;
             } else {
-                DeliveredSlot evicted = ring[head];
-                if (evicted != null) {
+                DeliveredSlot evictedSlot = ring[head];
+                if (evictedSlot != null) {
                     // 仅当哈希索引仍指向该最老槽位时移除，避免误删同键较新覆写记录。
-                    index.remove(evicted.dedupKey(), evicted);
+                    index.remove(evictedSlot.dedupKey(), evictedSlot);
                 }
                 ring[head] = fresh;
                 head = (head + 1) % ring.length;

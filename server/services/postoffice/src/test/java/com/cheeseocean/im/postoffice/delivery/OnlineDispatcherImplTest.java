@@ -144,6 +144,42 @@ class OnlineDispatcherImplTest {
     }
 
     @Test
+    void dispatchAsyncShouldStillSettleClaimWhenTimeoutSchedulingIsRejected() throws Exception {
+        ConnectionManager connectionManager = mock(ConnectionManager.class);
+        io.netty.channel.Channel channel = mock(io.netty.channel.Channel.class);
+        io.netty.channel.EventLoop eventLoop = mock(io.netty.channel.EventLoop.class);
+        io.netty.channel.ChannelPromise writePromise = new io.netty.channel.DefaultChannelPromise(channel);
+        when(channel.eventLoop()).thenReturn(eventLoop);
+        when(eventLoop.inEventLoop()).thenReturn(true);
+        when(eventLoop.schedule(any(Runnable.class), any(Long.class), any(TimeUnit.class)))
+                .thenThrow(new java.util.concurrent.RejectedExecutionException("event loop shutting down"));
+
+        UserConnection connection = new UserConnection("conn-rl", "userB", 1, channel);
+        connection.markAuthenticated();
+        when(connectionManager.getConnection("conn-rl")).thenReturn(connection);
+        DeliveryDedupStore.Claim claim = DeliveryDedupStore.Claim.acquired("srv-rl\0userB\0conn-rl", "tok-1");
+        when(connectionManager.claimDeliveryAsync(any(), eq("userB"), eq("conn-rl")))
+                .thenReturn(CompletableFuture.completedFuture(claim));
+        when(connectionManager.writeMessageToConnection(eq(connection), any())).thenReturn(writePromise);
+        when(connectionManager.commitDeliveryAsync(claim)).thenReturn(CompletableFuture.completedFuture(true));
+
+        OnlineDispatcherImpl service = dispatcher(connectionManager);
+        DispatchMessageReq req = new DispatchMessageReq();
+        req.setUserId("userB");
+        req.setConnectionIds(List.of("conn-rl"));
+        req.setPayload(payload("srv-rl", "hello"));
+
+        CompletableFuture<com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp> respFuture =
+                service.dispatchMessageAsync(req);
+
+        writePromise.setSuccess();
+        var resp = respFuture.get(3, TimeUnit.SECONDS);
+        assertEquals(1, resp.getResults().size());
+        assertEquals("OK", resp.getResults().get(0).getCode());
+        verify(connectionManager, timeout(1_000)).commitDeliveryAsync(claim);
+    }
+
+    @Test
     void dispatchShouldReturnFailureWhenRequestedConnectionIsMissing() {
         ConnectionManager connectionManager = connectionManager();
 
@@ -262,6 +298,43 @@ class OnlineDispatcherImplTest {
         verify(manager).commitDeliveryAsync(claim);
     }
 
+    @Test
+    void dispatchMessageAsyncShouldReturnWritePendingOnTimeoutAndCommitOnLateSettlement() throws Exception {
+        ConnectionManager manager = mock(ConnectionManager.class);
+        EmbeddedChannel channel = new EmbeddedChannel();
+        UserConnection connection = new UserConnection("conn-late-1", "userB", 1, channel);
+        when(manager.getConnection("conn-late-1")).thenReturn(connection);
+        DeliveryDedupStore.Claim claim = DeliveryDedupStore.Claim.acquired("key-late", "token-late");
+        when(manager.claimDeliveryAsync("srv-late", "userB", "conn-late-1"))
+                .thenReturn(CompletableFuture.completedFuture(claim));
+        ChannelPromise promise = channel.newPromise();
+        when(manager.writeMessageToConnection(eq(connection), any(ServerEnvelope.class))).thenReturn(promise);
+        when(manager.commitDeliveryAsync(claim)).thenReturn(null);
+        when(manager.commitDelivery(claim)).thenReturn(true);
+
+        ServerProperties properties = new ServerProperties();
+        properties.getDelivery().setWriteTimeoutMs(10L);
+        OnlineDispatcherImpl dispatcher = new OnlineDispatcherImpl(manager, properties);
+
+        DispatchMessageReq request = new DispatchMessageReq();
+        request.setUserId("userB");
+        request.setConnectionIds(List.of("conn-late-1"));
+        request.setPayload(payload("srv-late", "hello-late"));
+
+        var future = dispatcher.dispatchMessageAsync(request);
+        assertFalse(future.isDone());
+        Thread.sleep(30L);
+        channel.runScheduledPendingTasks();
+
+        var resp = future.get(2, TimeUnit.SECONDS);
+        assertEquals(1, resp.getResults().size());
+        assertFalse(resp.getResults().get(0).isSuccess());
+        assertEquals("WRITE_PENDING", resp.getResults().get(0).getCode());
+
+        promise.setSuccess();
+        verify(manager, timeout(1_000)).commitDelivery(claim);
+    }
+
     private static ConnectionManager connectionManager() {
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
                 "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
@@ -271,10 +344,7 @@ class OnlineDispatcherImplTest {
 
     private static OnlineDispatcherImpl dispatcher(ConnectionManager connectionManager) {
         ServerProperties properties = new ServerProperties();
-        return new OnlineDispatcherImpl(
-                connectionManager,
-                new DeliveryWriteFinalizer(connectionManager, properties),
-                properties);
+        return new OnlineDispatcherImpl(connectionManager, properties);
     }
 
     private static <T> ObjectProvider<T> emptyProvider() {

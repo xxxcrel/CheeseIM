@@ -59,8 +59,6 @@ cheeseim:
       max-entries: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_MAX_ENTRIES:100000}
     delivery:
       write-timeout-ms: ${CHEESEIM_POSTOFFICE_DELIVERY_WRITE_TIMEOUT_MS:100}
-      completion-threads: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_THREADS:0}
-      completion-queue-capacity: ${CHEESEIM_POSTOFFICE_DELIVERY_COMPLETION_QUEUE_CAPACITY:50000}
     session-validation:
       # 主动撤销走 kickoff；该周期只用于丢通知兜底，过小会把每次客户端心跳放大为 RPC。
       interval-ms: ${CHEESEIM_POSTOFFICE_SESSION_VALIDATION_INTERVAL_MS:300000}
