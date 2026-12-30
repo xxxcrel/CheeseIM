@@ -84,12 +84,6 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 4. **控制面与局部重连扰动**：占操作 ~2% 并发穿插消息撤回（`im_message_mutation` 与会话增量同步收敛）、加群/退群/踢人（`membership_version` fail-closed 与 ACK 后群拒收 `7004` 收敛）、媒体附件预签名元数据（`postdepot`）、深分页历史拉取与每分钟 2%–5% 连接重连增量同步。
 5. **统一门禁**：发送达成率 ≥ 99%、AUTH ≥ 99.9%、Broker ACK P99 ≤ 200ms、在线 E2E P99 ≤ 500ms、PostgreSQL 100% 双向守恒、`dup_seq=0`、群设备送达 `= 0`、零越权/零重复可见/Redis 零淘汰。
 
-## 历史压测与验收边界
-
-以下数据来自合并在线投递服务前的同机短压。各版本分开列示，不能用来验收当前六服务版本或多机容量。
-
-- §20.3　`G4_r10` 197–570ms、`G5_12` 113–565ms，均未通过 500ms 门禁。
-- §20.4　`G4_r10` 107–142ms、`G5_15` 93–146ms，通过。后者关闭已读，目标投递速率为 74,850 次/秒。
-- §20.5　`G4_r10` 189–495ms、`G4_8_r30` 120–215ms，通过。**`G4_r30` 为 550–14,500ms，FAIL**，即使 `1902` 为零仍超限。采样中 391/400 个状态线程等待单个共享 Lettuce 连接，多机生产容量待验证。
+## 参考文档
 
 - 权威源：`docs/OBSERVABILITY.md`、`server/docs/architecture/BENCHMARKS.md`、`server/perf/CAPACITY_PLAN.md`、`server/perf/README.md`

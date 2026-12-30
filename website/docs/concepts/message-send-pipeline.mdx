@@ -27,17 +27,17 @@ description: 网关与服务端发送入口、确定性身份、权限检查、�
 
 ```mermaid
 flowchart TD
-    A["Gateway or server send"] --> B["Normalize fields and derive identity"]
-    B --> C{"Durable mapping lookup enabled?"}
-    C -->|Yes| D{"Existing mapping?"}
-    D -->|Match| E["Recover committed result"]
-    D -->|Conflict| F["IDEMPOTENCY_CONFLICT"]
-    D -->|Missing| G["Filter content and check permission"]
-    C -->|No| G
-    G -->|Denied| H["Return error"]
-    G -->|Allowed| I["Apply push policy and publish ingress"]
-    I --> J["Broker acceptance"]
-    I --> K["postmaster · commitBatch"]
+    A["网关或服务端发送"] --> B["规范化字段并派生身份"]
+    B --> C{"是否启用持久化映射查询？"}
+    C -->|是| D{"已有幂等映射？"}
+    D -->|指纹一致| E["恢复已提交结果"]
+    D -->|指纹冲突| F["返回 IDEMPOTENCY_CONFLICT"]
+    D -->|不存在| G["内容过滤与权限校验"]
+    C -->|否| G
+    G -->|拒绝| H["返回错误"]
+    G -->|通过| I["应用推送策略并发布至 ingress"]
+    I --> J["Broker 受理回执"]
+    I --> K["postmaster · commitBatch 提交历史"]
 ```
 
 ## 3. 关键阶段设计细节
@@ -73,22 +73,22 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant S as Sender
+    participant S as 发送方
     participant G as postoffice
     participant M as postmaster
     participant D as postdesk
     S->>G: CHAT_SEND
     G-->>S: CHAT_SEND_ACK
-    Note over S,G: Connection lost
-    alt History committed
-        M->>M: Store mapping and sequence
-    else Group permission denied
-        M->>M: Record rejection in sender hash
+    Note over S,G: 连接断开
+    alt 历史提交成功
+        M->>M: 持久化幂等映射与 seq
+    else 群权限复核拒绝
+        M->>M: 在发送方 Hash 中记录拒收结果
     end
     S->>D: POST send-status
-    D->>M: Check history and rejection records
+    D->>M: 核对历史映射与拒收记录
     M-->>D: COMMITTED / REJECTED / PENDING
-    D-->>S: Results by clientMsgId
+    D-->>S: 按 clientMsgId 返回核对结果
 ```
 
 发送端只能把 `COMMITTED` 视为已提交。`PENDING` 可能来自仍在处理的请求，也可能来自过期或缺失的拒收记录。

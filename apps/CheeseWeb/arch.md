@@ -18,7 +18,7 @@ src/
 1. **建连与鉴权**：`CheeseWsClient` 连接 `/ws`（`binaryType = "arraybuffer"`），`onopen` 后立即发送 `CommandType.AUTH (10)` 携带 `ProtoAuthRequest{token}`；收到 `ProtoAuthResponse` 后进入 `connected` 状态，启动 25s 心跳（`CommandType.HEARTBEAT (20)`）并触发 `SyncEngine` 增量同步。
 2. **会话与消息同步**：
    - 会话列表优先走 `GET /api/im/conversations/sync/incremental`，同步合并 `GET /api/im/conversations/read-snapshots` 与 `GET /api/im/conversations/max-seqs`。
-   - 单聊读/送达高水位由 `GET /api/im/conversations/read-snapshots` 收敛；撤回通过会话 mutation 分页同步。`/control-events` 保留兼容空页，不承载离线控制状态。
+   - 单聊读/送达高水位由 `GET /api/im/conversations/read-snapshots` 收敛；撤回通过会话 mutation 分页同步；待确认发送通过 `POST /api/im/conversations/{conversationId}/send-status` 核对。
    - 消息历史按 `seq` 区间调用 `POST /api/im/conversations/sync/pull` 分页拉取。
 3. **消息发送与状态机**：
    - 本地先插入 `deliveryState = "sending"` 的乐观消息；经 WS 发送 `CommandType.CHAT_SEND (30)`。

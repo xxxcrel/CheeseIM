@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationMaxSeqPage;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
@@ -106,8 +105,7 @@ class P103ColdUnreadAndPaginationTest {
                 null,
                 null,
                 stateStore,
-                historyQuery,
-                mock(ReadStateService.class));
+                historyQuery);
 
         Map<String, ConversationReadSnapshot> snapshots = service.getConversationReadSnapshots("u1", convIds);
 
@@ -167,8 +165,7 @@ class P103ColdUnreadAndPaginationTest {
                 memberRepo,
                 null,
                 stateStore,
-                historyQuery,
-                mock(ReadStateService.class));
+                historyQuery);
 
         // 1. 全会话分页：按近期活跃优先（hot -> mid -> old-a -> old-b -> synthetic g:mega），每页 2 条。
         List<String> fullCollected = new ArrayList<>();
@@ -232,7 +229,7 @@ class P103ColdUnreadAndPaginationTest {
         ConversationVisibilityResolver resolver = ConversationVisibilityResolver.basic(
                 stateStore, mock(UserConversationSyncPointRepository.class));
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
-                conversationService, stateStore, mock(ReadStateService.class), resolver, 2000);
+                conversationService, stateStore, resolver, 2000);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "messageHistoryQueryService", historyQuery);
 
         SeqRangeRequest r1 = range(c1, 1L, 10L);

@@ -25,7 +25,6 @@ type MemoryStore struct {
 	tombstones          map[string]RevokeTombstone
 	mutationCursors     map[string]sdktypes.MessageMutationSyncCursor
 	conversationCursor  sdktypes.ConversationSyncCursor
-	controlCursor       int64
 }
 
 // NewMemoryStore 创建新的内存持久化实现。
@@ -384,12 +383,6 @@ func (s *MemoryStore) SetConversationCursor(cursor sdktypes.ConversationSyncCurs
 	return nil
 }
 
-func (s *MemoryStore) GetControlEventCursor() (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.controlCursor, nil
-}
-
 func (s *MemoryStore) GetMutationCursor(conversationID string) (sdktypes.MessageMutationSyncCursor, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -404,35 +397,6 @@ func (s *MemoryStore) SetMutationCursor(conversationID string, cursor sdktypes.M
 	defer s.mu.Unlock()
 	if prev, ok := s.mutationCursors[conversationID]; !ok || isMutationCursorAfter(cursor, prev) {
 		s.mutationCursors[conversationID] = cursor
-	}
-	return nil
-}
-
-func (s *MemoryStore) ApplyControlEventPage(
-	nextCursor int64,
-	reads []sdktypes.ReadUpdate,
-	deliveries []sdktypes.DeliveryUpdate,
-	revokes []sdktypes.RevokeUpdate,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, r := range reads {
-		s.updatePeerReadLocked(r.ConversationID, r.ReadSeq)
-	}
-	for _, d := range deliveries {
-		s.updatePeerDeliveredLocked(d.ConversationID, d.DeliveredSeq)
-	}
-	for _, rv := range revokes {
-		s.applyRevokeLocked(RevokeTombstone{
-			ConversationID:  rv.ConversationID,
-			ServerMsgID:     rv.ServerMsgID,
-			MutationVersion: rv.MutationVersion,
-			RevokedBy:       firstNonEmpty(rv.OperatorName, rv.OperatorUserID),
-			RevokedAt:       rv.RevokedAt,
-		})
-	}
-	if nextCursor > s.controlCursor {
-		s.controlCursor = nextCursor
 	}
 	return nil
 }

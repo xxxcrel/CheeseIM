@@ -95,7 +95,7 @@ if len(ranges) > 0 {
 
 ### 3. 撤回变更与待确认发送
 
-`SyncControlEvents` 仅返回兼容空页。已读与单聊送达查询 `read-snapshots`，撤回分页示例见[断线恢复](/docs/examples/offline-recovery)。
+已读与单聊送达查询 `read-snapshots`，撤回分页示例见[断线恢复](/docs/examples/offline-recovery)。
 
 Go `client` 提供 `SyncConversationMutations`，按 `(afterCreatedAt, afterMutationId)` 游标逐页拉取会话撤回 tombstone。`engine` 会在打开会话及重连同步时应用这些变更。`engine` 还会针对本地仍处于 `broker_accepted` 的发送调用 HTTP `POST /api/im/conversations/{conversationId}/send-status`，核对 `clientMsgId` 并将结果收敛为 `COMMITTED`、`REJECTED` 或继续等待的 `PENDING`。
 

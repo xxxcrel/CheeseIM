@@ -3,13 +3,11 @@ package com.cheeseocean.im.postbook.postbox;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ConversationSyncService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationMaxSeqPage;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
-import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
@@ -63,7 +61,6 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
 
     private final ConversationService conversationService;
     private final ConversationStateStore conversationStateStore;
-    private final ReadStateService readStateService;
     private final ConversationVisibilityResolver visibilityResolver;
     private final UserConversationSyncPointRepository syncPointRepository;
     private final int maxTotalPulledBytes;
@@ -75,13 +72,11 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     public ConversationSyncServiceImpl(
             ConversationService conversationService,
             ConversationStateStore conversationStateStore,
-            ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver,
             ObjectProvider<UserConversationSyncPointRepository> syncPointRepositoryProvider) {
         this(
                 conversationService,
                 conversationStateStore,
-                readStateService,
                 visibilityResolver,
                 syncPointRepositoryProvider == null ? null : syncPointRepositoryProvider.getIfAvailable(),
                 DEFAULT_MAX_TOTAL_PULLED_BYTES);
@@ -90,12 +85,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     ConversationSyncServiceImpl(
             ConversationService conversationService,
             ConversationStateStore conversationStateStore,
-            ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver) {
         this(
                 conversationService,
                 conversationStateStore,
-                readStateService,
                 visibilityResolver,
                 null,
                 DEFAULT_MAX_TOTAL_PULLED_BYTES);
@@ -104,13 +97,11 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     ConversationSyncServiceImpl(
             ConversationService conversationService,
             ConversationStateStore conversationStateStore,
-            ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver,
             int maxTotalPulledBytes) {
         this(
                 conversationService,
                 conversationStateStore,
-                readStateService,
                 visibilityResolver,
                 null,
                 maxTotalPulledBytes);
@@ -119,13 +110,11 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     ConversationSyncServiceImpl(
             ConversationService conversationService,
             ConversationStateStore conversationStateStore,
-            ReadStateService readStateService,
             ConversationVisibilityResolver visibilityResolver,
             UserConversationSyncPointRepository syncPointRepository,
             int maxTotalPulledBytes) {
         this.conversationService = conversationService;
         this.conversationStateStore = conversationStateStore;
-        this.readStateService = readStateService;
         this.visibilityResolver = visibilityResolver;
         this.syncPointRepository = syncPointRepository;
         this.maxTotalPulledBytes = Math.max(1024, maxTotalPulledBytes);
@@ -135,12 +124,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             ConversationService conversationService,
             UserConversationSyncPointRepository syncPointRepository,
             ConversationStateStore conversationStateStore,
-            MessageHistoryQueryService messageHistoryQueryService,
-            ReadStateService readStateService) {
+            MessageHistoryQueryService messageHistoryQueryService) {
         this(
                 conversationService,
                 conversationStateStore,
-                readStateService,
                 ConversationVisibilityResolver.basic(conversationStateStore, syncPointRepository),
                 syncPointRepository,
                 DEFAULT_MAX_TOTAL_PULLED_BYTES);
@@ -154,12 +141,10 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             GroupMemberRepository groupMemberRepository,
             GroupMemberEpochRepository groupMemberEpochRepository,
             ConversationStateStore conversationStateStore,
-            MessageHistoryQueryService messageHistoryQueryService,
-            ReadStateService readStateService) {
+            MessageHistoryQueryService messageHistoryQueryService) {
         this(
                 conversationService,
                 conversationStateStore,
-                readStateService,
                 new ConversationVisibilityResolver(
                         conversationStateStore,
                         syncPointRepository,
@@ -529,11 +514,6 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
     }
 
     private record ConversationPageSlice(List<String> conversationIds, String nextCursor, boolean hasMore) {
-    }
-
-    @Override
-    public ReadSeqUpdate ackReadSeq(String userId, String conversationId, long readSeq) {
-        return readStateService.acknowledge(userId, conversationId, readSeq);
     }
 
     private boolean isBlank(String value) {

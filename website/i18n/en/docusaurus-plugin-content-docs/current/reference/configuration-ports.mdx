@@ -32,7 +32,7 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 | `cheeseim.postoffice.business.auth-threads` / `auth-queue-capacity` | `64` / `8000` | Dedicated `authExecutor` concurrency and queue capacity cap |
 | `cheeseim.postoffice.business.status-threads` | `clamp(CPU * 4, 16, 128)` | Dedicated `statusExecutor` concurrency (auto-scaled by core count when set to default `0`) |
 | `cheeseim.postoffice.send-permission-cache.ttl-ms` | `15000` | Short-TTL L1 positive send-permission cache at the gateway (ms) |
-| `cheeseim.push-state.ttl-seconds` | `300` | Cluster Redis TTL for offline push state (s); `postoffice` online delivery deduplication moved in-process to `LocalDeliveryDedupStore` (zero Redis) |
+| `cheeseim.push-state.ttl-seconds` | `300` | Cluster Redis TTL for offline push state (s) |
 | `cheeseim.postoffice.login-lease.enforce` | `true` | Enforces login lease protection in cluster mode |
 | `CHEESEIM_NODE_ID` | Required for cluster gateways | `postoffice` uses a stable node ID supplied by Helm from the Pod name |
 | `cheeseim.delivery.group-fanout.batch-size` / `member-page-size` | `500` / `500` | Aligned with the 500-member regular group cap so all members take the single-page in-memory fast path |

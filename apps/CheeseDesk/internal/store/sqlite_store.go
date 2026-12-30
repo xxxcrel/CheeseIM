@@ -104,10 +104,9 @@ CREATE TABLE IF NOT EXISTS conversation_coverage (
 
 CREATE TABLE IF NOT EXISTS sync_state (
 	id                  INTEGER PRIMARY KEY CHECK (id = 1),
-	conversation_cursor TEXT NOT NULL DEFAULT '{}',
-	control_cursor      INTEGER NOT NULL DEFAULT 0
+	conversation_cursor TEXT NOT NULL DEFAULT '{}'
 );
-INSERT OR IGNORE INTO sync_state(id, conversation_cursor, control_cursor) VALUES (1, '{}', 0);
+INSERT OR IGNORE INTO sync_state(id, conversation_cursor) VALUES (1, '{}');
 `
 
 var (
@@ -765,62 +764,6 @@ func (s *SQLiteStore) SetConversationCursor(cursor sdktypes.ConversationSyncCurs
 	}
 	_, err = s.db.Exec(`UPDATE sync_state SET conversation_cursor = ? WHERE id = 1`, string(encoded))
 	return err
-}
-
-func (s *SQLiteStore) GetControlEventCursor() (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var cursor int64
-	if err := s.db.QueryRow(`SELECT control_cursor FROM sync_state WHERE id = 1`).Scan(&cursor); err != nil {
-		return 0, err
-	}
-	return cursor, nil
-}
-
-// ApplyControlEventPage 在单个 SQLite 事务内幂等应用控制事件页并推进 control_cursor。
-func (s *SQLiteStore) ApplyControlEventPage(
-	nextCursor int64,
-	reads []sdktypes.ReadUpdate,
-	deliveries []sdktypes.DeliveryUpdate,
-	revokes []sdktypes.RevokeUpdate,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	for _, r := range reads {
-		if err := s.updatePeerReadTx(tx, r.ConversationID, r.ReadSeq); err != nil {
-			return err
-		}
-	}
-	for _, d := range deliveries {
-		if err := s.updatePeerDeliveredTx(tx, d.ConversationID, d.DeliveredSeq); err != nil {
-			return err
-		}
-	}
-	for _, rv := range revokes {
-		revokedBy := rv.OperatorName
-		if revokedBy == "" {
-			revokedBy = rv.OperatorUserID
-		}
-		if _, _, err := s.applyRevokeTx(tx, engine.RevokeTombstone{
-			ConversationID:  rv.ConversationID,
-			ServerMsgID:     rv.ServerMsgID,
-			MutationVersion: rv.MutationVersion,
-			RevokedBy:       revokedBy,
-			RevokedAt:       rv.RevokedAt,
-		}); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(`UPDATE sync_state SET control_cursor = MAX(control_cursor, ?) WHERE id = 1`, nextCursor); err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 // SearchMessages 使用 FTS5（长词 trigram）及短词 LIKE 回退执行本地聊天记录搜索，自动排除已撤回消息。

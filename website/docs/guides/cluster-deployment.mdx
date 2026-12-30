@@ -23,7 +23,7 @@ description: 六服务集群的 PostgreSQL、Kafka、Redis、Consul 与 Helm 配
 
 默认分区契约：
 - `ingress` / `group-fanout` / `offlinepush`：默认 **64** 分区（`.DLT` 自动继承）
-- 当前队列列表不含独立 `delivery` topic。在线投递由 `postmaster` 协调直推，离线推送通过 `offlinepush` 派发。
+- 在线投递由 `postmaster` 协调直推，离线推送通过 `offlinepush` 派发。
 
 应用启动时会强校验实际 Topic 与契约是否兼容，不会静默篡改分区或副本配置。
 

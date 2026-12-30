@@ -313,12 +313,6 @@ describe("T9 shared error i18n & CheeseWeb adaptation", () => {
               { status: 200, headers: { "Content-Type": "application/json" } },
             );
           }
-          if (url.includes("/control-events")) {
-            return new Response(
-              JSON.stringify({ events: [], nextCursor: 0, hasMore: false }),
-              { status: 200, headers: { "Content-Type": "application/json" } },
-            );
-          }
           if (url.includes("/settings")) {
             return new Response(
               JSON.stringify({ receiveOpt: 0 }),

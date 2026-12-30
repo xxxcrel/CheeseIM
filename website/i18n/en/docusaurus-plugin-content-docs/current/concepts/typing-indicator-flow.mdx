@@ -6,7 +6,7 @@ description: End-to-end architecture of CheeseIM's ephemeral CHAT_TYPING control
 # Typing Indicator Flow Design (CHAT_TYPING) <StatusBadge status="validated" />
 
 <Intro>
-The typing indicator (`CommandType.CHAT_TYPING = 36`) is CheeseIM's lightest ephemeral control signal: it performs **zero database writes, zero outbox rows, zero Kafka publishes, zero sequence allocations, zero offline pushes, and zero retries**. It relies purely on short-TTL Redis Lua throttling and direct gateway push, letting clients auto-expire indicators via server-computed `expires_at`.
+The typing indicator (`CommandType.CHAT_TYPING = 36`) is CheeseIM's lightest ephemeral control signal: it performs **zero database writes, zero Kafka publishes, zero sequence allocations, zero offline pushes, and zero retries**. It relies purely on short-TTL Redis Lua throttling and direct gateway push, letting clients auto-expire indicators via server-computed `expires_at`.
 </Intro>
 
 <YouWillLearn>
@@ -138,7 +138,7 @@ return redis.call('DEL', KEYS[1])
 ### 4. Best-Effort Online Fanout & Expiration Convergence (`postmaster` → `postoffice`)
 
 - Only when Redis reports a real state transition does `TypingStateServiceImpl` invoke `ControlNotificationDispatcher` (`dispatch` for single target, `dispatchBatch` for group members) to push `ProtoChatTypingNotify` directly through `GatewayPushTransport`.
-- Push failures or offline targets are silently ignored—no outbox persistence, no retries, and no offline push.
+- Push failures or offline targets are silently ignored—no retries and no offline push.
 - Even if a `STOP` packet is lost, receiving clients automatically clear the indicator once `expires_at` passes.
 
 <DeepDive title="Runtime Tunables & Metrics">

@@ -40,19 +40,6 @@ func TestRootModelLoginCompletesEngineSyncAndProjectsSnapshot(t *testing.T) {
 		Conversations: []sdktypes.Conversation{{ConversationID: "s:user-1:user-2", Title: "Bob", LastMessageTime: 100}},
 		MaxSeqs:       map[string]int64{"s:user-1:user-2": 3},
 	}
-	client.controlPages[0] = sdktypes.ControlEventSyncResult{
-		Events: []sdktypes.ControlEvent{{
-			Type: sdktypes.ControlEventMessageRevoked,
-			Revoke: &sdktypes.RevokeUpdate{
-				ConversationID:  "s:user-1:user-2",
-				ServerMsgID:     "srv-2",
-				OperatorUserID:  "user-1",
-				MutationVersion: 1,
-			},
-		}},
-		NextCursor: 9,
-		HasMore:    false,
-	}
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
@@ -79,14 +66,14 @@ func TestRootModelLoginCompletesEngineSyncAndProjectsSnapshot(t *testing.T) {
 	}
 }
 
-func TestRootModelLoginStaysDisconnectedWhenControlSyncFails(t *testing.T) {
+func TestRootModelLoginStaysDisconnectedWhenConversationSyncFails(t *testing.T) {
 	dir := t.TempDir()
 	withUserStoreFactory(t, func(userID string) (engine.Store, error) {
 		return store.NewJSONEngineStoreForUser(dir, userID)
 	})
 
 	client := newFakeSDKClient("user-1")
-	client.controlErr = errors.New("control sync failed")
+	client.syncConvErr = errors.New("conversation sync failed")
 
 	model := NewRootModel(config.RuntimeConfig{DeviceID: "dev-1"}, client)
 	defer model.engine.Logout()
@@ -100,9 +87,9 @@ func TestRootModelLoginStaysDisconnectedWhenControlSyncFails(t *testing.T) {
 	model = updated.(RootModel)
 
 	if model.appStore.ConnectionStatus != domain.ConnectionStatusDisconnected {
-		t.Fatalf("status = %q, want disconnected on control sync failure", model.appStore.ConnectionStatus)
+		t.Fatalf("status = %q, want disconnected on conversation sync failure", model.appStore.ConnectionStatus)
 	}
-	if !strings.Contains(model.appStore.Toast.Message, "control sync failed") {
+	if !strings.Contains(model.appStore.Toast.Message, "conversation sync failed") {
 		t.Fatalf("toast = %q, want error message", model.appStore.Toast.Message)
 	}
 }
@@ -567,8 +554,7 @@ type fakeSDKClient struct {
 	events          chan sdktypes.Event
 	bootstrap       sdktypes.BootstrapData
 	cursor          sdktypes.ConversationSyncCursor
-	controlPages    map[int64]sdktypes.ControlEventSyncResult
-	controlErr      error
+	syncConvErr     error
 	serverMaxSeq    map[string]int64
 	syncedMaxSeq    map[string]int64
 	historyByConv   map[string][]sdktypes.Message
@@ -586,7 +572,6 @@ func newFakeSDKClient(userID string) *fakeSDKClient {
 	return &fakeSDKClient{
 		userID:        userID,
 		events:        make(chan sdktypes.Event, 32),
-		controlPages:  make(map[int64]sdktypes.ControlEventSyncResult),
 		serverMaxSeq:  make(map[string]int64),
 		syncedMaxSeq:  make(map[string]int64),
 		historyByConv: make(map[string][]sdktypes.Message),
@@ -620,19 +605,12 @@ func (f *fakeSDKClient) UpdateConversationCursor(cursor sdktypes.ConversationSyn
 }
 
 func (f *fakeSDKClient) SyncConversations(_ context.Context) (sdktypes.ConversationSyncResult, error) {
-	return sdktypes.ConversationSyncResult{}, nil
-}
-
-func (f *fakeSDKClient) SyncControlEvents(_ context.Context, cursor int64, _ int) (sdktypes.ControlEventSyncResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.controlErr != nil {
-		return sdktypes.ControlEventSyncResult{}, f.controlErr
+	if f.syncConvErr != nil {
+		return sdktypes.ConversationSyncResult{}, f.syncConvErr
 	}
-	if page, ok := f.controlPages[cursor]; ok {
-		return page, nil
-	}
-	return sdktypes.ControlEventSyncResult{NextCursor: cursor}, nil
+	return sdktypes.ConversationSyncResult{}, nil
 }
 
 func (f *fakeSDKClient) DeleteConversation(_ context.Context, _ string) error { return nil }

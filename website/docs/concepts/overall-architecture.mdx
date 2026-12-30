@@ -11,10 +11,10 @@ CheeseIM 由六个服务构成：`postdesk` 提供 HTTP 控制面，`postbook` �
 
 ```mermaid
 flowchart LR
-    C["Client"] -->|TCP / WS| PO["postoffice"]
+    C["客户端"] -->|TCP / WS| PO["postoffice"]
     PO --> IN["ingress"] --> PM["postmaster"]
     PM -->|commitBatch| TX[("PostgreSQL")]
-    PM -->|Direct push| PO
+    PM -->|内网直推| PO
     PM --> GF["group-fanout"] --> PM
     PM --> OFF["offlinepush"] --> PB["postman"]
     PO -->|CHAT_READ / CHAT_DELIVERY| BOOK["postbook"]
@@ -22,8 +22,8 @@ flowchart LR
     DESK --> BOOK
     DESK --> PM
     DESK --> DEPOT["postdepot"]
-    PM -->|Routes| R[("Redis")]
-    PB -->|Recheck| R
+    PM -->|查询路由| R[("Redis")]
+    PB -->|在线复检| R
 ```
 
 `postoffice` 验证连接并将发送异步发布到 `INGRESS`。`postmaster` 在历史库事务内唯一裁决持久消息幂等和 seq；事务成功后异步直推在线网关。在线投递失败不会撤销已提交历史，授权客户端可通过正常同步补拉。符合投递策略的离线目标通过 `OFFLINE_PUSH` 交给 `postman`。
@@ -42,10 +42,10 @@ flowchart LR
 ## 队列、路由与持久状态
 
 - 集群通过 Kafka 运行 `INGRESS`、`GROUP_FANOUT` 和 `OFFLINE_PUSH`；本地 all-in-one 使用 Chronicle。队列用于异步解耦，不是消息历史的最终真相源。
-- `postmaster` 直接读取 Redis 在线路由并按 gateway 合帧直推。连接级投递去重是 `postoffice` 进程内有界状态；不会为每条消息创建 Redis 幂等 key。
-- 普通群按成员页进行写扩散，不创建持久 fanout 作业状态。超级群采用读扩散与 `SEQ_NUDGE` 提示。
-- 未读由读路径结合会话发布水位和 readSeq 计算，不维护每用户 `userMaxSeq` 写扩散。
-- `CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 尽力在线直推，不使用控制事件 Outbox。读和送达水位、撤回变更及 pending 发送状态各自通过现有同步接口恢复。
+- `postmaster` 直接读取 Redis 在线路由并按 gateway 合帧直推；连接级投递去重维护在 `postoffice` 进程内有界状态中。
+- 普通群按成员页进行写扩散，超级群采用读扩散与 `SEQ_NUDGE` 提示。
+- 未读由读路径结合会话发布水位和 `readSeq` 计算。
+- `CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 通过在线直推下发；读和送达水位、撤回变更及 pending 发送状态各自通过对应同步接口恢复。
 - 会话删除以 `deleted_seq` 逻辑隐藏；后续更大 seq 的消息可让会话重新显示。
 
 ## 部署与存储

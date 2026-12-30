@@ -78,17 +78,6 @@ export const TypingAction = {
 } as const;
 export type TypingActionCode = (typeof TypingAction)[keyof typeof TypingAction];
 
-export const ControlEventType = {
-  READ_ADVANCED: 1,
-  MESSAGE_REVOKED: 2,
-  TYPING_STARTED: 3,
-  TYPING_STOPPED: 4,
-  DELIVERY_ADVANCED: 5,
-  // 编码 6（原 HISTORY_GAP_REPAIRED）已退役保留，严禁复用。
-  MESSAGE_SEND_REJECTED: 7,
-} as const;
-export type ControlEventTypeCode = (typeof ControlEventType)[keyof typeof ControlEventType];
-
 export const PlatformType = {
   IOS: 1,
   ANDROID: 2,
@@ -409,39 +398,6 @@ export interface MessageSendRejectedPayload {
   rejectedAt: number;
 }
 
-export interface ControlEventRecord {
-  eventId: string;
-  cursor: number;
-  conversationId: string;
-  type: number;
-  createdAt: number;
-  expiresAt: number;
-  read?: {
-    conversationId?: string;
-    readerId: string;
-    readSeq: number;
-    updatedAt: number;
-  };
-  revoke?: {
-    conversationId?: string;
-    serverMsgId: string;
-    operatorUserId: string;
-    operatorName: string;
-    targetSenderId: string;
-    targetSenderName: string;
-    revokedAt: number;
-    mutationVersion: number;
-  };
-  delivery?: {
-    conversationId?: string;
-    recipientId: string;
-    deviceId: string;
-    deliveredSeq: number;
-    updatedAt: number;
-  };
-  sendRejected?: MessageSendRejectedPayload;
-}
-
 export interface DiagnosticsSnapshot {
   connectionState: ConnectionStatus;
   wsUrl: string;
@@ -452,7 +408,6 @@ export interface DiagnosticsSnapshot {
   sessionId: string;
   latencyMs: number | null;
   reconnectAttempts: number;
-  controlEventCursor: number;
   conversationCount: number;
   cachedMessageCount: number;
   lastSyncAt: number | null;

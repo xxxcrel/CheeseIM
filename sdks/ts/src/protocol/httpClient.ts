@@ -1,11 +1,9 @@
 import {
   ChatType,
-  ControlEventType,
   ErrorAction,
   type ErrorActionName,
   getErrorAction,
   lookupErrorSpec,
-  type ControlEventRecord,
   type ConversationRecord,
   type ConversationSyncCursor,
   type FetchLike,
@@ -39,12 +37,6 @@ export interface ConversationSyncResult {
   update: ConversationRecord[];
   delete: string[];
   readStateChangedConversationIds: string[];
-}
-
-export interface ControlEventSyncResult {
-  events: ControlEventRecord[];
-  nextCursor: number;
-  hasMore: boolean;
 }
 
 export interface PullSeqRange {
@@ -594,93 +586,6 @@ export class CheeseHttpClient {
         errorCode: Number(item.errorCode ?? 0),
         rejectedAt: Number(item.rejectedAt ?? 0),
       })),
-    };
-  }
-
-  async syncControlEvents(
-    token: string,
-    cursor: number,
-    limit = 100,
-  ): Promise<ControlEventSyncResult> {
-    const params = new URLSearchParams({
-      cursor: String(cursor || 0),
-      limit: String(limit),
-    });
-    const raw = await this.requestJson<{
-      events?: Array<{
-        eventId: string;
-        cursor: number;
-        conversationId: string;
-        type: number;
-        payload?: string;
-        createdAt: number;
-        expiresAt: number;
-      }>;
-      nextCursor?: number;
-      hasMore?: boolean;
-    }>("GET", `/api/im/conversations/control-events?${params.toString()}`, token);
-
-    const events: ControlEventRecord[] = (raw?.events ?? []).map((item) => {
-      const ev: ControlEventRecord = {
-        eventId: item.eventId,
-        cursor: item.cursor,
-        conversationId: item.conversationId,
-        type: item.type,
-        createdAt: item.createdAt,
-        expiresAt: item.expiresAt,
-      };
-      if (item.payload) {
-        try {
-          const parsed = JSON.parse(item.payload) as Record<string, unknown>;
-          if (item.type === ControlEventType.READ_ADVANCED) {
-            ev.read = {
-              conversationId: String(parsed.conversationId ?? item.conversationId),
-              readerId: String(parsed.readerId ?? ""),
-              readSeq: Number(parsed.readSeq ?? 0),
-              updatedAt: Number(parsed.updatedAt ?? item.createdAt),
-            };
-          } else if (item.type === ControlEventType.MESSAGE_REVOKED) {
-            ev.revoke = {
-              conversationId: String(parsed.conversationId ?? item.conversationId),
-              serverMsgId: String(parsed.serverMsgId ?? ""),
-              operatorUserId: String(parsed.operatorUserId ?? ""),
-              operatorName: String(parsed.operatorName ?? ""),
-              targetSenderId: String(parsed.targetSenderId ?? ""),
-              targetSenderName: String(parsed.targetSenderName ?? ""),
-              revokedAt: Number(parsed.revokedAt ?? item.createdAt),
-              mutationVersion: Number(parsed.mutationVersion ?? 0),
-            };
-          } else if (item.type === ControlEventType.DELIVERY_ADVANCED) {
-            ev.delivery = {
-              conversationId: String(parsed.conversationId ?? item.conversationId),
-              recipientId: String(parsed.recipientId ?? ""),
-              deviceId: String(parsed.deviceId ?? ""),
-              deliveredSeq: Number(parsed.deliveredSeq ?? 0),
-              updatedAt: Number(parsed.updatedAt ?? item.createdAt),
-            };
-          } else if (item.type === ControlEventType.MESSAGE_SEND_REJECTED) {
-            ev.sendRejected = {
-              conversationId: String(parsed.conversationId ?? item.conversationId ?? ""),
-              serverMsgId: String(parsed.serverMsgId ?? ""),
-              clientMsgId: String(parsed.clientMsgId ?? ""),
-              senderId: String(parsed.senderId ?? ""),
-              code: Number(parsed.code ?? 0),
-              permission: typeof parsed.permission === "string" ? parsed.permission : undefined,
-              reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
-              rejectedAt: Number(parsed.rejectedAt ?? item.createdAt),
-            };
-          }
-        } catch {
-          // 忽略无法解析的扩展 payload
-        }
-      }
-      return ev;
-    });
-
-    return {
-      events,
-      nextCursor: raw?.nextCursor ?? cursor,
-      hasMore: Boolean(raw?.hasMore),
     };
   }
 

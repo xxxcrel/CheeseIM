@@ -36,7 +36,6 @@ All signatures below are verified against the repository source files `sdks/go/c
 | `RevokeMessage(conversationID, serverMsgID, reason string) error` | Revoke a specified message |
 | `SendTyping(conversationID string, action types.TypingAction) error` | Publish typing status (`TypingActionStart` / `TypingActionStop`) |
 | `SyncConversations(ctx) (types.ConversationSyncResult, error)` | Incrementally sync conversation metadata and update the local cursor |
-| `SyncControlEvents(ctx, cursor, limit)` | Compatibility API returning an empty page |
 | `SyncConversationMutations(ctx, conversationID, cursor, limit)` | Page through revocations per conversation |
 | `CheckPendingSendStatus(ctx, conversationID, clientMsgIDs)` | Reconcile broker-accepted messages |
 | `GetConversationMaxSeqs(ctx) ([]types.ReadSnapshot, error)` | Fetch latest server-side `maxSeq` snapshots for conversations |
@@ -59,4 +58,4 @@ All signatures below are verified against the repository source files `sdks/go/c
 
 - `types.Message`: Includes `Sequence`, `ClientMsgID`, `ServerMsgID`, `SenderID`, `ReceiverID`, `GroupID`, `ContentType`, `ChatType`, `Content`, `SendTime`, `Attributes`, and related fields.
 - `types.MessageDeliveryState`: `sending` / `broker_accepted` / `committed` / `delivered` / `read` / `failed`.
-- `types.ControlEventType` retains compatibility values. Group rejections use `ContentTypeMessageSendRejected = 7004` online and `CheckPendingSendStatus` for recovery.
+- Group rejections use `ContentTypeMessageSendRejected = 7004` online and `CheckPendingSendStatus` for recovery.

@@ -51,7 +51,6 @@ classDiagram
         +ensureSingleChatConversations(reqs)
         +createGroupConversationsInCurrentTransaction(groupId, convId, members, plan)
         +deleteConversation(owner, convId)
-        +ensureSingleChatConversations(requests)
     }
     class ConversationSyncServiceImpl {
         +getConversationMaxSeqs(userId, convIds)
@@ -188,7 +187,7 @@ flowchart LR
     VIEW --> EVICT
 ```
 
-1. **Auto-upgrade & zero cross-RPC split-brain**: When group creation or member addition pushes a `NORMAL_GROUP` beyond `cheeseim.business.group.normal-max-members` (default `500`), it upgrades atomically to read-fanout `SUPER_GROUP` inside the same local transaction. Normal groups create initial/new member views in-process inside that transaction via `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction`, eliminating cross-RPC partial-commit windows.
+1. **Auto-upgrade & single-transaction view commit**: When group creation or member addition pushes a `NORMAL_GROUP` beyond `cheeseim.business.group.normal-max-members` (default `500`), it upgrades atomically to read-fanout `SUPER_GROUP` inside the same local transaction. Normal groups create initial/new member views in-process inside that transaction via `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction`, keeping group creation and initial member views atomic.
 2. **Bidirectional friendship atomicity**: `FriendRelationServiceImpl.acceptFriendRequest` updates request status and writes both directional edges inside one `PersistenceTransactionExecutor` transaction, dispatching notifications and cache invalidations after commit.
 3. Deletion hides the conversation for its owner and retains history. Visibility depends on the current authorized maximum.
 4. **Post-commit cache invalidation & stampede protection**:

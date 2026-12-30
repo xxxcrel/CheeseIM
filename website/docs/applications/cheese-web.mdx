@@ -23,7 +23,7 @@ apps/CheeseWeb/src/
 │   └── wsClient.ts         # WebSocket Binary Frame 网关客户端（鉴权/25s 心跳/Full Jitter 重连）
 ├── engine/
 │   ├── storage.ts          # localStorage（配置）+ 有界 IndexedDB 用户缓存
-│   └── syncEngine.ts       # sync, range pulls, mutations, send-status
+│   └── syncEngine.ts       # 增量同步、区间补拉、撤回变更与发送状态核对
 ├── store/webStore.ts       # Zustand 状态桥接层
 └── components/             # 复用 @cheeseim/ui 并扩展舞台壁纸与状态岛
 ```

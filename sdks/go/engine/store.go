@@ -6,8 +6,8 @@ import (
 )
 
 // Store 定义按用户隔离的本地持久化契约。
-// 实现方必须保证 SaveIncomingWithDeliveryAck 与 ApplyControlEventPage 的事务原子性：
-// 未成功落盘的消息不得触发设备送达 ACK，未成功应用的控制事件不得推进 controlCursor。
+// 实现方必须保证 SaveIncomingWithDeliveryAck 的事务原子性：
+// 未成功落盘的消息不得触发设备送达 ACK。
 type Store interface {
 	Close() error
 
@@ -33,15 +33,6 @@ type Store interface {
 
 	GetConversationCursor() (sdktypes.ConversationSyncCursor, error)
 	SetConversationCursor(cursor sdktypes.ConversationSyncCursor) error
-	GetControlEventCursor() (int64, error)
-
-	// ApplyControlEventPage 原子应用一页离线控制事件并推进游标，失败时不得部分推进游标。
-	ApplyControlEventPage(
-		nextCursor int64,
-		reads []sdktypes.ReadUpdate,
-		deliveries []sdktypes.DeliveryUpdate,
-		revokes []sdktypes.RevokeUpdate,
-	) error
 }
 
 // CoverageStore 是 Store 的可选扩展，用于独立持久化每个会话的已覆盖 seq 区间。

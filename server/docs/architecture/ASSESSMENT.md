@@ -86,7 +86,7 @@ flowchart LR
 | `postmaster` 无状态部署 | **保留** | 无本地权威状态，简化水平扩缩、重启与故障切换 |
 | 物理 Channel Leader / 内存权威 `seq` / 自研 Raft | **不采用** | 与历史事务定序模型重复，显著增加选主、脑裂与一致性维护成本 |
 | 跨会话微批、分级群扩散与历史库幂等 | **保留** | 移除按消息粒度的 Redis `send-inbox` / `ingress-inbox` / `delivery-dedup` 临时键；由 `postmaster` `commitBatch` + `im_message_id_mapping` 唯一裁决幂等与冲突，`postoffice` 进程内 `LocalDeliveryDedupStore` 去重 |
-| 在线控制通知与离线恢复 | **采用** | 已读和单聊送达从 `read-snapshots` 恢复，撤回按会话拉取 `mutations`，受理后状态用 `send-status` 核对。`control-events` 返回兼容空页。 |
+| 在线控制通知与离线恢复 | **采用** | 已读和单聊送达从 `read-snapshots` 恢复，撤回按会话拉取 `mutations`，受理后状态用 `send-status` 核对。 |
 | `DELIVERY_ADVANCED` 微批直推 | **保留** | 仅适用于规范单聊 `s:`（群聊与通知不上报设备送达，网关直接以 `INVALID_PARAM` 拒绝）；`DeliveryNotificationBatchDispatcher` 50ms 微批合并 + 尽力在线直推；热水位写入 `uc:s:<uid>:<cid>` 的 `d` 字段，恢复下界异步写入 `im_user_conversation_sync_point.delivered_seq`，离线发件人通过 `/read-snapshots` 聚合的 `peerDeliveredSeq` 收敛 |
 | Transactional Outbox / 热点隔离 | **条件性** | 先实测提交后耗时、锁等待与 `INGRESS` lag；缺乏瓶颈证据前不提前引入 |
 | 物理历史分片 / 在线 Logical Slot 扩分区 | **按需演进** | 优先验证 PostgreSQL 单集群与分区/Citus 容量，再决定是否实施跨分片路由或在线迁移协议 |

@@ -216,7 +216,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 协议源在 `server/common/common-api/src/main/proto/message_protocol.proto`。
 - 改完必须 `./gradlew :common-api:generateProto` 重生成；不要手改 `protocol/` 目录下生成代码。
 - 新字段用类型化 nested message，不要用 `int32` 套复杂结构。
-- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 均采用尽力在线直推，离线恢复分别由 `/read-snapshots`（`readSeq` + `peerDeliveredSeq` + `peerReadSeq`）、`im_message_mutation`（`/mutations`）与 `POST /api/im/conversations/{conversationId}/send-status` 覆盖（`GET /api/im/conversations/control-events` 保留空页兼容响应）；强制下线使用定向节点命令。
+- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 均采用尽力在线直推，离线恢复分别由 `/read-snapshots`（`readSeq` + `peerDeliveredSeq` + `peerReadSeq`）、`im_message_mutation`（`/mutations`）与 `POST /api/im/conversations/{conversationId}/send-status` 覆盖；强制下线使用定向节点命令。
 - TCP/WS 当前均使用 typed Protobuf envelope，WS 为 Binary Frame；新代码禁止重新引入 JSON 客户端命令路径。
 
 ## 11. 测试

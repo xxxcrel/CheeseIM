@@ -900,7 +900,6 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
         { label: "Device ID", value: diag.deviceId },
         { label: "Conversations", value: String(diag.conversationCount) },
         { label: "Cached Msgs", value: String(diag.cachedMessageCount) },
-        { label: "Ctrl Cursor", value: String(diag.controlEventCursor) },
         { label: "Reconnects", value: String(diag.reconnectAttempts) },
       ],
     };

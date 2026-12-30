@@ -1,7 +1,5 @@
 package types
 
-import "encoding/json"
-
 type ConversationKind int
 
 const (
@@ -177,39 +175,6 @@ type MessageSendRejectedUpdate struct {
 	Permission     string `json:"permission,omitempty"`
 	Reason         string `json:"reason,omitempty"`
 	RejectedAt     int64  `json:"rejectedAt"`
-}
-
-type ControlEventType int
-
-const (
-	ControlEventReadAdvanced        ControlEventType = 1
-	ControlEventMessageRevoked      ControlEventType = 2
-	ControlEventTypingStarted       ControlEventType = 3
-	ControlEventTypingStopped       ControlEventType = 4
-	ControlEventDeliveryAdvanced    ControlEventType = 5
-	// 编码 6（原 HISTORY_GAP_REPAIRED）已退役保留，严禁复用。
-	ControlEventMessageSendRejected ControlEventType = 7
-)
-
-// ControlEvent is a reliable, cursor-addressed server control event.
-type ControlEvent struct {
-	EventID        string
-	Cursor         int64
-	ConversationID string
-	Type           ControlEventType
-	Payload        json.RawMessage
-	CreatedAt      int64
-	ExpiresAt      int64
-	Read           *ReadUpdate
-	Revoke         *RevokeUpdate
-	Delivery       *DeliveryUpdate
-	SendRejected   *MessageSendRejectedUpdate
-}
-
-type ControlEventSyncResult struct {
-	Events     []ControlEvent
-	NextCursor int64
-	HasMore    bool
 }
 
 type ReadSnapshot struct {

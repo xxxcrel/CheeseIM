@@ -3,7 +3,6 @@ package com.cheeseocean.im.postbook.postbox;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
@@ -47,7 +46,6 @@ class P005DeleteAndLateHistoryTest {
         UserConversationSyncPointRepository syncPointRepo = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         UserConversation uc = new UserConversation();
         uc.setOwnerUserId("u1");
@@ -69,7 +67,7 @@ class P005DeleteAndLateHistoryTest {
                 .thenReturn(new ConversationStateStore.PublishedProgress(105L, 0L));
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, syncPointRepo, stateStore, historyQueryService, readStateService);
+                conversationService, syncPointRepo, stateStore, historyQueryService);
 
         // 客户端收到修复通知后尝试补拉 [102, 102]
         SeqRangeRequest req = new SeqRangeRequest();
@@ -113,7 +111,7 @@ class P005DeleteAndLateHistoryTest {
         when(historyQueryService.pullMessagesPageBySeqRange("s:u1:u2", 105L, 110L, 100)).thenReturn(null);
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, syncPointRepo, stateStore, historyQueryService, mock(ReadStateService.class));
+                conversationService, syncPointRepo, stateStore, historyQueryService);
 
         SeqRangeRequest req = new SeqRangeRequest();
         req.setConversationId("s:u1:u2");
@@ -151,7 +149,7 @@ class P005DeleteAndLateHistoryTest {
         when(historyQueryService.pullMessagesPageBySeqRange("s:u1:u2", 108L, 108L, 100)).thenReturn(page);
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, syncPointRepo, coldRedis, historyQueryService, mock(ReadStateService.class));
+                conversationService, syncPointRepo, coldRedis, historyQueryService);
 
         Map<String, Long> maxSeqs = syncService.getConversationMaxSeqs("u1", List.of());
         assertEquals(108L, maxSeqs.get("s:u1:u2"));

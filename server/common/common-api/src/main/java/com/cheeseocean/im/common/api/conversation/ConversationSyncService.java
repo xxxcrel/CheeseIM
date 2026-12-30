@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.api.dto.conversation.ConversationMaxSeqPage;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
-import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 
 import java.util.LinkedHashMap;
@@ -73,9 +72,4 @@ public interface ConversationSyncService {
         page.setHasMore(false);
         return page;
     }
-
-    /**
-     * 确认用户在指定会话中的已读位点。
-     */
-    ReadSeqUpdate ackReadSeq(String userId, String conversationId, long readSeq);
 }

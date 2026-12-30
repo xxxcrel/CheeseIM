@@ -122,7 +122,7 @@ class P003SuperGroupVisibilityTest {
                 null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPoints, groupRepo, memberRepo, epochRepo,
-                stateStore, historyQuery, readService);
+                stateStore, historyQuery);
 
         DeliveryStateStore deliveryStore = mock(DeliveryStateStore.class);
         DeliverySeqPersistenceWriter deliveryWriter = mock(DeliverySeqPersistenceWriter.class);
@@ -206,7 +206,7 @@ class P003SuperGroupVisibilityTest {
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPoints, groupRepo, mock(GroupMemberRepository.class),
-                epochRepo, stateStore, mock(MessageHistoryQueryService.class), null);
+                epochRepo, stateStore, mock(MessageHistoryQueryService.class));
 
         long normalSingle = syncService.getConversationMaxSeqs(userId, List.of(normalConv)).get(normalConv);
         long superSingle = syncService.getConversationMaxSeqs(userId, List.of(superConv)).get(superConv);
@@ -257,7 +257,7 @@ class P003SuperGroupVisibilityTest {
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPoints, groupRepo, mock(GroupMemberRepository.class),
-                epochRepo, stateStore, historyQuery, null);
+                epochRepo, stateStore, historyQuery);
 
         assertEquals(101L, syncService.getConversationMaxSeqs(userId, List.of(superConv)).get(superConv));
         Map<String, Long> batch = syncService.getConversationMaxSeqs(userId, List.of(superConv, emptySuperConv));
@@ -347,7 +347,7 @@ class P003SuperGroupVisibilityTest {
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
-                groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery, null);
+                groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery);
 
         // 第一次补拉：历史仅落盘至 100，返回空页但 completed=false 且 endSeq=100，保留下次拉取 101 能力。
         PullMessages first = syncService.pullMessagesBySeqRanges(userId, List.of(range(superConv, 101L, 101L)), 50);
@@ -406,7 +406,7 @@ class P003SuperGroupVisibilityTest {
                 null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
-                groupRepo, memberRepo, epochRepo, stateStore, historyQuery, readService);
+                groupRepo, memberRepo, epochRepo, stateStore, historyQuery);
 
         // u501 在全量与显式查询下均发现超级群，但 v1 消息对其不可见，maxSeq=0。
         assertEquals(0L, syncService.getConversationMaxSeqs(newMember, List.of()).get(superConv));
@@ -465,7 +465,7 @@ class P003SuperGroupVisibilityTest {
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPoints, groupRepo, mock(GroupMemberRepository.class),
-                epochRepo, stateStore, historyQuery, null);
+                epochRepo, stateStore, historyQuery);
 
         assertEquals(100L, syncService.getConversationMaxSeqs(userId, List.of(superConv)).get(superConv));
         // 已清空至 100，读快照有效下界为 max(readSeq=50, minSeq=100) = 100，未读应为 0。
@@ -524,7 +524,7 @@ class P003SuperGroupVisibilityTest {
                 null, resolver, historyQuery);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, mock(UserConversationSyncPointRepository.class),
-                groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery, readService);
+                groupRepo, mock(GroupMemberRepository.class), epochRepo, stateStore, historyQuery);
 
         assertTrue(syncService.getConversationMaxSeqs(userId, List.of(superConv)).isEmpty());
         PullMessages pulled = syncService.pullMessagesBySeqRanges(userId, List.of(range(superConv, 1L, 105L)), 50);

@@ -6,7 +6,7 @@ description: 端到端解析 CheeseIM 纯瞬时输入中信号 CHAT_TYPING 的�
 # 输入中状态流程设计（CHAT_TYPING） <StatusBadge status="validated" />
 
 <Intro>
-输入中状态（`CommandType.CHAT_TYPING = 36`）是 CheeseIM 中最轻量的瞬时在线控制信号：它**不写数据库、不写 Outbox、不进 Kafka、不分配 `seq`、不触发离线推送，也不做失败补偿**，全程仅依赖 Redis 短 TTL 原子节流与网关直推完成秒级送达，并由客户端依据服务端下发的 `expires_at` 自动收敛。
+输入中状态（`CommandType.CHAT_TYPING = 36`）是 CheeseIM 中最轻量的瞬时在线控制信号：它**不写数据库、不进 Kafka、不分配 `seq`、不触发离线推送，也不做失败补偿**，全程仅依赖 Redis 短 TTL 原子节流与网关直推完成秒级送达，并由客户端依据服务端下发的 `expires_at` 自动收敛。
 </Intro>
 
 <YouWillLearn>
@@ -138,7 +138,7 @@ return redis.call('DEL', KEYS[1])
 ### 4. 尽力在线分发与零补偿收敛（`postmaster` → `postoffice`）
 
 - 仅当 Redis 状态跃迁返回 `true` 时，`TypingStateServiceImpl` 才调用 `postmaster` 的 `ControlNotificationDispatcher`（单目标走 `dispatch`，多目标走 `dispatchBatch`）经 `GatewayPushTransport` 直推目标用户所在网关节点，下发 `ProtoChatTypingNotify`。
-- 推送过程中任意网络抖动或目标离线均**静默忽略**，不落 Outbox、不重试、不触发离线推送。
+- 推送过程中任意网络抖动或目标离线均**静默忽略**，不重试、不触发离线推送。
 - 若网络丢包导致接收方漏收 `STOP`，客户端依据 `START` 帧携带的 `expires_at` 到期后自动隐藏“对方正在输入”。
 
 <DeepDive title="运行时动态配置与监控指标">

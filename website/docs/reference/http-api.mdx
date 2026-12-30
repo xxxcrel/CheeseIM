@@ -33,7 +33,6 @@ description: postdesk 全部用户控制面（/api/auth、/api/im/**）与 S2S �
 | `GET` | `/api/im/conversations/ids` | 获取当前用户全部会话 ID |
 | `GET` | `/api/im/conversations/ids/hash` | 获取会话 ID 列表摘要哈希 |
 | `GET` | `/api/im/conversations/sync/incremental` | 基于版本游标增量同步会话变更 |
-| `GET` | `/api/im/conversations/control-events` | 兼容旧客户端的空页接口；当前返回空事件，撤回与发送状态分别使用 mutations 和 send-status |
 | `GET` | `/api/im/conversations/max-seqs` | 获取各会话最新服务端 `maxSeq` |
 | `GET` | `/api/im/conversations/read-snapshots` | 获取各会话已读、最大 seq 与未读数快照 |
 | `GET` | `/api/im/conversations/not-notify` | 查询免打扰会话 ID 列表 |

@@ -63,7 +63,7 @@
 
 ## 6. 控制事件边界
 
-`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 尽力在线直推。离线端通过 `read-snapshots` 恢复已读、对端已读与单聊送达水位，通过每会话 `mutations` 同步撤回。发送方按 `clientMsgIds` 调用 `POST /api/im/conversations/{conversationId}/send-status` 核对已受理消息。拒收记录按发送者保存在 Redis，每次写入给整个键续期 7 天。查不到历史和拒收时返回 `PENDING`。`GET /api/im/conversations/control-events` 仅提供兼容空页。`CHAT_TYPING` 是短时在线信号。
+`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 尽力在线直推。离线端通过 `read-snapshots` 恢复已读、对端已读与单聊送达水位，通过每会话 `mutations` 同步撤回。发送方按 `clientMsgIds` 调用 `POST /api/im/conversations/{conversationId}/send-status` 核对已受理消息。拒收记录按发送者保存在 Redis，每次写入给整个键续期 7 天。查不到历史和拒收时返回 `PENDING`。`CHAT_TYPING` 是短时在线信号。
 
 ## 7. 边界
 

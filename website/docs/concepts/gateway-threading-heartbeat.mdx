@@ -1,6 +1,6 @@
 ---
 title: 网关接入、认证、分池与快心跳
-description: 整合 CheeseIM 长连接网关的安全信任模型（HS256 IM Token + 单槽撤销）、五池线程隔离、inEventLoop 切回、快心跳与三层续约/租约机制。
+description: 整合 CheeseIM 长连接网关的安全信任模型（HS256 IM Token + 单槽撤销）、四池线程隔离、inEventLoop 切回、快心跳与三层续约/租约机制。
 ---
 
 # 网关接入、认证、分池与快心跳 <StatusBadge status="implemented" />
@@ -11,7 +11,7 @@ description: 整合 CheeseIM 长连接网关的安全信任模型（HS256 IM Tok
 
 <YouWillLearn>
 - 业务后端、客户端与 `postoffice` 之间的 IM Token 信任边界与单槽撤销水位
-- 五类线程隔离池的职责划分与各类雪崩防护边界
+- 四类线程隔离池的职责划分与各类雪崩防护边界
 - `maxInflightSendsPerConn` 与 `inEventLoop()` 线程切换的防阻塞机制
 - EventLoop 无锁快心跳、三层租约机制与异常恢复边界
 </YouWillLearn>
@@ -79,7 +79,6 @@ flowchart TD
     INFLIGHT -->|通过| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
     PREP -->|QueueAdapter.sendAsync| MQ["INGRESS 队列 IO"]
     MQ -->|Broker ACK 内联回调| EL2["通道所属 EventLoop<br/>(回写 ACK / ERROR)"]
-    COMP -->|inEventLoop 切换| IO
 ```
 
 ### 2.1 `BusinessMessageExecutor` 三池隔离与职责划分
@@ -97,15 +96,15 @@ flowchart TD
 
 ### 2.2 异步发送与写回调
 
-1. **上行发送两段池（`GatewayMessageSender`）**：
-   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 `postbook` 权限查询与载荷指纹/确定性 `serverMsgId` 计算（零按消息 Redis 抢占）。
-   - 移除 `send-inbox` 后，Broker ACK 回调零阻塞 I/O，不再需要独立 `completionExecutor` 回调池，直接内联完成响应构造交回通道所属 EventLoop。
+1. **上行异步发送（`GatewayMessageSender`）**：
+   - `prepareExecutor`（`postoffice-send-prepare-*`）：默认 `max(8, CPU * 4)` 线程 / `40,000` 队列，负责 `postbook` 权限查询与载荷指纹/确定性 `serverMsgId` 计算。
+   - Broker ACK 回调直接内联完成响应构造，并切回通道所属 EventLoop 回写。
 2. **下行写完成**　`OnlineDispatcherImpl` 在 `ChannelFuture` 监听器中直接提交或释放 `LocalDeliveryDedupStore` 的本地占位，不访问 Redis。
 
 ### 2.3 连接级背压与 `inEventLoop` 线程切回
 
 - **有界并发与快速失败**：单连接限制 `maxInflightSendsPerConn`（默认 `16`，超限返回 `1006 RATE_LIMITED`）且三池均使用有界队列（满载返回 `1902 SERVICE_UNAVAILABLE`），在下游降速时通过快速失败促使客户端退避，防止网关 JVM 内存无界堆积引发 OOM。
-- **EventLoop 线程模型收敛**：`AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 Broker ACK 回调中直接内联完成响应构造，并通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，既消除多线程并发操作同一 `Channel` 引发的帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争，也避免回调池 `AbortPolicy` 拒绝窗口。
+- **EventLoop 线程模型收敛**：`AsyncMessageHandler.handleAsync` 的 `CompletableFuture` 在 Broker ACK 回调中直接内联完成响应构造，并通过 `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` 将回包动作切回通道所属 EventLoop，消除多线程并发操作同一 `Channel` 引发的帧写入时序与 `isWritable()`/`ctx.close()` 状态竞争。
 
 ---
 
@@ -119,7 +118,7 @@ flowchart TD
 | **在线路由心跳续约** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **路由存活续期**：维持设备所在网关节点路由 TTL，避免客户端在线却误走离线推送 | 4 分片批刷 + `stageFullRefreshIfDue` 全量兜底 |
 | **全局登录 Lease 续约** | `LoginLeaseHeartbeatBuffer` | Redis 全局登录 Lease（`generation` 围栏） | **登录排他租约**：证明该连接当前仍合法占有“某账号在某端的唯一登录权”，支持跨节点同端互斥 | 续租返回 `FENCED`/`MISSING` 时按 `generation` 物理踢线 |
 
-> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；发送管线不再维护按消息 Redis 抢占租约，幂等与冲突统一由 `postmaster` 历史库 `im_message_id_mapping` 唯一裁决（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
+> **名词区分**：这里的三类连接级租约分别管**本地 Token 撤销缓存有效期**、**在线路由 TTL** 与**跨节点登录独占权**；消息幂等与冲突由 `postmaster` 历史库 `im_message_id_mapping` 唯一裁决（详见 [消息发送管道设计](/docs/concepts/message-send-pipeline)）。
 
 ```mermaid
 flowchart TD

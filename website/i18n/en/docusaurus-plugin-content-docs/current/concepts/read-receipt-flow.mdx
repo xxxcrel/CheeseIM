@@ -52,7 +52,7 @@ message ProtoChatReadNotify {
 
 ### HTTP
 
-Use `GET /api/im/conversations/read-snapshots` or its `/page` variant for `readSeq`. Direct chats also expose `peerReadSeq` and `peerDeliveredSeq`. `GET /api/im/conversations/control-events` returns an empty compatibility page. Revocations use [a separate cursor](/docs/concepts/message-revoke-flow).
+Use `GET /api/im/conversations/read-snapshots` or its `/page` variant for `readSeq`. Direct chats also expose `peerReadSeq` and `peerDeliveredSeq`. Revocations use [a separate cursor](/docs/concepts/message-revoke-flow).
 
 ## Repeated ACKs and unread counts
 

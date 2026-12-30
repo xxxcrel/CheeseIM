@@ -66,11 +66,10 @@ import (
 func newIMEngine(cli *client.Client) *engine.Engine {
 	return engine.New(cli, engine.Config{
 		// StoreFactory returns persistent storage per userId; if nil, falls back to engine.NewMemoryStore()
-		StoreFactory:         nil,
-		ControlEventPageSize: 100,
-		TypingThrottle:       2 * time.Second,
-		EventBufferSize:      128,
-		DeviceID:             "device-001",
+		StoreFactory:    nil,
+		TypingThrottle:  2 * time.Second,
+		EventBufferSize: 128,
+		DeviceID:        "device-001",
 	})
 }
 ```

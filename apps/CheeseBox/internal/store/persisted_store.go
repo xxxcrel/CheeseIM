@@ -28,7 +28,6 @@ type PersistedStore struct {
 	messages            map[string][]MessageRecord
 	conversations       map[string]ConversationRecord
 	cursor              sdktypes.ConversationSyncCursor
-	controlCursor       int64
 	pendingDeliveryAcks map[string]PendingDeliveryAck
 	deliveredSeqByConv  map[string]int64
 	readSeqByConv       map[string]int64
@@ -159,7 +158,6 @@ func (s *PersistedStore) load() error {
 		s.conversations = make(map[string]ConversationRecord)
 	}
 	s.cursor = stored.ConversationCursor
-	s.controlCursor = stored.ControlEventCursor
 	s.pendingDeliveryAcks = stored.PendingDeliveryAcks
 	if s.pendingDeliveryAcks == nil {
 		s.pendingDeliveryAcks = make(map[string]PendingDeliveryAck)
@@ -197,7 +195,6 @@ func (s *PersistedStore) save() error {
 		Messages:            s.messages,
 		Conversations:       s.conversations,
 		ConversationCursor:  s.cursor,
-		ControlEventCursor:  s.controlCursor,
 		PendingDeliveryAcks: s.pendingDeliveryAcks,
 		DeliveredSeqByConv:  s.deliveredSeqByConv,
 		ReadSeqByConv:       s.readSeqByConv,
@@ -240,7 +237,6 @@ type storedData struct {
 	Messages            map[string][]MessageRecord      `json:"messages"`
 	Conversations       map[string]ConversationRecord   `json:"conversations"`
 	ConversationCursor  sdktypes.ConversationSyncCursor `json:"conversation_cursor"`
-	ControlEventCursor  int64                           `json:"control_event_cursor"`
 	PendingDeliveryAcks map[string]PendingDeliveryAck   `json:"pending_delivery_acks,omitempty"`
 	DeliveredSeqByConv  map[string]int64                `json:"delivered_seq_by_conv,omitempty"`
 	ReadSeqByConv       map[string]int64                `json:"read_seq_by_conv,omitempty"`
@@ -386,27 +382,6 @@ func (s *PersistedStore) SetConversationCursor(cursor sdktypes.ConversationSyncC
 	}
 }
 
-func (s *PersistedStore) GetControlEventCursor() int64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.controlCursor
-}
-
-func (s *PersistedStore) SetControlEventCursor(cursor int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cursor <= s.controlCursor {
-		return nil
-	}
-	previous := s.controlCursor
-	s.controlCursor = cursor
-	if err := s.save(); err != nil {
-		s.controlCursor = previous
-		return err
-	}
-	return nil
-}
-
 // GetControlSnapshots 返回持久化的送达水位、已读水位与撤回 tombstone 快照。
 func (s *PersistedStore) GetControlSnapshots() (map[string]int64, map[string]int64, map[string]domain.RevokeInfo) {
 	s.mu.RLock()
@@ -489,66 +464,6 @@ func (s *PersistedStore) SaveRevoke(info domain.RevokeInfo) error {
 			s.revokesByServerID[info.ServerMsgID] = prev
 		} else {
 			delete(s.revokesByServerID, info.ServerMsgID)
-		}
-		return err
-	}
-	return nil
-}
-
-// ApplyControlSnapshotAndCursor 在单次原子落盘中同时持久化控制快照、更新消息与控制游标；
-// 任意写盘失败均完整回滚，确保控制游标绝不先于控制快照提交。
-func (s *PersistedStore) ApplyControlSnapshotAndCursor(
-	nextCursor int64,
-	delivered map[string]int64,
-	read map[string]int64,
-	revokes map[string]domain.RevokeInfo,
-	updatedMessages map[string][]MessageRecord,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	prevCursor := s.controlCursor
-	prevDelivered := cloneSeqMap(s.deliveredSeqByConv)
-	prevRead := cloneSeqMap(s.readSeqByConv)
-	prevRevokes := cloneRevokeMap(s.revokesByServerID)
-	prevMessages := make(map[string][]MessageRecord, len(updatedMessages))
-	for convID := range updatedMessages {
-		prevMessages[convID] = append([]MessageRecord(nil), s.messages[convID]...)
-	}
-
-	for convID, seq := range delivered {
-		if seq > s.deliveredSeqByConv[convID] {
-			s.deliveredSeqByConv[convID] = seq
-		}
-	}
-	for convID, seq := range read {
-		if seq > s.readSeqByConv[convID] {
-			s.readSeqByConv[convID] = seq
-		}
-	}
-	for serverMsgID, info := range revokes {
-		if existing, ok := s.revokesByServerID[serverMsgID]; !ok || info.MutationVersion >= existing.MutationVersion {
-			s.revokesByServerID[serverMsgID] = info
-		}
-	}
-	for convID, msgs := range updatedMessages {
-		s.messages[convID] = append([]MessageRecord(nil), msgs...)
-	}
-	if nextCursor > s.controlCursor {
-		s.controlCursor = nextCursor
-	}
-
-	if err := s.save(); err != nil {
-		s.controlCursor = prevCursor
-		s.deliveredSeqByConv = prevDelivered
-		s.readSeqByConv = prevRead
-		s.revokesByServerID = prevRevokes
-		for convID, msgs := range prevMessages {
-			if msgs == nil {
-				delete(s.messages, convID)
-			} else {
-				s.messages[convID] = msgs
-			}
 		}
 		return err
 	}

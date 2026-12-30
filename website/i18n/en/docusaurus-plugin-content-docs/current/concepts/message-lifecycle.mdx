@@ -62,7 +62,7 @@ sequenceDiagram
 
 `seq` is monotonic within a conversation. `MessageHistoryRepository.commitBatch` locks sequence rows in conversation order, assigns numbers from the committed upper bound, and atomically commits messages, attachments, and mappings. PostgreSQL is the supported store.
 
-On reconnect, SDKs use incremental conversation sync, fetch authorized mutation pages by conversation, reconcile broker-accepted pending sends against `COMMITTED` / `REJECTED` / `PENDING`, and pull missing seq ranges. The HTTP `control-events` endpoint is retained as an empty-page compatibility response; it is not the recovery path for read, delivery, revocation, or send-rejection state. `CHAT_READ` and `CHAT_DELIVERY` recover through read snapshots; revocations recover through incremental `im_message_mutation` sync, while history reads overlay mutation state.
+On reconnect, SDKs use incremental conversation sync, merge read and direct-chat delivery snapshots, fetch authorized mutation pages by conversation, reconcile broker-accepted pending sends against `COMMITTED` / `REJECTED` / `PENDING`, and pull missing seq ranges. `CHAT_READ` and `CHAT_DELIVERY` recover through read snapshots; revocations recover through incremental `im_message_mutation` sync, while history reads overlay mutation state.
 
 ## ACK meanings
 

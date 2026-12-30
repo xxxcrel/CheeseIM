@@ -20,33 +20,33 @@ description: 从网关受理、历史事务提交到异步在线直推、离线�
 
 ```mermaid
 sequenceDiagram
-    participant S as Sender client
+    participant S as 发送方客户端
     participant G as postoffice
-    participant Q as INGRESS queue
+    participant Q as INGRESS 队列
     participant M as postmaster
-    participant DB as PostgreSQL history
-    participant R as Redis routes
-    participant O as offlinepush
+    participant DB as PostgreSQL 历史库
+    participant R as Redis 在线路由
+    participant O as offlinepush 队列
     participant P as postman
-    participant C as Recipient client
+    participant C as 接收方客户端
 
-    S->>G: CHAT_SEND (Binary Protobuf)
-    G->>G: Authenticate, authorize, derive serverMsgId
+    S->>G: CHAT_SEND (二进制 Protobuf)
+    G->>G: 鉴权、校验权限并派生 serverMsgId
     G->>Q: sendAsync(INGRESS)
     Q-->>G: Broker ACK
     G-->>S: CHAT_SEND_ACK (BROKER_ACCEPTED)
-    Q-->>M: Consume batch
-    M->>DB: commitBatch (mapping + seq + history + attachments)
-    DB-->>M: committed snapshot
-    M->>M: Update conversation publication state
-    M->>R: Batch lookup online routes
-    alt Online recipient
-        M-->>G: Direct push
+    Q-->>M: 批量消费
+    M->>DB: commitBatch (映射 + seq + 历史 + 附件)
+    DB-->>M: 已提交快照
+    M->>M: 更新会话发布水位
+    M->>R: 批量查询在线路由
+    alt 接收方在线
+        M-->>G: 内网直推
         G-->>C: CHAT_RECV
-        C-->>G: CHAT_DELIVERY after local commit
-    else Eligible offline recipient
-        M->>O: Publish offline event
-        O-->>P: Consume batch
+        C-->>G: 本地落盘后上报 CHAT_DELIVERY
+    else 符合离线推送条件
+        M->>O: 发布离线推送事件
+        O-->>P: 批量消费并调用厂商推送
     end
 ```
 
@@ -70,16 +70,15 @@ sequenceDiagram
 | `CHAT_DELIVERY` | 单聊接收设备确认连续落盘进度，按账号合并 |
 | `CHAT_READ` | 用户推进会话已读水位 |
 | `MESSAGE_SEND_REJECTED` | 消费端拒收后的尽力在线提示 |
-| `MESSAGE_SEND_REJECTED` | Best-effort notice that a broker-accepted send was rejected by authoritative validation |
 
 ```mermaid
 stateDiagram-v2
     [*] --> sending
-    sending --> broker_accepted: CHAT_SEND_ACK
-    broker_accepted --> failed: MESSAGE_SEND_REJECTED or send-status REJECTED
-    broker_accepted --> committed: send-status COMMITTED or history sync
-    committed --> delivered: peer CHAT_DELIVERY watermark covers seq
-    delivered --> read: peer CHAT_READ watermark covers seq
+    sending --> broker_accepted: 收到 CHAT_SEND_ACK
+    broker_accepted --> failed: 收到 MESSAGE_SEND_REJECTED 或 send-status 返回 REJECTED
+    broker_accepted --> committed: send-status 返回 COMMITTED 或历史同步命中
+    committed --> delivered: 对端 CHAT_DELIVERY 水位覆盖 seq
+    delivered --> read: 对端 CHAT_READ 水位覆盖 seq
 ```
 
 单聊先提交本地存储，再报告连续送达水位。参见[送达水位](/docs/concepts/delivery-ack-flow)、[已读回执](/docs/concepts/read-receipt-flow)与[发信管线](/docs/concepts/message-send-pipeline)。

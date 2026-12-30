@@ -6,7 +6,6 @@ import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationIncrementalSyncResult;
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
@@ -385,8 +384,7 @@ class LastMessageSyncRecoveryTest {
                     memberRepo,
                     epochRepo,
                     stateStore,
-                    historyQuery,
-                    mock(ReadStateService.class));
+                    historyQuery);
         }
 
         private void seedView(String ownerUserId, String convId, int chatType, String targetId) {

@@ -84,12 +84,6 @@ Full execution runbook and command templates live in `server/perf/CAPACITY_PLAN.
 4. **Control-plane & churn overlay**: ~2% concurrent operations covering message revocation (`im_message_mutation` and incremental conversation sync), group join/leave/kick (`membership_version` fail-closed and post-ACK rejection `7004`), media presign metadata (`postdepot`), deep-page history pulls, and 2%–5%/min rolling reconnects with incremental sync.
 5. **Acceptance gates**: ≥ 99% send rate achievement, ≥ 99.9% AUTH success, Broker ACK P99 ≤ 200ms, online E2E P99 ≤ 500ms, 100% PostgreSQL bidirectional conservation, `dup_seq=0`, zero group delivery ACKs, zero unauthorized/duplicate visibility, and zero Redis evictions.
 
-## Historical measurements and acceptance criteria
-
-These short, co-located tests predate the delivery service merger. The results are version-specific and cannot establish capacity for the six-service topology or a multi-host deployment.
-
-- §20.3 — `G4_r10` 197–570ms and `G5_12` 113–565ms both failed the 500ms gate.
-- §20.4 — `G4_r10` 107–142ms and `G5_15` 93–146ms passed. The latter targeted 74,850 deliveries/s without read ACKs.
-- §20.5 — `G4_r10` 189–495ms and `G4_8_r30` 120–215ms passed. **`G4_r30` failed at 550–14,500ms** despite zero `1902` rejections. Samples showed 391 of 400 status threads waiting on one shared Lettuce connection. Multi-host capacity remains unverified.
+## References
 
 - Authoritative sources: `docs/OBSERVABILITY.md`, `server/docs/architecture/BENCHMARKS.md`, `server/perf/CAPACITY_PLAN.md`, `server/perf/README.md`

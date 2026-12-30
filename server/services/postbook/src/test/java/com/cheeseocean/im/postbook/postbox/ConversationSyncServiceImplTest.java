@@ -3,11 +3,9 @@ package com.cheeseocean.im.postbook.postbox;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshotPage;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
-import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.Message;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
@@ -54,7 +52,6 @@ class ConversationSyncServiceImplTest {
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         UserConversation conversation = new UserConversation();
         conversation.setConversationId("s:u100:u200");
@@ -67,8 +64,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 syncPointRepository,
                 stateStore,
-                historyQueryService,
-                readStateService
+                historyQueryService
         );
 
         Map<String, Long> result = service.getConversationMaxSeqs("u100", List.of());
@@ -82,7 +78,6 @@ class ConversationSyncServiceImplTest {
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         when(conversationService.getConversationIds("u100")).thenReturn(null);
 
@@ -90,8 +85,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 syncPointRepository,
                 stateStore,
-                historyQueryService,
-                readStateService
+                historyQueryService
         );
 
         Map<String, Long> result = service.getConversationMaxSeqs("u100", List.of());
@@ -105,7 +99,6 @@ class ConversationSyncServiceImplTest {
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         UserConversation conversation = new UserConversation();
         conversation.setOwnerUserId("u100");
@@ -125,8 +118,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 syncPointRepository,
                 stateStore,
-                historyQueryService,
-                readStateService
+                historyQueryService
         );
 
         SeqRangeRequest range = new SeqRangeRequest();
@@ -146,7 +138,6 @@ class ConversationSyncServiceImplTest {
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
         String conversationId = "s:u100:u200";
 
         UserConversation conversation = new UserConversation();
@@ -169,7 +160,7 @@ class ConversationSyncServiceImplTest {
         when(historyQueryService.pullMessagesPageBySeqRange(conversationId, 101L, 101L, 10)).thenReturn(page);
 
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
-                conversationService, syncPointRepository, stateStore, historyQueryService, readStateService);
+                conversationService, syncPointRepository, stateStore, historyQueryService);
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId(conversationId);
         range.setBeginSeq(101L);
@@ -189,7 +180,6 @@ class ConversationSyncServiceImplTest {
         UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         when(conversationService.getConversations("u100", List.of("s:u100:u200"))).thenReturn(null);
 
@@ -197,8 +187,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 syncPointRepository,
                 stateStore,
-                historyQueryService,
-                readStateService
+                historyQueryService
         );
 
         SeqRangeRequest range = new SeqRangeRequest();
@@ -223,8 +212,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 mock(UserConversationSyncPointRepository.class),
                 mock(ConversationStateStore.class),
-                historyQueryService,
-                mock(ReadStateService.class));
+                historyQueryService);
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId(conversationId);
         range.setBeginSeq(1L);
@@ -255,7 +243,7 @@ class ConversationSyncServiceImplTest {
         when(history.pullMessagesPageBySeqRange(conversationId, 1L, 10L, 10)).thenReturn(page);
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(conversations,
                 mock(UserConversationSyncPointRepository.class), hot,
-                history, mock(ReadStateService.class));
+                history);
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId(conversationId);
         range.setBeginSeq(1L);
@@ -266,34 +254,6 @@ class ConversationSyncServiceImplTest {
         Mockito.verify(history).pullMessagesPageBySeqRange(conversationId, 1L, 10L, 10);
     }
 
-    @Test
-    void ackReadSeqShouldDelegateToReadStateService() {
-        ConversationService                 conversationService = mock(ConversationService.class);
-        UserConversationSyncPointRepository syncPointRepository = mock(UserConversationSyncPointRepository.class);
-        ConversationStateStore stateStore = mock(ConversationStateStore.class);
-        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
-
-        ReadSeqUpdate expected = new ReadSeqUpdate();
-        expected.setConversationId("s:u100:u200");
-        expected.setReadSeq(9L);
-        expected.setChanged(true);
-        when(readStateService.acknowledge("u100", "s:u100:u200", 9L)).thenReturn(expected);
-
-        ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
-                conversationService,
-                syncPointRepository,
-                stateStore,
-                historyQueryService,
-                readStateService
-        );
-
-        ReadSeqUpdate update = service.ackReadSeq("u100", "s:u100:u200", 9L);
-
-        assertTrue(update.isChanged());
-        assertEquals(9L, update.getReadSeq());
-        Mockito.verify(readStateService).acknowledge("u100", "s:u100:u200", 9L);
-    }
 
     @Test
     void getConversationReadSnapshotsShouldComputeUnreadFromMaxAndReadWatermarks() {
@@ -311,7 +271,7 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore,
-                historyQueryService, mock(ReadStateService.class));
+                historyQueryService);
 
         var snapshots = service.getConversationReadSnapshots("u100", List.of("s:u100:u200"));
 
@@ -340,7 +300,7 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore,
-                historyQueryService, mock(ReadStateService.class));
+                historyQueryService);
 
         var snapshots = service.getConversationReadSnapshots("u100", convIds);
 
@@ -373,7 +333,7 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore,
-                historyQueryService, mock(ReadStateService.class));
+                historyQueryService);
 
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId("s:u100:u200");
@@ -403,7 +363,7 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore,
-                historyQueryService, mock(ReadStateService.class));
+                historyQueryService);
 
         SeqRangeRequest range = new SeqRangeRequest();
         range.setConversationId("s:u100:u200");
@@ -445,7 +405,7 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 mock(UserConversationSyncPointRepository.class), stateStore,
-                historyQueryService, mock(ReadStateService.class));
+                historyQueryService);
 
         assertThrows(IllegalStateException.class,
                 () -> service.pullMessagesBySeqRanges("u100", List.of(r1, r2), 10));
@@ -499,7 +459,6 @@ class ConversationSyncServiceImplTest {
         ConversationSyncServiceImpl service = new ConversationSyncServiceImpl(
                 conversationService,
                 stateStore,
-                mock(ReadStateService.class),
                 ConversationVisibilityResolver.basic(stateStore, mock(UserConversationSyncPointRepository.class)),
                 1024
         );
@@ -559,8 +518,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 mock(UserConversationSyncPointRepository.class),
                 stateStore,
-                historyQueryService,
-                mock(ReadStateService.class)
+                historyQueryService
         );
         PullMessages pulled = service.pullMessagesBySeqRanges(
                 "u100", List.of(range("s:u100:c1", 1L, 5L), range("s:u100:c1", 11L, 15L)), 10);
@@ -642,8 +600,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 deliveredSyncRepo,
                 stateStore,
-                historyQueryService,
-                mock(ReadStateService.class));
+                historyQueryService);
 
         Map<String, ConversationReadSnapshot> directSnapshots =
                 syncService.getConversationReadSnapshots("uA", allIds);
@@ -693,8 +650,7 @@ class ConversationSyncServiceImplTest {
                 conversationService,
                 syncPointRepo,
                 stateStore,
-                historyQueryService,
-                mock(ReadStateService.class));
+                historyQueryService);
 
         Map<String, ConversationReadSnapshot> snapshots = service.getConversationReadSnapshots("u100", convIds);
 

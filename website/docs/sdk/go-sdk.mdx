@@ -66,11 +66,10 @@ import (
 func newIMEngine(cli *client.Client) *engine.Engine {
 	return engine.New(cli, engine.Config{
 		// StoreFactory 按 userId 返回持久化存储；留空则自动回退到 engine.NewMemoryStore()
-		StoreFactory:         nil,
-		ControlEventPageSize: 100,
-		TypingThrottle:       2 * time.Second,
-		EventBufferSize:      128,
-		DeviceID:             "device-001",
+		StoreFactory:    nil,
+		TypingThrottle:  2 * time.Second,
+		EventBufferSize: 128,
+		DeviceID:        "device-001",
 	})
 }
 ```

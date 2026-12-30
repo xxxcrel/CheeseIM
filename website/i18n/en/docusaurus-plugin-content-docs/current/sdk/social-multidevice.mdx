@@ -63,4 +63,4 @@ err = cli.KickoffAll(ctx)
 
 - **HTTP control-plane errors**: Inspect the returned `error` and apply bounded exponential backoff for network timeouts and 5xx responses; for 401/403, check whether the token has expired or the account is banned/blocked.
 - **TCP disconnect**: Pause outbound sends and perform a backed-off `Reconnect` using `TokenProvider`. Never auto-reconnect after receiving `FORCE_LOGOUT`.
-- **Event buffer overflow**: Monitor overflow signals and actively invoke `SyncConversations`, `SyncControlEvents`, and `GetConversationMaxSeqs` to converge local state.
+- **Event buffer overflow**: Monitor overflow signals and actively invoke `SyncConversations`, `GetConversationMaxSeqs`, and `SyncConversationMutations` to converge local state.

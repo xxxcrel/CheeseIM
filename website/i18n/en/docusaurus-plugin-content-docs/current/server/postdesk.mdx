@@ -191,7 +191,7 @@ flowchart TD
 
 - **Constant-time dual-secret rotation & CIDR allowlist**: `ServerApiAuthInterceptor` checks `X-IM-Server-Secret` using `MessageDigest.isEqual` against both `secret` and `previous-secret`, fails closed when unconfigured, and supports IPv4/IPv6 + CIDR allowlists (`allowed-ips`).
 - **Stateless token issuance (`/api/server/tokens`)**: When the caller provides `nickname` or sets `skipProfileLookup=true`, token signing skips synchronous `UserInfoService.getUserInfo` RPCs to avoid amplifying login storms.
-- **Single-RPC group creation**: Both `ServerAdminController` and `GroupFacade` invoke `GroupMembershipCommandService.createGroup` directly without secondary `ConversationService` calls, preventing accidental view fanout on `SUPER_GROUP`.
+- **Single-RPC group creation**: Both `ServerAdminController` and `GroupFacade` invoke `GroupMembershipCommandService.createGroup` in a single RPC, letting `postbook` decide inside one local transaction whether to create member conversation views based on group type.
 
 ---
 

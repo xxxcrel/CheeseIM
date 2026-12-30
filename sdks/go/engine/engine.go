@@ -59,7 +59,6 @@ type SDKClient interface {
 	GetConversationCursor() sdktypes.ConversationSyncCursor
 	UpdateConversationCursor(cursor sdktypes.ConversationSyncCursor)
 	SyncConversations(ctx context.Context) (sdktypes.ConversationSyncResult, error)
-	SyncControlEvents(ctx context.Context, cursor int64, limit int) (sdktypes.ControlEventSyncResult, error)
 	DeleteConversation(ctx context.Context, conversationID string) error
 
 	PullMessages(ctx context.Context, ranges []sdktypes.SeqRange, limitPerConversation int64) ([]sdktypes.PulledConversationMessages, error)
@@ -87,8 +86,6 @@ type SDKClient interface {
 type Config struct {
 	// StoreFactory 为每个登录账号打开用户隔离的持久化存储；为空时回退到内存 Store。
 	StoreFactory StoreFactory
-	// ControlEventPageSize 控制离线控制事件分页大小，默认 100。
-	ControlEventPageSize int
 	// TypingThrottle 限制同一会话连续发送 Typing START 的最小间隔，默认 2s。
 	TypingThrottle time.Duration
 	// EventBufferSize 为上层订阅事件缓冲大小，默认 128。
@@ -100,14 +97,13 @@ type Config struct {
 }
 
 // Engine 封装跨客户端（TUI / Desktop）通用的 IM 会话状态机、可靠送达确认、
-// 离线控制事件分页补偿、撤回 Tombstone 与纯内存输入中管理。
+// 撤回 Tombstone 与纯内存输入中管理。
 type Engine struct {
-	sdk                  SDKClient
-	storeFactory         StoreFactory
-	controlEventPageSize int
-	typingThrottle       time.Duration
-	deviceID             string
-	now                  func() time.Time
+	sdk            SDKClient
+	storeFactory   StoreFactory
+	typingThrottle time.Duration
+	deviceID       string
+	now            func() time.Time
 
 	mu                sync.RWMutex
 	state             ConnectionState
@@ -139,10 +135,6 @@ type Engine struct {
 
 // New 创建通用 IM 客户端引擎实例。
 func New(sdk SDKClient, cfg Config) *Engine {
-	pageSize := cfg.ControlEventPageSize
-	if pageSize <= 0 {
-		pageSize = 100
-	}
 	typingThrottle := cfg.TypingThrottle
 	if typingThrottle <= 0 {
 		typingThrottle = 2 * time.Second
@@ -162,10 +154,9 @@ func New(sdk SDKClient, cfg Config) *Engine {
 		}
 	}
 	return &Engine{
-		sdk:                  sdk,
-		storeFactory:         factory,
-		controlEventPageSize: pageSize,
-		typingThrottle:       typingThrottle,
+		sdk:                sdk,
+		storeFactory:       factory,
+		typingThrottle:     typingThrottle,
 		deviceID:             cfg.DeviceID,
 		now:                  nowFn,
 		state:                ConnectionLoggedOut,
@@ -700,10 +691,6 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 		return e.Session(), err
 	}
 	e.seedSyncFromStore(st)
-	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
-		e.setState(ConnectionDisconnected)
-		return e.Session(), err
-	}
 	e.syncAllConversationMutations(ctx, st)
 	e.reconcilePendingSendStatus(ctx, st)
 	e.replayPendingDeliveryAcks(st)
@@ -953,82 +940,6 @@ func (e *Engine) syncIncrementalConversations(ctx context.Context, st Store) err
 	return st.SetConversationCursor(result.ConversationSyncCursor)
 }
 
-func (e *Engine) syncOfflineControlEvents(ctx context.Context, st Store) error {
-	cursor, err := st.GetControlEventCursor()
-	if err != nil {
-		return err
-	}
-	userID := e.Session().UserID
-	for {
-		page, err := e.sdk.SyncControlEvents(ctx, cursor, e.controlEventPageSize)
-		if err != nil {
-			return err
-		}
-		var reads []sdktypes.ReadUpdate
-		var deliveries []sdktypes.DeliveryUpdate
-		var selfDeliveries []sdktypes.DeliveryUpdate
-		var revokes []sdktypes.RevokeUpdate
-		var sendRejections []sdktypes.MessageSendRejectedUpdate
-		for _, ev := range page.Events {
-			switch ev.Type {
-			case sdktypes.ControlEventReadAdvanced:
-				if ev.Read != nil && (userID == "" || ev.Read.ReaderID != userID) {
-					reads = append(reads, *ev.Read)
-				}
-			case sdktypes.ControlEventDeliveryAdvanced:
-				if ev.Delivery == nil {
-					continue
-				}
-				if userID != "" && ev.Delivery.RecipientID == userID {
-					selfDeliveries = append(selfDeliveries, *ev.Delivery)
-				} else {
-					deliveries = append(deliveries, *ev.Delivery)
-				}
-			case sdktypes.ControlEventMessageRevoked:
-				if ev.Revoke != nil {
-					revokes = append(revokes, *ev.Revoke)
-				}
-			case sdktypes.ControlEventMessageSendRejected:
-				if ev.SendRejected != nil {
-					rej := *ev.SendRejected
-					if rej.ConversationID == "" {
-						rej.ConversationID = ev.ConversationID
-					}
-					sendRejections = append(sendRejections, rej)
-				}
-			}
-		}
-		for _, rej := range sendRejections {
-			if err := e.applyMessageSendRejected(st, rej); err != nil {
-				return err
-			}
-		}
-		nextCursor := page.NextCursor
-		if nextCursor < cursor {
-			nextCursor = cursor
-		}
-		// 每页先原子应用已读/送达/撤回再推进游标；落盘失败立即终止后续分页。
-		if err := st.ApplyControlEventPage(nextCursor, reads, deliveries, revokes); err != nil {
-			return err
-		}
-		if len(selfDeliveries) > 0 {
-			if pendings, err := st.PendingDeliveryAcks(); err == nil {
-				for _, d := range selfDeliveries {
-					for _, p := range pendings {
-						if p.ConversationID == d.ConversationID && p.DeliveredSeq <= d.DeliveredSeq {
-							_ = st.CompleteDeliveryAck(p.OperationID)
-						}
-					}
-				}
-			}
-		}
-		if !page.HasMore || nextCursor <= cursor {
-			return nil
-		}
-		cursor = nextCursor
-	}
-}
-
 func (e *Engine) getMutationCursor(st Store, conversationID string) sdktypes.MessageMutationSyncCursor {
 	if mcs, ok := st.(MutationCursorStore); ok {
 		if cursor, err := mcs.GetMutationCursor(conversationID); err == nil {
@@ -1090,7 +1001,7 @@ func (e *Engine) syncConversationMutations(ctx context.Context, st Store, conver
 	}
 	cursor := e.getMutationCursor(st, conversationID)
 	for guard := 0; guard < 20; guard++ {
-		page, err := mc.SyncConversationMutations(ctx, conversationID, cursor, e.controlEventPageSize)
+		page, err := mc.SyncConversationMutations(ctx, conversationID, cursor, 100)
 		if err != nil {
 			return err
 		}
@@ -1500,9 +1411,6 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 		}
 	}
 
-	if err := e.syncOfflineControlEvents(ctx, st); err != nil {
-		e.emit(Event{Kind: EventError, Err: err})
-	}
 	e.syncAllConversationMutations(ctx, st)
 	e.reconcilePendingSendStatus(ctx, st)
 	e.replayPendingDeliveryAcks(st)

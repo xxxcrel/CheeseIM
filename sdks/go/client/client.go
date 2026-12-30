@@ -224,15 +224,6 @@ func (c *Client) SyncConversations(ctx context.Context) (types.ConversationSyncR
 	return result, nil
 }
 
-// SyncControlEvents pulls one reliable control-event page after the supplied user-scoped cursor.
-func (c *Client) SyncControlEvents(ctx context.Context, cursor int64, limit int) (types.ControlEventSyncResult, error) {
-	token := c.accessTokenSnapshot()
-	if token == "" {
-		return types.ControlEventSyncResult{}, fmt.Errorf("sdk client not initialized")
-	}
-	return c.httpClient.SyncControlEvents(ctx, token, cursor, limit)
-}
-
 // SyncConversationMutations 按会话游标增量拉取持久化消息 mutation（撤回）记录。
 func (c *Client) SyncConversationMutations(
 	ctx context.Context,

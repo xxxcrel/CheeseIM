@@ -32,7 +32,7 @@ sequenceDiagram
 2. Missing messages and mismatched conversation IDs return `MESSAGE_NOT_FOUND`. A different sender receives `MESSAGE_REVOKE_FORBIDDEN`.
 3. The default window is 120 seconds. The mutation ID derives from the server message ID and mutation type.
 4. Fetch `GET /api/im/conversations/{conversationId}/mutations` with `afterCreatedAt` and `afterMutationId`. The Go and TypeScript engines can refresh revocations even if the highest sequence stays unchanged.
-5. `GET /api/im/conversations/control-events` returns an empty compatibility page.
+5. Standard history queries automatically overlay persisted revocation mutations.
 
 A failed online notification cannot undo the persisted mutation. Large recipient sets are dispatched asynchronously.
 

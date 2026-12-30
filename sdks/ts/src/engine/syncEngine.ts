@@ -12,7 +12,6 @@ import { CheeseWsClient, WsCommandError } from "../protocol/wsClient.js";
 import {
   ChatType,
   ContentType,
-  ControlEventType,
   ErrorAction,
   type ErrorActionName,
   ErrorCode,
@@ -21,7 +20,6 @@ import {
   TypingAction,
   type AttachmentPayload,
   type ConnectionStatus,
-  type ControlEventRecord,
   type ConversationRecord,
   type ConversationSyncCursor,
   type DiagnosticsSnapshot,
@@ -314,7 +312,6 @@ export class CheeseSyncEngine {
   private conversations = new Map<string, ConversationRecord>();
   private messagesByConv = new Map<string, MessageRecord[]>();
   private conversationCursor: ConversationSyncCursor = { versionId: "", version: 0, idHash: 0 };
-  private controlEventCursor = 0;
   private mutationCursors = new Map<string, MessageMutationSyncCursor>();
   private revokeTombstones = new Map<string, RevokeTombstone>();
   private coveredRangesByConv = new Map<string, Array<{ beginSeq: number; endSeq: number }>>();
@@ -424,7 +421,6 @@ export class CheeseSyncEngine {
       sessionId: this.session?.sessionId ?? "",
       latencyMs: this.latencyMs,
       reconnectAttempts: this.ws.getReconnectAttempts(),
-      controlEventCursor: this.controlEventCursor,
       conversationCount: this.conversations.size,
       cachedMessageCount,
       lastSyncAt: this.lastSyncAt,
@@ -459,7 +455,6 @@ export class CheeseSyncEngine {
       this.emitUserAvatars();
     }
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
-    this.controlEventCursor = 0;
     this.mutationCursors.clear();
     this.revokeTombstones.clear();
     this.coveredRangesByConv.clear();
@@ -507,7 +502,6 @@ export class CheeseSyncEngine {
         }
       }
       this.conversationCursor = cached.conversationCursor;
-      this.controlEventCursor = cached.controlEventCursor;
       this.emitConversations();
     }
 
@@ -540,7 +534,6 @@ export class CheeseSyncEngine {
     this.userAvatars.clear();
     this.pendingProfileIds.clear();
     this.conversationCursor = { versionId: "", version: 0, idHash: 0 };
-    this.controlEventCursor = 0;
     this.mutationCursors.clear();
     this.revokeTombstones.clear();
     this.coveredRangesByConv.clear();
@@ -616,7 +609,6 @@ export class CheeseSyncEngine {
     await this.syncReadSnapshotsAndMaxSeqs();
     if (!this.isSameLoginSession(originEpoch, userId)) return;
     await Promise.allSettled([
-      this.catchUpControlEvents(),
       this.syncAllConversationMutations(),
       this.reconcilePendingSendStatus(),
       this.refreshRoster(),
@@ -734,62 +726,6 @@ export class CheeseSyncEngine {
     }
     if (changed) {
       this.emitConversations();
-    }
-  }
-
-  async catchUpControlEvents(): Promise<void> {
-    if (!this.session) return;
-    const originEpoch = this.sessionEpoch;
-    const originUserId = this.session.userId;
-    const token = this.session.token;
-    let hasMore = true;
-    let guard = 0;
-    while (hasMore && guard < 10) {
-      guard += 1;
-      const res = await this.http.syncControlEvents(token, this.controlEventCursor, 100);
-      if (!this.isSameLoginSession(originEpoch, originUserId)) return;
-      for (const ev of res.events) {
-        this.applyControlEvent(ev);
-      }
-      if (res.nextCursor > this.controlEventCursor) {
-        this.controlEventCursor = res.nextCursor;
-      }
-      hasMore = res.hasMore && res.events.length > 0;
-    }
-  }
-
-  applyControlEvent(ev: ControlEventRecord): void {
-    if (ev.type === ControlEventType.READ_ADVANCED && ev.read) {
-      this.handleReadNotify({
-        conversationId: ev.read.conversationId || ev.conversationId,
-        readerId: ev.read.readerId,
-        readSeq: ev.read.readSeq,
-        updatedAt: ev.read.updatedAt,
-      });
-    } else if (ev.type === ControlEventType.MESSAGE_REVOKED && ev.revoke) {
-      this.handleRevokeNotify({
-        conversationId: ev.revoke.conversationId || ev.conversationId,
-        serverMsgId: ev.revoke.serverMsgId,
-        operatorUserId: ev.revoke.operatorUserId,
-        operatorName: ev.revoke.operatorName,
-        targetSenderId: ev.revoke.targetSenderId,
-        targetSenderName: ev.revoke.targetSenderName,
-        revokedAt: ev.revoke.revokedAt,
-        mutationVersion: ev.revoke.mutationVersion,
-      });
-    } else if (ev.type === ControlEventType.DELIVERY_ADVANCED && ev.delivery) {
-      this.handleDeliveryNotify({
-        conversationId: ev.delivery.conversationId || ev.conversationId,
-        recipientId: ev.delivery.recipientId,
-        deviceId: ev.delivery.deviceId,
-        deliveredSeq: ev.delivery.deliveredSeq,
-        updatedAt: ev.delivery.updatedAt,
-      });
-    } else if (ev.type === ControlEventType.MESSAGE_SEND_REJECTED && ev.sendRejected) {
-      this.handleMessageSendRejected({
-        ...ev.sendRejected,
-        conversationId: ev.sendRejected.conversationId || ev.conversationId,
-      });
     }
   }
 
@@ -2573,7 +2509,6 @@ export class CheeseSyncEngine {
         conversations: this.getConversations(),
         messagesByConv: this.getPersistableMessages(),
         conversationCursor: this.conversationCursor,
-        controlEventCursor: this.controlEventCursor,
         mutationCursors,
         revokeTombstones,
         updatedAt: Date.now(),

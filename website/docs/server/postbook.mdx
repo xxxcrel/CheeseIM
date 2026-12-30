@@ -51,7 +51,6 @@ classDiagram
         +ensureSingleChatConversations(reqs)
         +createGroupConversationsInCurrentTransaction(groupId, convId, members, plan)
         +deleteConversation(owner, convId)
-        +ensureSingleChatConversations(requests)
     }
     class ConversationSyncServiceImpl {
         +getConversationMaxSeqs(userId, convIds)
@@ -114,11 +113,11 @@ sequenceDiagram
     participant VIEW as ConversationViewCache
     participant SYNC as ConversationVersionSyncCoordinator
     participant PERM as ConversationPermissionServiceImpl
-    participant DB as Business Storage (Cursor / Log / View)
+    participant DB as 业务存储 (Cursor / Log / View)
 
     C->>CS: syncConversations(userId, versionId, version, idHash)
-    CS->>VIEW: Filter IDs by permission and deletion watermark
-    VIEW-->>CS: Visible IDs for hash comparison
+    CS->>VIEW: 按权限与删除水位过滤会话 ID
+    VIEW-->>CS: 返回可见会话 ID 供哈希比对
     CS->>SYNC: syncConversations(userId, versionId, version, idHash)
     SYNC->>DB: 读取 ConversationVersionAnchor 与当前 idHash
     alt versionId 失配 / version 越界 / 同版本但 idHash 失配
@@ -154,12 +153,12 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    G["postoffice"] --> B["postbook · authorize and bound"]
+    G["postoffice"] --> B["postbook · 鉴权与上界收敛"]
     B --> R["Redis · uc:s · r / d"]
-    R --> P["PostgreSQL · sync point"]
+    R --> P["PostgreSQL · 同步点"]
     R --> M["postmaster · dispatchBatch"]
-    M --> O["Online devices"]
-    P --> S["read-snapshots"]
+    M --> O["在线设备"]
+    P --> S["read-snapshots 快照"]
 ```
 
 多台设备的 [CHAT_DELIVERY](/docs/concepts/delivery-ack-flow) 合并为单个用户会话送达水位。群和通知不上报送达。群 [CHAT_READ](/docs/concepts/read-receipt-flow) 要求正常群和开放成员区间，仅通知阅读者自身多端。在线通知与持久化分别异步处理，离线端按快照补齐。
@@ -190,7 +189,7 @@ flowchart LR
     VIEW --> EVICT
 ```
 
-1. **普通群自动升格与零跨 RPC 故障窗口**：建群或加人导致 `NORMAL_GROUP` 成员数超过 `cheeseim.business.group.normal-max-members`（默认 `500`）时，在同一个本地持久化事务内自动升格为读扩散 `SUPER_GROUP`；未超限的 `NORMAL_GROUP` 在同一事务内直接调用进程内 Spring 协作者 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 批量建视图与版本日志，消除早期“建群成功但跨 RPC 建视图失败”的半提交窗口。
+1. **普通群自动升格与单事务视图提交**：建群或加人导致 `NORMAL_GROUP` 成员数超过 `cheeseim.business.group.normal-max-members`（默认 `500`）时，在同一个本地持久化事务内自动升格为读扩散 `SUPER_GROUP`；未超限的 `NORMAL_GROUP` 在同一事务内直接调用进程内 Spring 协作者 `ConversationSettingsMutationService.createGroupConversationsInCurrentTransaction` 批量建视图与版本日志，保证建群与初始成员视图原子提交。
 2. **好友双向写扩散与原子提交**：`FriendRelationServiceImpl.acceptFriendRequest` 通过 `PersistenceTransactionExecutor` 在单一事务内更新好友申请态并写入双向好友记录，提交后再发实时通知与缓存失效。
 3. 删除只隐藏当前用户的会话，保留聊天历史。读侧按可见水位判断是否重新出现。
 4. **写后提交缓存失效（`PostCommitCacheInvalidator`）与防击穿**：

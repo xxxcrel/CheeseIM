@@ -11,17 +11,17 @@ description: 按可见水位限制已读请求，合并多端进度，通过快�
 
 ```mermaid
 flowchart TD
-    C["CHAT_READ"] --> G["postoffice · check connection"]
+    C["CHAT_READ"] --> G["postoffice · 校验连接身份"]
     G --> B["postbook · ReadStateServiceImpl"]
-    B --> A{"Authorized?"}
-    A -->|No| X["Reject without advancing"]
-    A -->|Yes| V["Resolve visible maximum"]
+    B --> A{"校验通过？"}
+    A -->|否| X["拒绝且不推进水位"]
+    A -->|是| V["解析可见历史最大序号"]
     V --> R["Redis · advanceReadSeqOnly"]
     R --> P["ReadSeqPersistenceWriter"]
     P --> DB["PostgreSQL · read_seq"]
-    R -->|Advanced or repeated at current seq| W["ReadStateAsyncEventWriter"]
+    R -->|水位推进或同水位重试| W["ReadStateAsyncEventWriter"]
     W --> M["postmaster · dispatchBatch"]
-    M --> O["postoffice · online recipients"]
+    M --> O["postoffice · 在线目标设备"]
 ```
 
 单聊校验规范 ID 和参与者。群聊由 `resolveGroupReadAccess` 校验群状态和开放成员区间，`resolveGroupAckWatermark` 限定可见历史。只有已关闭区间的成员无法推进群已读。普通群与超级群都只同步阅读者本人的设备。
@@ -52,7 +52,7 @@ message ProtoChatReadNotify {
 
 ### HTTP
 
-使用 `GET /api/im/conversations/read-snapshots` 或 `/read-snapshots/page` 同步 `readSeq`。单聊另有 `peerReadSeq` 和 `peerDeliveredSeq`。`GET /api/im/conversations/control-events` 返回兼容空页。撤回使用[独立的变更游标](/docs/concepts/message-revoke-flow)。
+使用 `GET /api/im/conversations/read-snapshots` 或 `/read-snapshots/page` 同步 `readSeq`。单聊另有 `peerReadSeq` 和 `peerDeliveredSeq`。撤回使用[独立的变更游标](/docs/concepts/message-revoke-flow)。
 
 ## 重复确认与未读
 

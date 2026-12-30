@@ -17,7 +17,6 @@ export interface UserCacheSnapshot {
   conversations: ConversationRecord[];
   messagesByConv: Record<string, MessageRecord[]>;
   conversationCursor: ConversationSyncCursor;
-  controlEventCursor: number;
   mutationCursors?: Record<string, MessageMutationSyncCursor>;
   revokeTombstones?: Record<string, RevokeTombstone>;
   updatedAt: number;

@@ -6,7 +6,6 @@ export {
   ChatType,
   CommandType,
   ContentType,
-  ControlEventType,
   FriendRequestStatus,
   GroupMemberRole,
   MessageStatus,
@@ -20,7 +19,6 @@ export {
   type ChatTypeCode,
   type CommandTypeCode,
   type ConnectionStatus,
-  type ControlEventTypeCode,
   type ConversationRecord,
   type DensityMode,
   type DiagnosticRow,
@@ -60,7 +58,6 @@ import type {
 } from "@cheeseim/ui/types";
 
 export {
-  type ControlEventRecord,
   type ConversationSyncCursor,
   type DiagnosticsSnapshot,
   type ReadSnapshot,

@@ -11,25 +11,25 @@ description: 设备确认本地连续落盘进度，服务端按用户和会话�
 
 ```mermaid
 sequenceDiagram
-    participant C as Recipient device
+    participant C as 接收端设备
     participant G as postoffice
     participant B as postbook
     participant R as Redis
     participant P as PostgreSQL
     participant M as postmaster
     C->>G: CHAT_DELIVERY (device_id, op_id, max_delivered_seq)
-    G->>B: Check direct conversation and device
-    B->>B: Bound by visible history
+    G->>B: 校验单聊会话与设备身份
+    B->>B: 按可见历史限定上界
     B->>R: advanceIfPresent
-    alt Missing d
-        B->>P: Load delivered_seq
+    alt 缺少 d 字段
+        B->>P: 加载 delivered_seq
         B->>R: advanceFromPersisted
     end
-    par Write behind
-        B->>P: Merge delivered_seq
-    and Online notification
-        B->>M: Batch delivery notifications
-        M-->>G: Best-effort direct push to sender
+    par 异步落库
+        B->>P: 合并写入 delivered_seq
+    and 在线通知
+        B->>M: 批量发送送达通知
+        M-->>G: 尽力直推至发送方
     end
 ```
 

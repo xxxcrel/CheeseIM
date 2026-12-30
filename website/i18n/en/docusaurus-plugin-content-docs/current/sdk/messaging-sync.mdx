@@ -95,8 +95,8 @@ if len(ranges) > 0 {
 
 ### 3. Revocations and pending sends
 
-`SyncControlEvents` returns an empty compatibility page. Use `read-snapshots` for receipts. See [offline recovery](/docs/examples/offline-recovery) for mutation pagination.
+Use `read-snapshots` for receipts. See [offline recovery](/docs/examples/offline-recovery) for mutation pagination.
 
 The Go `client` exposes `SyncConversationMutations`, which pages conversation revocation tombstones with an `(afterCreatedAt, afterMutationId)` cursor. The `engine` applies these mutations during conversation open and reconnect sync. The `engine` also checks local sends still in `broker_accepted` through HTTP `POST /api/im/conversations/{conversationId}/send-status`, reconciling each `clientMsgId` to `COMMITTED`, `REJECTED`, or `PENDING`.
 
-The server stores rejection terminal states through Redis `RedisSendRejectionStore`: one HASH key per sender, fields composed from conversation and `clientMsgId`, and a 7-day key TTL. Rejections do not create database outbox rows.
+The server stores rejection terminal states through Redis `RedisSendRejectionStore`: one HASH key per sender, fields composed from conversation and `clientMsgId`, and a 7-day key TTL.

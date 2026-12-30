@@ -1,6 +1,6 @@
 ---
 title: Gateway Ingress, Authentication, Thread Pools, and Fast Heartbeat
-description: The security trust model (HS256 IM Token and single-slot revocation), five-pool thread isolation, inEventLoop handoff, fast heartbeat, and three-layer renewal and lease mechanisms of CheeseIM's long-connection gateway.
+description: The security trust model (HS256 IM Token and single-slot revocation), four-pool thread isolation, inEventLoop handoff, fast heartbeat, and three-layer renewal and lease mechanisms of CheeseIM's long-connection gateway.
 ---
 
 # Gateway Ingress, Authentication, Thread Pools, and Fast Heartbeat <StatusBadge status="implemented" />
@@ -11,7 +11,7 @@ description: The security trust model (HS256 IM Token and single-slot revocation
 
 <YouWillLearn>
 - The IM Token trust boundary and single-slot revocation watermarks between a business backend, clients, and `postoffice`
-- Responsibilities of the five thread-isolation pools and their protections against cascading failures
+- Responsibilities of the four thread-isolation pools and their protections against cascading failures
 - How `maxInflightSendsPerConn` and `inEventLoop()` thread switching prevent blocking
 - The EventLoop lock-free fast-heartbeat path, three-layer leases, and failure recovery boundaries
 </YouWillLearn>
@@ -79,7 +79,6 @@ flowchart TD
     INFLIGHT -->|"allowed"| PREP["prepareExecutor<br/>(postoffice-send-prepare-*)"]
     PREP -->|QueueAdapter.sendAsync| MQ["INGRESS queue IO"]
     MQ -->|"Broker ACK (inline)"| EL2["Channel EventLoop<br/>(write ACK / ERROR)"]
-    COMP -->|switch with inEventLoop| IO
 ```
 
 ### 2.1 `BusinessMessageExecutor` Three-Pool Isolation and Responsibilities
@@ -97,15 +96,15 @@ The three pools are isolated by semantics and blocking behavior, so they do not 
 
 ### 2.2 Asynchronous sending and write callbacks
 
-1. **Two uplink send pools (`GatewayMessageSender`):**
-   - `prepareExecutor` (`postoffice-send-prepare-*`): default `max(8, CPU * 4)` threads and a `40,000`-item queue; handles `postbook` permission lookups and deterministic `serverMsgId` / fingerprint computation (zero per-message Redis claims).
-   - After removing `send-inbox`, the Broker ACK callback performs zero blocking I/O and no longer needs a separate `completionExecutor` pool; it constructs the response inline and hands it back to the channel's EventLoop.
+1. **Asynchronous uplink sending (`GatewayMessageSender`):**
+   - `prepareExecutor` (`postoffice-send-prepare-*`): default `max(8, CPU * 4)` threads and a `40,000`-item queue; handles `postbook` permission lookups and deterministic `serverMsgId` / fingerprint computation.
+   - The Broker ACK callback constructs the response inline and switches back to the channel's EventLoop for writing.
 2. **Downstream completion**. The `ChannelFuture` listener in `OnlineDispatcherImpl` commits or releases the local claim in `LocalDeliveryDedupStore` without Redis I/O.
 
 ### 2.3 Connection Backpressure and `inEventLoop` Handoff
 
 - **Bounded concurrency and fast failure:** each connection is limited by `maxInflightSendsPerConn` (16 by default; over limit returns `1006 RATE_LIMITED`) and all three pools use bounded queues (saturation returns `1902 SERVICE_UNAVAILABLE`). Fast failure prompts client backoff when downstream slows and prevents unbounded in-memory buildup and JVM OOM at the gateway.
-- **Consistent EventLoop thread model:** `AsyncMessageHandler.handleAsync`'s `CompletableFuture` constructs the response inline on the Broker ACK callback and uses `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` to switch back to the channel's EventLoop. This prevents frame-write ordering and `isWritable()` / `ctx.close()` state races while eliminating the `AbortPolicy` rejection window of a separate completion pool.
+- **Consistent EventLoop thread model:** `AsyncMessageHandler.handleAsync`'s `CompletableFuture` constructs the response inline on the Broker ACK callback and uses `if (!ctx.executor().inEventLoop()) ctx.executor().execute(finish)` to switch back to the channel's EventLoop. This prevents frame-write ordering and `isWritable()` / `ctx.close()` state races.
 
 ---
 
@@ -119,7 +118,7 @@ At million-long-connection scale, directly querying Redis or synchronously calli
 | **Online-route heartbeat renewal** | `RouteHeartbeatBuffer` | Redis `online:user:v2:{userId}` | **Keep route alive:** renew the route TTL for the gateway node hosting a device, preventing offline push while its client is online | Four-shard batch flush plus `stageFullRefreshIfDue` full-refresh fallback |
 | **Global login Lease renewal** | `LoginLeaseHeartbeatBuffer` | Global Redis login Lease (`generation` fence) | **Exclusive login lease:** proves that the connection still legally holds the unique login right for an account on a device; supports same-device exclusion across nodes | If renewal returns `FENCED` / `MISSING`, physically kick the connection using its `generation` |
 
-> **Terminology:** These three connection-level leases govern **local Token-revocation cache validity**, **online-route TTL**, and **cross-node exclusive login ownership**, respectively. The send pipeline no longer maintains per-message Redis claim leases; idempotency and conflicts are adjudicated solely by `postmaster`'s history store `im_message_id_mapping` (see [Message Send Pipeline Design](/docs/concepts/message-send-pipeline)).
+> **Terminology:** These three connection-level leases govern **local Token-revocation cache validity**, **online-route TTL**, and **cross-node exclusive login ownership**, respectively. Message idempotency and conflicts are adjudicated solely by `postmaster`'s history store `im_message_id_mapping` (see [Message Send Pipeline Design](/docs/concepts/message-send-pipeline)).
 
 ```mermaid
 flowchart TD

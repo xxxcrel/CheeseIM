@@ -6,7 +6,7 @@ description: 配置当前唯一关系存储实现 PostgreSQL、历史库物理�
 # PostgreSQL 存储配置 <StatusBadge status="validated" />
 
 <Intro>
-当前工作区的关系存储实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`）。MySQL 与 MongoDB 适配和部署脚本已从当前版本移除。业务库与消息历史库可使用同一 PostgreSQL 实例，也可由 `postmaster` 配置为物理分离的 PostgreSQL 数据库。
+当前工作区的关系存储实现为 PostgreSQL（`storage-jdbc` + `storage-postgres`）。业务库与消息历史库可使用同一 PostgreSQL 实例，也可由 `postmaster` 配置为物理分离的 PostgreSQL 数据库。
 </Intro>
 
 ## 连接配置

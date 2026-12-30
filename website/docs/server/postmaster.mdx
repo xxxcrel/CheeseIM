@@ -41,15 +41,15 @@ flowchart LR
 1. `IngressEventListener` 保留每条记录的原始批次下标，批内按 `serverMsgId` 及 `(canonicalConversationId, senderId, clientMsgId)` 去重。群权限按群和 sender 批量向 `postbook` 复核。
 2. `MessageHistoryRepository.commitBatch` 是持久消息幂等的唯一裁决点。它按会话升序锁定序列表行，由无状态 `ConversationSeqAllocator` 根据已提交上界分配 seq，并将历史、附件元数据和带 `payloadFingerprint` 的映射原子提交。
 3. 同指纹重放恢复原消息快照、seq 和首次群成员版本；指纹冲突按原始下标隔离。已提交事务不会因消费位点重放而再次分配 seq。
-4. 事务提交后才维护会话视图、推进会话级 `conv:pubState` 并启动下游投递。不会按用户写扩散 `userMaxSeq` 或热未读水位；未读在读路径基于会话发布上界与 readSeq 计算。
-5. 对已获 Broker ACK 但被消费端权威群权限检查拒绝的消息，发送方可收到尽力在线推送的 `MESSAGE_SEND_REJECTED`。拒收不写控制事件 Outbox；SDK 的 pending-send 查询可恢复尚未收到通知的发送状态。
+4. 事务提交后维护会话视图、推进会话级 `conv:pubState` 并启动下游投递；未读在读路径基于会话发布上界与 readSeq 计算。
+5. 对已获 Broker ACK 但被消费端权威群权限检查拒绝的消息，发送方可收到尽力在线推送的 `MESSAGE_SEND_REJECTED`；SDK 的 pending-send 查询可恢复尚未收到通知的发送状态。
 
 ## 在线投递与群扩散
 
 - 单聊与通知通过 `deliverBatchAsync` 按会话散列到有界单线程分片，按网关节点合帧。分片只约束本进程内已入队的任务。队列满时按 `needOfflinePush` 尝试离线分流。停机排空共用 5 秒预算，已提交消费位点的未执行任务可能丢失提示，持久消息靠授权历史补拉。
 - 普通群通过 `group-fanout` 扇出。一次消费批次按 `(groupId, conversationId, membershipVersion)` 合并任务。在内存中分页读取快照并核对当前授权。默认每页 500 人，每个投递批次最多 500 人，批内多条消息复用一次路由查询。重放从第一页开始。
 - 超级群是读扩散：只持久化消息并向在线成员发送节流的 `SEQ_NUDGE`。客户端按会话 seq 拉取历史。
-- 在线路由查询直接使用 Redis route snapshot。`postmaster` 不经独立投递服务转发，也不维护额外的分布式路由层。
+- 在线路由查询直接使用 Redis route snapshot。
 
 ## 控制通知与消息变更
 

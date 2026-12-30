@@ -239,20 +239,20 @@ sequenceDiagram
     participant M as postmaster
     participant G as OnlineDispatcherImpl
     participant D as LocalDeliveryDedupStore
-    participant N as Netty channel
-    M->>G: Direct push
-    G->>D: Claim delivery on connection
-    alt Already delivered or in progress
-        G-->>M: Return existing status
-    else Acquired
-        G->>N: Write and observe ChannelFuture
-        opt Timeout wins
-            G-->>M: WRITE_PENDING
+    participant N as Netty Channel
+    M->>G: 内网直推
+    G->>D: 按连接申请投递占位
+    alt 已投递或在途处理中
+        G-->>M: 返回既有状态
+    else 占位成功
+        G->>N: 写出帧并监听 ChannelFuture
+        opt 等待超时先触发
+            G-->>M: 返回 WRITE_PENDING
         end
-        N-->>G: Final write outcome
-        G->>D: Commit success or abort failure
-        opt Completion won before timeout
-            G-->>M: Return write result
+        N-->>G: 回调最终写出结果
+        G->>D: 成功提交或失败释放占位
+        opt 写出完成先于超时
+            G-->>M: 返回写出结果
         end
     end
 ```

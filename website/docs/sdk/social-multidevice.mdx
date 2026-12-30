@@ -63,4 +63,4 @@ err = cli.KickoffAll(ctx)
 
 - **HTTP 控制面错误**：检查返回的 `error`，对网络超时与 5xx 做有界指数退避重试；401/403 需检查 Token 过期或是否被封禁/拉黑。
 - **TCP 连接断开**：停止当前发送并在 `TokenProvider` 支持下执行退避 `Reconnect`，切勿收到 `FORCE_LOGOUT` 后自动重连。
-- **事件缓冲溢出**：监控溢出事件并主动调用 `SyncConversations`、`SyncControlEvents` 与 `GetConversationMaxSeqs` 收敛状态。
+- **事件缓冲溢出**：监控溢出事件并主动调用 `SyncConversations`、`GetConversationMaxSeqs` 与 `SyncConversationMutations` 收敛状态。

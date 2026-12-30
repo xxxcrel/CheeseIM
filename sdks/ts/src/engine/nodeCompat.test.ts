@@ -152,11 +152,10 @@ describe("Node.js runtime compatibility", () => {
       conversations: [],
       messagesByConv: {},
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 3,
       updatedAt: Date.now(),
     });
     const loaded = await store.load("u1");
-    expect(loaded?.controlEventCursor).toBe(3);
+    expect(loaded?.conversationCursor.version).toBe(1);
     await store.clear("u1");
     expect(await store.load("u1")).toBeNull();
   });

@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.api.business.domain.Group;
 import com.cheeseocean.im.common.api.business.domain.GroupMember;
 import com.cheeseocean.im.common.api.business.domain.GroupMemberEpoch;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.ConversationReadSnapshot;
 import com.cheeseocean.im.common.api.dto.conversation.MemberVersionRange;
 import com.cheeseocean.im.common.api.dto.conversation.PullMessages;
@@ -51,7 +50,6 @@ class P101SuperGroupTailDiscoveryTest {
         GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
         ConversationStateStore stateStore = mock(ConversationStateStore.class);
         MessageHistoryQueryService historyQuery = mock(MessageHistoryQueryService.class);
-        ReadStateService readStateService = mock(ReadStateService.class);
 
         Group megaGroup = new Group();
         megaGroup.setGroupId("mega-100k");
@@ -99,7 +97,7 @@ class P101SuperGroupTailDiscoveryTest {
 
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
                 conversationService, syncPointRepo, groupRepo, memberRepo, epochRepo,
-                stateStore, historyQuery, readStateService);
+                stateStore, historyQuery);
 
         // 1. 尾部成员主动全量查水位（未传 conversationIds）即可发现 g:mega-100k -> 1
         Map<String, Long> maxSeqs = syncService.getConversationMaxSeqs("member-100000", null);

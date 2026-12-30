@@ -21,30 +21,27 @@ type fakeSDK struct {
 	mu                     sync.Mutex
 	events                 chan sdktypes.Event
 	userID                 string
-	bootstrap              sdktypes.BootstrapData
-	syncConvResult         sdktypes.ConversationSyncResult
-	controlPages           map[int64]sdktypes.ControlEventSyncResult
-	pulledByRange          map[string][]sdktypes.Message
-	serverMaxSeq           map[string]int64
-	syncedMaxSeq           map[string]int64
-	convCursor             sdktypes.ConversationSyncCursor
-	ackCalls               []ackCall
-	typingCalls            []sdktypes.TypingAction
-	deleteConvErr          error
-	deletedConvs           []string
-	friends                []sdktypes.Friend
-	incomingReqs           []sdktypes.FriendRequest
-	outgoingReqs           []sdktypes.FriendRequest
-	groups                 []sdktypes.Group
-	closed                 bool
-	controlSyncRequestedAt []int64
+	bootstrap      sdktypes.BootstrapData
+	syncConvResult sdktypes.ConversationSyncResult
+	pulledByRange  map[string][]sdktypes.Message
+	serverMaxSeq   map[string]int64
+	syncedMaxSeq   map[string]int64
+	convCursor     sdktypes.ConversationSyncCursor
+	ackCalls       []ackCall
+	typingCalls    []sdktypes.TypingAction
+	deleteConvErr  error
+	deletedConvs   []string
+	friends        []sdktypes.Friend
+	incomingReqs   []sdktypes.FriendRequest
+	outgoingReqs   []sdktypes.FriendRequest
+	groups         []sdktypes.Group
+	closed         bool
 }
 
 func newFakeSDK(userID string) *fakeSDK {
 	return &fakeSDK{
 		events:        make(chan sdktypes.Event, 32),
 		userID:        userID,
-		controlPages:  make(map[int64]sdktypes.ControlEventSyncResult),
 		pulledByRange: make(map[string][]sdktypes.Message),
 		serverMaxSeq:  make(map[string]int64),
 		syncedMaxSeq:  make(map[string]int64),
@@ -89,12 +86,6 @@ func (f *fakeSDK) SyncConversations(_ context.Context) (sdktypes.ConversationSyn
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.syncConvResult, nil
-}
-func (f *fakeSDK) SyncControlEvents(_ context.Context, cursor int64, _ int) (sdktypes.ControlEventSyncResult, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.controlSyncRequestedAt = append(f.controlSyncRequestedAt, cursor)
-	return f.controlPages[cursor], nil
 }
 func (f *fakeSDK) DeleteConversation(_ context.Context, conversationID string) error {
 	f.mu.Lock()
@@ -319,56 +310,6 @@ func TestEngineRevokeTombstoneAppliedWhenMessageArrivesLater(t *testing.T) {
 	}
 	if !msgs[0].Revoked || msgs[0].Content != RevokedPlaceholder || msgs[0].RevokedBy != "Bob" {
 		t.Fatalf("expected revoked message hidden by tombstone, got %+v", msgs[0])
-	}
-}
-
-type failingControlStore struct {
-	*MemoryStore
-	failCursor int64
-}
-
-func (s *failingControlStore) ApplyControlEventPage(nextCursor int64, reads []sdktypes.ReadUpdate, deliveries []sdktypes.DeliveryUpdate, revokes []sdktypes.RevokeUpdate) error {
-	if nextCursor == s.failCursor {
-		return errors.New("disk full")
-	}
-	return s.MemoryStore.ApplyControlEventPage(nextCursor, reads, deliveries, revokes)
-}
-
-func TestEngineOfflineControlEventsStopPaginationOnStoreFailure(t *testing.T) {
-	sdk := newFakeSDK("u1")
-	sdk.controlPages[0] = sdktypes.ControlEventSyncResult{
-		Events: []sdktypes.ControlEvent{
-			{
-				Type: sdktypes.ControlEventReadAdvanced,
-				Read: &sdktypes.ReadUpdate{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 3},
-			},
-		},
-		NextCursor: 10,
-		HasMore:    true,
-	}
-	sdk.controlPages[10] = sdktypes.ControlEventSyncResult{
-		NextCursor: 20,
-		HasMore:    true,
-	}
-	sdk.controlPages[20] = sdktypes.ControlEventSyncResult{
-		NextCursor: 30,
-		HasMore:    false,
-	}
-
-	st := &failingControlStore{MemoryStore: NewMemoryStore(), failCursor: 20}
-	eng := New(sdk, Config{
-		StoreFactory: func(string) (Store, error) { return st, nil },
-	})
-
-	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err == nil {
-		t.Fatal("Login() error = nil, want control event store error")
-	}
-	cursor, _ := st.GetControlEventCursor()
-	if cursor != 10 {
-		t.Fatalf("controlCursor = %d, want 10", cursor)
-	}
-	if len(sdk.controlSyncRequestedAt) != 2 {
-		t.Fatalf("pagination did not stop after failure: requested cursors = %v", sdk.controlSyncRequestedAt)
 	}
 }
 

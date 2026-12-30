@@ -3,7 +3,6 @@ package com.cheeseocean.im.postbook.postbox;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.business.domain.ConversationVersionLog;
-import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.api.dto.conversation.SeqRangeRequest;
 import com.cheeseocean.im.common.api.dto.message.SeqRangePage;
@@ -183,7 +182,7 @@ class ConversationAuthorizationTest {
         ConversationStateStore hot = mock(ConversationStateStore.class);
         MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
         ConversationSyncServiceImpl sync = new ConversationSyncServiceImpl(conversations, syncPoint, hot,
-                history, mock(ReadStateService.class));
+                history);
 
         assertThat(sync.getConversationMaxSeqs("attacker", List.of())).isEmpty();
         assertThat(sync.getConversationMaxSeqs("attacker", List.of("s:A:B"))).isEmpty();
@@ -270,7 +269,7 @@ class ConversationAuthorizationTest {
         when(history.pullMessagesPageBySeqRange("s:A:B", 1, 10, 10)).thenReturn(emptyPage);
         ConversationSyncServiceImpl sync = new ConversationSyncServiceImpl(conversations,
                 mock(UserConversationSyncPointRepository.class), hot,
-                history, mock(ReadStateService.class));
+                history);
 
         sync.pullMessagesBySeqRanges("A", List.of(range("s:A:B")), 10);
 

@@ -73,45 +73,27 @@ func TestNewPersistedStoreForUserUsesSeparateNamespacePerUser(t *testing.T) {
 	}
 }
 
-func TestPersistedStoreControlEventCursorSurvivesReloadAndNeverRegresses(t *testing.T) {
-	dir := t.TempDir()
-	first, err := NewPersistedStore(dir)
-	if err != nil {
-		t.Fatalf("NewPersistedStore() error = %v", err)
-	}
-	if err := first.SetControlEventCursor(42); err != nil {
-		t.Fatalf("SetControlEventCursor() error = %v", err)
-	}
-	if err := first.SetControlEventCursor(41); err != nil {
-		t.Fatalf("regressing SetControlEventCursor() error = %v", err)
-	}
-
-	reloaded, err := NewPersistedStore(dir)
-	if err != nil {
-		t.Fatalf("reload NewPersistedStore() error = %v", err)
-	}
-	if got := reloaded.GetControlEventCursor(); got != 42 {
-		t.Fatalf("control cursor = %d, want 42", got)
-	}
-}
-
 func TestPersistedStoreControlSnapshotsSurviveReloadAndDeleteForLateMessages(t *testing.T) {
 	dir := t.TempDir()
 	first, err := NewJSONEngineStore(dir)
 	if err != nil {
 		t.Fatalf("NewJSONEngineStore() error = %v", err)
 	}
-	// 控制事件早于消息体到达并随游标原子落盘。
-	err = first.ApplyControlEventPage(
-		55,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 7}},
-		[]sdktypes.DeliveryUpdate{{ConversationID: "s:u1:u2", RecipientID: "u2", DeliveredSeq: 9}},
-		[]sdktypes.RevokeUpdate{{ConversationID: "s:u1:u2", ServerMsgID: "srv-8", OperatorUserID: "u1", MutationVersion: 3}},
-	)
-	if err != nil {
-		t.Fatalf("ApplyControlEventPage() error = %v", err)
+	if err := first.UpdatePeerRead("s:u1:u2", 7); err != nil {
+		t.Fatalf("UpdatePeerRead() error = %v", err)
 	}
-	// 删除会话后持久化层仍需保留控制快照，避免重启后已推进游标对应的效果丢失。
+	if err := first.UpdatePeerDelivered("s:u1:u2", 9); err != nil {
+		t.Fatalf("UpdatePeerDelivered() error = %v", err)
+	}
+	if _, _, err := first.ApplyRevoke(engine.RevokeTombstone{
+		ConversationID:  "s:u1:u2",
+		ServerMsgID:     "srv-8",
+		RevokedBy:       "u1",
+		MutationVersion: 3,
+	}); err != nil {
+		t.Fatalf("ApplyRevoke() error = %v", err)
+	}
+	// 删除会话后持久化层仍需保留控制快照。
 	if err := first.DeleteConversation("s:u1:u2"); err != nil {
 		t.Fatalf("DeleteConversation() error = %v", err)
 	}
@@ -119,10 +101,6 @@ func TestPersistedStoreControlSnapshotsSurviveReloadAndDeleteForLateMessages(t *
 	reloaded, err := NewJSONEngineStore(dir)
 	if err != nil {
 		t.Fatalf("reload error = %v", err)
-	}
-	cursor, err := reloaded.GetControlEventCursor()
-	if err != nil || cursor != 55 {
-		t.Fatalf("ControlEventCursor = %d err=%v, want 55", cursor, err)
 	}
 
 	items, err := reloaded.UpsertMessages("s:u1:u2", []engine.MessageRecord{
@@ -147,7 +125,7 @@ func TestPersistedStoreControlSnapshotsSurviveReloadAndDeleteForLateMessages(t *
 	}
 }
 
-func TestJSONEngineStoreControlSnapshotWriteFailureDoesNotAdvanceCursorOrMemory(t *testing.T) {
+func TestJSONEngineStoreControlSnapshotWriteFailureDoesNotMutateMemory(t *testing.T) {
 	dir := t.TempDir()
 	st, err := NewJSONEngineStore(dir)
 	if err != nil {
@@ -157,17 +135,8 @@ func TestJSONEngineStoreControlSnapshotWriteFailureDoesNotAdvanceCursorOrMemory(
 		t.Fatal(err)
 	}
 
-	err = st.ApplyControlEventPage(
-		99,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 12}},
-		[]sdktypes.DeliveryUpdate{{ConversationID: "s:u1:u2", RecipientID: "u2", DeliveredSeq: 15}},
-		[]sdktypes.RevokeUpdate{{ConversationID: "s:u1:u2", ServerMsgID: "srv-1", MutationVersion: 1}},
-	)
-	if err == nil {
-		t.Fatal("expected ApplyControlEventPage() error")
-	}
-	if cur, _ := st.GetControlEventCursor(); cur != 0 {
-		t.Fatalf("cursor advanced on failure: %d", cur)
+	if err := st.UpdatePeerRead("s:u1:u2", 12); err == nil {
+		t.Fatal("expected UpdatePeerRead() error")
 	}
 	deliv, read, revokes := st.ps.GetControlSnapshots()
 	if len(deliv) != 0 || len(read) != 0 || len(revokes) != 0 {

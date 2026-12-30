@@ -3,7 +3,6 @@ import {
   ChatType,
   CommandType,
   ContentType,
-  ControlEventType,
   ErrorCode,
   MessageStatus,
   PlatformType,
@@ -138,23 +137,26 @@ describe("syncEngine reconciliation", () => {
     expect(updates["s:u1:u2"]).toHaveLength(1);
     expect(updates["s:u1:u2"][0].text).toBe("待撤回消息");
 
-    engine.applyControlEvent({
-      eventId: "ev-1",
-      cursor: 1,
+    (engine as unknown as {
+      handleRevokeNotify: (payload: {
+        conversationId: string;
+        serverMsgId: string;
+        operatorUserId: string;
+        operatorName: string;
+        targetSenderId: string;
+        targetSenderName: string;
+        revokedAt: number;
+        mutationVersion: number;
+      }) => void;
+    }).handleRevokeNotify({
       conversationId: "s:u1:u2",
-      type: ControlEventType.MESSAGE_REVOKED,
-      createdAt: 2100,
-      expiresAt: 0,
-      revoke: {
-        conversationId: "s:u1:u2",
-        serverMsgId: "srv-9",
-        operatorUserId: "u1",
-        operatorName: "u1",
-        targetSenderId: "u1",
-        targetSenderName: "u1",
-        revokedAt: 2100,
-        mutationVersion: 1,
-      },
+      serverMsgId: "srv-9",
+      operatorUserId: "u1",
+      operatorName: "u1",
+      targetSenderId: "u1",
+      targetSenderName: "u1",
+      revokedAt: 2100,
+      mutationVersion: 1,
     });
 
     expect(updates["s:u1:u2"][0].revoked).toBe(true);
@@ -661,11 +663,6 @@ function makeOkFetchMock(): typeof fetch {
         }),
         { status: 200 },
       );
-    }
-    if (url.includes("/api/im/conversations/control-events")) {
-      return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), {
-        status: 200,
-      });
     }
     if (url.includes("/api/im/user/settings")) {
       return new Response(JSON.stringify({ receiveOpt: 0 }), { status: 200 });
@@ -1280,7 +1277,6 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
       getConversationMaxSeqs: vi.fn().mockResolvedValue([
         { conversationId: "g:mega-100k", maxSeq: 1 },
       ]),
-      syncControlEvents: vi.fn().mockResolvedValue({ events: [], nextCursor: 0, hasMore: false }),
       listFriends: vi.fn().mockResolvedValue([]),
       listIncomingFriendRequests: vi.fn().mockResolvedValue([]),
       listOutgoingFriendRequests: vi.fn().mockResolvedValue([]),
@@ -1463,100 +1459,6 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
     expect(rejectedEvents).toHaveLength(1);
   });
 
-  it("decodes and idempotently applies offline ControlEventType.MESSAGE_SEND_REJECTED (type=7)", async () => {
-    const convId = "g:group1";
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          events: [
-            {
-              eventId: "ev-rej-1",
-              cursor: 31,
-              conversationId: convId,
-              type: ControlEventType.MESSAGE_SEND_REJECTED,
-              payload: JSON.stringify({
-                conversationId: convId,
-                serverMsgId: "smsg_off_1",
-                clientMsgId: "cmsg_off_1",
-                senderId: "u1",
-                code: 1103,
-                permission: "NOT_MEMBER",
-                reason: "removed while offline",
-                rejectedAt: 1735368000000,
-              }),
-              createdAt: 1735368000000,
-              expiresAt: 1735454400000,
-            },
-            {
-              eventId: "ev-rej-dup",
-              cursor: 32,
-              conversationId: convId,
-              type: ControlEventType.MESSAGE_SEND_REJECTED,
-              payload: JSON.stringify({
-                conversationId: convId,
-                serverMsgId: "smsg_off_1",
-                clientMsgId: "cmsg_off_1",
-                senderId: "u1",
-                code: 1103,
-                permission: "NOT_MEMBER",
-                reason: "removed while offline",
-                rejectedAt: 1735368000000,
-              }),
-              createdAt: 1735368000001,
-              expiresAt: 1735454400001,
-            },
-          ],
-          nextCursor: 32,
-          hasMore: false,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
-
-    const rejectedCallbacks = vi.fn();
-    const engine = new CheeseSyncEngine(
-      { apiBaseUrl: "http://example.invalid" },
-      { onMessageSendRejected: rejectedCallbacks },
-      { fetch: fetchMock as unknown as typeof fetch },
-    );
-    (engine as unknown as { session: SessionState }).session = {
-      userId: "u1",
-      token: "tok-u1",
-      deviceId: "web-1",
-      platformId: PlatformType.WEB,
-      nickname: "Alice",
-      loginMode: "token",
-    };
-    const conv = makeConv(convId, 1000);
-    conv.kind = "group";
-    conv.conversationType = ChatType.GROUP;
-    (engine as unknown as { conversations: Map<string, ConversationRecord> }).conversations.set(convId, conv);
-    (engine as unknown as { messagesByConv: Map<string, MessageRecord[]> }).messagesByConv.set(convId, [
-      makeMsg({
-        localId: "cmsg_off_1",
-        conversationId: convId,
-        seq: 0,
-        clientMsgId: "cmsg_off_1",
-        serverMsgId: "smsg_off_1",
-        senderId: "u1",
-        groupId: "group1",
-        chatType: ChatType.GROUP,
-        status: MessageStatus.ACCEPTED,
-        deliveryState: "broker_accepted",
-      }),
-    ]);
-
-    await engine.catchUpControlEvents();
-
-    const msgs = engine.getMessages(convId);
-    expect(msgs).toHaveLength(1);
-    expect(msgs[0].status).toBe(MessageStatus.FAILED);
-    expect(msgs[0].deliveryState).toBe("failed");
-    expect(msgs[0].errorCode).toBe(1103);
-    expect(msgs[0].errorReason).toBe("removed while offline");
-    expect(rejectedCallbacks).toHaveBeenCalledTimes(1);
-  });
-
   it("never downgrades an already committed/delivered/read message on stale rejection", () => {
     const convId = "g:group1";
     const engine = new CheeseSyncEngine(defaultEndpoints, {});
@@ -1597,24 +1499,6 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
           rejectedAt: 1735368000000,
         }),
       ),
-    });
-    engine.applyControlEvent({
-      eventId: "ev-stale",
-      cursor: 50,
-      conversationId: convId,
-      type: ControlEventType.MESSAGE_SEND_REJECTED,
-      createdAt: 1735368000000,
-      expiresAt: 1735454400000,
-      sendRejected: {
-        conversationId: convId,
-        serverMsgId: "smsg_committed",
-        clientMsgId: "cmsg_committed",
-        senderId: "u1",
-        code: 1103,
-        permission: "NOT_MEMBER",
-        reason: "stale offline",
-        rejectedAt: 1735368000000,
-      },
     });
 
     const msgs = engine.getMessages(convId);
@@ -1745,11 +1629,6 @@ describe("syncEngine send session isolation, reauthentication & media retry", ()
           JSON.stringify([{ conversationId: convId, maxSeq: 13 }]),
           { status: 200 },
         );
-      }
-      if (url.includes("/api/im/conversations/control-events")) {
-        return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), {
-          status: 200,
-        });
       }
       if (url.includes("/api/im/user/settings")) {
         return new Response(JSON.stringify({ receiveOpt: 0 }), { status: 200 });
@@ -2492,7 +2371,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 5,
       updatedAt: 1000,
     });
 
@@ -2625,7 +2503,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 3000,
     });
 
@@ -2737,7 +2614,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 1020,
     });
 
@@ -2807,9 +2683,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
       if (url.includes("/api/im/conversations/max-seqs")) {
         return new Response(JSON.stringify([{ conversationId: convId, maxSeq: 10 }]), { status: 200 });
       }
-      if (url.includes("/control-events")) {
-        return new Response(JSON.stringify({ events: [], nextCursor: 0, hasMore: false }), { status: 200 });
-      }
       if (url.includes("/mutations")) {
         return new Response(JSON.stringify({ mutations: [], nextCreatedAt: 0, nextMutationId: "", hasMore: false }), { status: 200 });
       }
@@ -2847,7 +2720,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 1000,
     });
 
@@ -2930,7 +2802,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
       ],
       messagesByConv: { [convId]: pendingMessages },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 125,
     });
 
@@ -3044,7 +2915,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       revokeTombstones: {
         "s-rev": {
           conversationId: convId,
@@ -3147,7 +3017,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 1000,
     });
 
@@ -3230,7 +3099,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
         ],
       },
       conversationCursor: { versionId: "v1", version: 1, idHash: 0 },
-      controlEventCursor: 0,
       updatedAt: 1000,
     });
 
@@ -3282,7 +3150,6 @@ describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, pe
       conversations: [],
       messagesByConv: {},
       conversationCursor: { versionId: "", version: 0, idHash: 0 },
-      controlEventCursor: 0,
       revokeTombstones: tombstones,
       updatedAt: 1000,
     });

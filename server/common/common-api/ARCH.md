@@ -62,7 +62,7 @@
 - `QueueMessageMapper` 使用 `ProtoQueueMessage` 封装 `ProtoMessage`、`gatewayRecvAtMs`、`membershipVersion` 与 `payloadFingerprint`。客户端消息与发送指纹使用 `ProtoMessageMapper`。
 - `TopicNames` 声明 `ingress`、`group-fanout`、`offlinepush`。在线投递由 `postmaster` 在历史提交后调用网关，普通群按成员页复用路由。
 - `OfflinePushEvent.sessionType` / `contentType` 暂用 `Integer`，是历史遗留，新增请保持一致。
-- `ReadStateService` 是所有已读入口的唯一共享契约；`ConversationSyncService.ackReadSeq` 暂保留兼容，新增入口禁止绕过前者复制推进逻辑。
+- `ReadStateService` 是所有已读入口的唯一共享契约。
 - `DeliveryStateService` 校验单聊送达 ACK，Redis Lua 推进 `d`，写后缓冲将合并水位写入 PostgreSQL 同步点的 `delivered_seq`。
 - `DispatchResultCode` 是 postoffice 与直连投递调用方共享的稳定分类；`SOCKET_WRITTEN` 只表示 ChannelFuture 成功，不能替代客户端 `CHAT_DELIVERY` ACK。
 - `GroupFanoutEvent` 是 postmaster ingress 到独立群扩散 worker 的内部队列契约，不属于客户端协议。

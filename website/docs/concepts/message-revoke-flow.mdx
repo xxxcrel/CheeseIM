@@ -11,20 +11,20 @@ description: 消息变更持久化、撤回授权、在线通知与按会话增�
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant E as postoffice or postdesk
+    participant C as 客户端
+    participant E as postoffice / postdesk
     participant M as postmaster
-    participant H as PostgreSQL history
+    participant H as PostgreSQL 历史库
     participant P as postbook
-    participant G as postoffice gateways
+    participant G as postoffice 网关集群
 
-    C->>E: CHAT_REVOKE / HTTP revoke
+    C->>E: CHAT_REVOKE / HTTP 撤回请求
     E->>M: MessageMutationService.revoke (retries=0)
-    M->>P: Check current conversation permission
-    M->>H: Lookup message and upsert REVOKED mutation
-    M-->>E: Mutation result
-    M->>G: Best-effort online revoke notification
-    Note over C,H: Offline clients pull authorized mutation pages by conversation cursor
+    M->>P: 校验当前会话访问权限
+    M->>H: 查询目标消息并幂等写入 REVOKED 变更
+    M-->>E: 返回变更结果
+    M->>G: 尽力推送在线撤回通知
+    Note over C,H: 离线客户端按会话游标分页补拉授权范围内的变更记录
 ```
 
 ## 关键约束
@@ -33,7 +33,7 @@ sequenceDiagram
 2. 消息必须属于请求中的规范会话；不存在或跨会话目标统一返回 `MESSAGE_NOT_FOUND`，避免泄露其他会话消息是否存在。
 3. 撤回在配置的时间窗内允许，默认 120 秒。`mutationId` 由 `serverMsgId` 和 mutation 类型确定，重试复用同一变更。
 4. Mutation 同步使用会话级复合游标 `(createdAt, mutationId)`，并在读取时校验当前成员权限。Go 与 TypeScript SDK 保存各会话游标，重连时继续分页。
-5. `GET /api/im/conversations/control-events` 保留兼容路由并返回空页；撤回恢复不依赖控制事件 Outbox。普通历史查询会叠加 mutation 撤回态。
+5. 普通历史查询会自动叠加 mutation 撤回态。
 
 在线通知失败不会撤销已持久化的 mutation。大群目标超过阈值时，在线通知异步分批派发；离线终端仍通过 mutation 同步和后续历史查询收敛。
 

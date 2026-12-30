@@ -13,7 +13,6 @@ import com.cheeseocean.im.postdesk.model.request.AckReadSeqRequest;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsHashResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIdsResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationIncrementalSyncResponse;
-import com.cheeseocean.im.postdesk.model.response.ConversationControlEventSyncResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqPageResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationMaxSeqResponse;
 import com.cheeseocean.im.postdesk.model.response.ConversationReadSnapshotPageResponse;
@@ -395,20 +394,6 @@ public class ConversationFacade {
         return ErrorCode.findByCode(code)
                 .filter(errorCode -> errorCode != ErrorCode.SUCCESS)
                 .orElse(ErrorCode.INTERNAL_ERROR);
-    }
-
-    /**
-     * 控制事件 Outbox 已移除，保留空页响应以兼容现有 HTTP 客户端与 SDK。
-     */
-    public ConversationControlEventSyncResponse syncControlEvents(
-            SessionPrincipal session,
-            long cursor,
-            int limit) {
-        ConversationControlEventSyncResponse response = new ConversationControlEventSyncResponse();
-        response.setEvents(List.of());
-        response.setNextCursor(Math.max(0L, cursor));
-        response.setHasMore(false);
-        return response;
     }
 
     private MessageMutationResponse toMutationResponse(MessageMutationResult mutation) {

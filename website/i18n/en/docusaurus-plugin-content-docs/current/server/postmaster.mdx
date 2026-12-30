@@ -41,15 +41,15 @@ flowchart LR
 1. `IngressEventListener` preserves each record's original batch index and deduplicates by `serverMsgId` and `(canonicalConversationId, senderId, clientMsgId)`. Group permissions are rechecked in `postbook` with one batch query per group and sender set.
 2. `MessageHistoryRepository.commitBatch` is the sole durable message idempotency decision point. It locks sequence rows in conversation order, uses the stateless `ConversationSeqAllocator` to assign seq from committed bounds, and atomically commits history, attachment metadata, and mappings containing `payloadFingerprint`.
 3. A same-fingerprint replay restores the original message snapshot, seq, and first group membership version. Fingerprint conflicts are isolated by original batch index. Replaying a committed transaction never assigns another seq.
-4. Conversation views, the conversation-level `conv:pubState`, and downstream dispatch are updated only after commit. The service does not fan out per-user `userMaxSeq` or hot unread watermarks; read paths compute unread from the conversation publication bound and readSeq.
-5. If a message received a Broker ACK but the consumer-side authoritative group permission check rejects it, the sender may receive a best-effort online `MESSAGE_SEND_REJECTED` notification. Rejection does not write a control-event outbox; SDK pending-send queries can recover a send state whose notification was missed.
+4. Conversation views, the conversation-level `conv:pubState`, and downstream dispatch are updated after commit; read paths compute unread from the conversation publication bound and `readSeq`.
+5. If a message received a Broker ACK but the consumer-side authoritative group permission check rejects it, the sender may receive a best-effort online `MESSAGE_SEND_REJECTED` notification, and SDK pending-send queries can recover send states whose notification was missed.
 
 ## Online delivery and group fanout
 
 - `deliverBatchAsync` hashes direct chats and notifications onto bounded single-threaded shards and batches by gateway. Ordering applies to enqueued tasks within the process. Saturation can trigger offline fallback when `needOfflinePush` allows it. Shards share a five-second shutdown budget. Notifications can be lost after offset commit. Clients recover persisted messages through authorized history.
 - For regular groups, `group-fanout` combines events with the same `(groupId, conversationId, membershipVersion)` within a consumer batch. The worker pages through the snapshot in memory and checks current access. Both page size and delivery batch size default to 500 members. Messages in one delivery batch share a route lookup. Replay starts at the first page.
 - Super groups use read fanout: messages are persisted and online members receive a throttled `SEQ_NUDGE`. Clients fetch history by conversation seq.
-- Online route lookups read Redis route snapshots directly. `postmaster` does not relay through a separate delivery service or maintain another distributed routing layer.
+- Online route lookups read Redis route snapshots directly.
 
 ## Control notifications and message mutations
 

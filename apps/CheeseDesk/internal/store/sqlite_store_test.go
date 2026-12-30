@@ -109,17 +109,8 @@ func TestSQLiteStoreAtomicDeliveryAckAndRevokeSearch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpsertMessages() error = %v", err)
 	}
-	if err := st.ApplyControlEventPage(
-		42,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:user-1:user-2", ReaderID: "user-2", ReadSeq: 3}},
-		nil,
-		nil,
-	); err != nil {
-		t.Fatalf("ApplyControlEventPage() error = %v", err)
-	}
-	cursor, _ := st.GetControlEventCursor()
-	if cursor != 42 {
-		t.Fatalf("control cursor = %d, want 42", cursor)
+	if err := st.UpdatePeerRead("s:user-1:user-2", 3); err != nil {
+		t.Fatalf("UpdatePeerRead() error = %v", err)
 	}
 	msgs, _ := st.ListMessages("s:user-1:user-2", 0, 10)
 	if len(msgs) != 3 || msgs[2].DeliveryState != string(sdktypes.MessageDeliveryRead) {
@@ -145,21 +136,21 @@ func TestSQLiteStoreControlSnapshotRestoredAcrossRestartAndDelete(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	// 控制事件先于原消息到达，并原子推进游标。
-	if err := st.ApplyControlEventPage(
-		100,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 5}},
-		[]sdktypes.DeliveryUpdate{{ConversationID: "s:u1:u2", RecipientID: "u2", DeliveredSeq: 8}},
-		[]sdktypes.RevokeUpdate{{
-			ConversationID:  "s:u1:u2",
-			ServerMsgID:     "srv-6",
-			OperatorUserID:  "u2",
-			OperatorName:    "Bob",
-			RevokedAt:       9999,
-			MutationVersion: 4,
-		}},
-	); err != nil {
-		t.Fatalf("ApplyControlEventPage() error = %v", err)
+	// 控制快照先于原消息到达。
+	if err := st.UpdatePeerRead("s:u1:u2", 5); err != nil {
+		t.Fatalf("UpdatePeerRead() error = %v", err)
+	}
+	if err := st.UpdatePeerDelivered("s:u1:u2", 8); err != nil {
+		t.Fatalf("UpdatePeerDelivered() error = %v", err)
+	}
+	if _, _, err := st.ApplyRevoke(engine.RevokeTombstone{
+		ConversationID:  "s:u1:u2",
+		ServerMsgID:     "srv-6",
+		RevokedBy:       "Bob",
+		RevokedAt:       9999,
+		MutationVersion: 4,
+	}); err != nil {
+		t.Fatalf("ApplyRevoke() error = %v", err)
 	}
 	if err := st.SaveCoveredRanges("s:u1:u2", []imsync.SeqInterval{{Start: 101, End: 101}}); err != nil {
 		t.Fatalf("SaveCoveredRanges() error = %v", err)
@@ -178,11 +169,6 @@ func TestSQLiteStoreControlSnapshotRestoredAcrossRestartAndDelete(t *testing.T) 
 		t.Fatalf("re-Open() error = %v", err)
 	}
 	defer reopened.Close()
-
-	cursor, err := reopened.GetControlEventCursor()
-	if err != nil || cursor != 100 {
-		t.Fatalf("control cursor after restart = %d, err=%v, want 100", cursor, err)
-	}
 
 	// 原消息滞后到达，已读/送达/撤回三种效果必须全部恢复。
 	saved, err := reopened.UpsertMessages("s:u1:u2", []engine.MessageRecord{
@@ -205,47 +191,6 @@ func TestSQLiteStoreControlSnapshotRestoredAcrossRestartAndDelete(t *testing.T) 
 	}
 	if saved[3].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
 		t.Fatalf("seq=9 state = %q, want committed", saved[3].DeliveryState)
-	}
-}
-
-func TestSQLiteStoreControlSnapshotFailureDoesNotCommitCursor(t *testing.T) {
-	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "im.db")
-	st, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("Open() error = %v", err)
-	}
-	defer st.Close()
-
-	// 注入写控制快照失败触发器，验证原子事务回滚且 control_cursor 不会提前推进。
-	if _, err := st.db.Exec(`
-		CREATE TRIGGER fail_revoke_write BEFORE INSERT ON revoke_tombstones
-		BEGIN
-			SELECT RAISE(ABORT, 'injected snapshot write failure');
-		END;
-	`); err != nil {
-		t.Fatalf("create trigger error = %v", err)
-	}
-
-	err = st.ApplyControlEventPage(
-		77,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 12}},
-		nil,
-		[]sdktypes.RevokeUpdate{{ConversationID: "s:u1:u2", ServerMsgID: "srv-12", MutationVersion: 1}},
-	)
-	if err == nil {
-		t.Fatal("ApplyControlEventPage() expected error on injected write failure")
-	}
-	cursor, _ := st.GetControlEventCursor()
-	if cursor != 0 {
-		t.Fatalf("control cursor = %d after failed snapshot write, want 0", cursor)
-	}
-	// 同页的 read 水位也必须随事务回滚。
-	saved, _ := st.UpsertMessages("s:u1:u2", []engine.MessageRecord{
-		{ID: "srv-12", ConversationID: "s:u1:u2", Sequence: 12, ServerMsgID: "srv-12", Self: true, DeliveryState: string(sdktypes.MessageDeliveryBrokerAccepted)},
-	})
-	if saved[0].DeliveryState != string(sdktypes.MessageDeliveryCommitted) {
-		t.Fatalf("rolled-back read watermark leaked into message state: %+v", saved[0])
 	}
 }
 

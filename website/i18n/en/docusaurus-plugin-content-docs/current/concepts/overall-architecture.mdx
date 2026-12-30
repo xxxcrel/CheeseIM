@@ -42,10 +42,10 @@ flowchart LR
 ## Queues, routes, and durable state
 
 - Cluster deployments use Kafka for `INGRESS`, `GROUP_FANOUT`, and `OFFLINE_PUSH`; local all-in-one uses Chronicle. Queues decouple work and are not the durable source of truth for message history.
-- `postmaster` reads online routes directly from Redis and sends framed pushes by gateway. Connection-level delivery deduplication is bounded process-local state in `postoffice`; no per-message Redis idempotency key is created.
-- Normal groups use paged write fanout without durable fanout job state. Super groups use read fanout with `SEQ_NUDGE` hints.
-- Read paths compute unread from conversation publication watermark and readSeq; there is no per-user `userMaxSeq` write fanout.
-- `CHAT_READ`, `CHAT_DELIVERY`, `CHAT_REVOKE`, and `MESSAGE_SEND_REJECTED` use best-effort online direct push without a control-event outbox. Read and delivery watermarks, revocation changes, and pending send state recover through their existing sync APIs.
+- `postmaster` reads online routes directly from Redis and sends framed pushes by gateway. Connection-level delivery deduplication is maintained in bounded process-local state in `postoffice`.
+- Normal groups use paged write fanout, while super groups use read fanout with `SEQ_NUDGE` hints.
+- Read paths compute unread from conversation publication watermark and `readSeq`.
+- `CHAT_READ`, `CHAT_DELIVERY`, `CHAT_REVOKE`, and `MESSAGE_SEND_REJECTED` use best-effort online direct push. Read and delivery watermarks, revocation changes, and pending send state recover through their corresponding sync APIs.
 - Conversation deletion hides the view using `deleted_seq`; a later message with a larger seq can make the conversation visible again.
 
 ## Deployment and storage

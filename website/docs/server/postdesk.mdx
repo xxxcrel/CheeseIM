@@ -193,7 +193,7 @@ flowchart TD
 
 - **双密钥平滑轮换与防时序侧信道**：`ServerApiAuthInterceptor` 使用 `MessageDigest.isEqual` 常量时间比对请求头 `X-IM-Server-Secret`，同时支持 `secret` 与 `previous-secret` 无停机轮换；`allowed-ips` 支持精确 IPv4/IPv6 与 CIDR 网段白名单。
 - **登录风暴零放大（`/api/server/tokens`）**：签发 IM Token 时，若业务后端请求中已提供 `nickname` 或显式设置 `skipProfileLookup=true`，则保持纯本地无状态签发，不向 `postbook` 发起同步 `getUserInfo` Dubbo 调用。
-- **单次事务建群边界**：`ServerAdminController` 建群接口与 `GroupFacade` 均直接调用 `GroupMembershipCommandService.createGroup` 单次 RPC，不再二次调用 `ConversationService`，避免对 `SUPER_GROUP` 误写全员会话视图。
+- **单次事务建群边界**：`ServerAdminController` 建群接口与 `GroupFacade` 均通过 `GroupMembershipCommandService.createGroup` 单次 RPC 完成建群，由 `postbook` 在单一事务内按群类型决定是否创建成员会话视图。
 
 ---
 

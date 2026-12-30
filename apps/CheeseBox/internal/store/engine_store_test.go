@@ -17,26 +17,28 @@ func TestJSONEngineStoreControlWatermarksAndRevokePersistAcrossRestartAndDelete(
 		t.Fatalf("NewJSONEngineStore() error = %v", err)
 	}
 
-	if err := st.ApplyControlEventPage(
-		12,
-		[]sdktypes.ReadUpdate{{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 5}},
-		[]sdktypes.DeliveryUpdate{{ConversationID: "s:u1:u2", RecipientID: "u2", DeliveredSeq: 8}},
-		[]sdktypes.RevokeUpdate{{ConversationID: "s:u1:u2", ServerMsgID: "srv-6", OperatorUserID: "u1", MutationVersion: 2}},
-	); err != nil {
-		t.Fatalf("ApplyControlEventPage() error = %v", err)
+	if err := st.UpdatePeerRead("s:u1:u2", 5); err != nil {
+		t.Fatalf("UpdatePeerRead() error = %v", err)
+	}
+	if err := st.UpdatePeerDelivered("s:u1:u2", 8); err != nil {
+		t.Fatalf("UpdatePeerDelivered() error = %v", err)
+	}
+	if _, _, err := st.ApplyRevoke(engine.RevokeTombstone{
+		ConversationID:  "s:u1:u2",
+		ServerMsgID:     "srv-6",
+		RevokedBy:       "u1",
+		MutationVersion: 2,
+	}); err != nil {
+		t.Fatalf("ApplyRevoke() error = %v", err)
 	}
 	if err := st.SaveCoveredRanges("s:u1:u2", []imsync.SeqInterval{{Start: 1, End: 8}}); err != nil {
 		t.Fatalf("SaveCoveredRanges() error = %v", err)
 	}
 
-	// 模拟重启重新打开同一个 JSON 文件，验证控制游标、控制水位、撤回 tombstone 与覆盖区间全部恢复。
+	// 模拟重启重新打开同一个 JSON 文件，验证控制水位、撤回 tombstone 与覆盖区间全部恢复。
 	reopened, err := NewJSONEngineStore(dir)
 	if err != nil {
 		t.Fatalf("reopen NewJSONEngineStore() error = %v", err)
-	}
-	cursor, err := reopened.GetControlEventCursor()
-	if err != nil || cursor != 12 {
-		t.Fatalf("controlCursor = %d err=%v, want 12", cursor, err)
 	}
 	covered, err := reopened.GetCoveredRanges("s:u1:u2")
 	if err != nil || len(covered) != 1 || covered[0] != (imsync.SeqInterval{Start: 1, End: 8}) {

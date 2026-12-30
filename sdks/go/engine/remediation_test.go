@@ -138,29 +138,18 @@ func TestEngineEmptyStoreLiveSeq101ThenOpenConversationCatchesUp1To100(t *testin
 	}
 }
 
-func TestEngineOfflineControlFiltersSelfEventsAndPreservesPeerWatermarksAcrossFullSync(t *testing.T) {
+func TestEnginePeerWatermarksPreservedAcrossFullSyncAndSelfUpdatesIgnored(t *testing.T) {
 	sdk := newFakeSDK("u1")
-	sdk.controlPages[0] = sdktypes.ControlEventSyncResult{
-		Events: []sdktypes.ControlEvent{
-			{
-				Type: sdktypes.ControlEventReadAdvanced,
-				Read: &sdktypes.ReadUpdate{ConversationID: "s:u1:u2", ReaderID: "u1", ReadSeq: 99}, // 自身已读，不得污染对端水位
-			},
-			{
-				Type: sdktypes.ControlEventReadAdvanced,
-				Read: &sdktypes.ReadUpdate{ConversationID: "s:u1:u2", ReaderID: "u2", ReadSeq: 7},
-			},
-			{
-				Type:     sdktypes.ControlEventDeliveryAdvanced,
-				Delivery: &sdktypes.DeliveryUpdate{ConversationID: "s:u1:u2", RecipientID: "u1", DeliveredSeq: 99}, // 自身送达，不得污染对端水位
-			},
-			{
-				Type:     sdktypes.ControlEventDeliveryAdvanced,
-				Delivery: &sdktypes.DeliveryUpdate{ConversationID: "s:u1:u2", RecipientID: "u2", DeliveredSeq: 9},
+	sdk.bootstrap = sdktypes.BootstrapData{
+		ReadSnapshots: map[string]sdktypes.ReadSnapshot{
+			"s:u1:u2": {
+				ConversationID:   "s:u1:u2",
+				ReadSeq:          99,
+				MaxSeq:           10,
+				PeerReadSeq:      7,
+				PeerDeliveredSeq: 9,
 			},
 		},
-		NextCursor: 15,
-		HasMore:    false,
 	}
 
 	memStore := NewMemoryStore()
@@ -172,6 +161,9 @@ func TestEngineOfflineControlFiltersSelfEventsAndPreservesPeerWatermarksAcrossFu
 	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
 		t.Fatalf("Login() error = %v", err)
 	}
+	// 自身已读与送达通知不得污染对端水位。
+	eng.handleReadUpdate(sdktypes.ReadUpdate{ConversationID: "s:u1:u2", ReaderID: "u1", ReadSeq: 99})
+	eng.handleDeliveryUpdate("", sdktypes.DeliveryUpdate{ConversationID: "s:u1:u2", RecipientID: "u1", DeliveredSeq: 99})
 
 	// 全量会话同步删除会话后重新收到原消息，独立持久化控制水位仍必须生效。
 	_ = memStore.DeleteConversation("s:u1:u2")
@@ -805,96 +797,6 @@ func TestEngineOnlineMessageSendRejectedConvergesWithoutPersistingControlFrame(t
 	}
 }
 
-func TestEngineOfflineControlEventMessageSendRejectedConvergesIdempotently(t *testing.T) {
-	const convID = "g:group1"
-	memStore := NewMemoryStore()
-	_, err := memStore.UpsertMessages(convID, []MessageRecord{{
-		ID:             "cmsg_offline",
-		ConversationID: convID,
-		Sequence:       0,
-		ClientMsgID:    "cmsg_offline",
-		ServerMsgID:    "smsg_offline",
-		SenderID:       "u1",
-		Self:           true,
-		ContentType:    sdktypes.ContentTypeText,
-		Content:        "pending offline",
-		SendTime:       1000,
-		Status:         sdktypes.MessageStatusAccepted,
-		DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
-	}})
-	if err != nil {
-		t.Fatalf("UpsertMessages() error = %v", err)
-	}
-
-	sdk := newFakeSDK("u1")
-	sdk.controlPages[0] = sdktypes.ControlEventSyncResult{
-		Events: []sdktypes.ControlEvent{
-			{
-				EventID:        "ev-rej-1",
-				Cursor:         10,
-				ConversationID: convID,
-				Type:           sdktypes.ControlEventMessageSendRejected,
-				SendRejected: &sdktypes.MessageSendRejectedUpdate{
-					ConversationID: convID,
-					ServerMsgID:    "smsg_offline",
-					ClientMsgID:    "cmsg_offline",
-					SenderID:       "u1",
-					Code:           1103,
-					Permission:     "NOT_MEMBER",
-					Reason:         "kicked from group",
-					RejectedAt:     1735368000000,
-				},
-			},
-			// 重复投递同一控制事件，验证幂等。
-			{
-				EventID:        "ev-rej-2",
-				Cursor:         11,
-				ConversationID: convID,
-				Type:           sdktypes.ControlEventMessageSendRejected,
-				SendRejected: &sdktypes.MessageSendRejectedUpdate{
-					ConversationID: convID,
-					ServerMsgID:    "smsg_offline",
-					ClientMsgID:    "cmsg_offline",
-					SenderID:       "u1",
-					Code:           1103,
-					Permission:     "NOT_MEMBER",
-					Reason:         "kicked from group",
-					RejectedAt:     1735368000000,
-				},
-			},
-		},
-		NextCursor: 11,
-		HasMore:    false,
-	}
-
-	eng := New(sdk, Config{
-		StoreFactory: func(string) (Store, error) { return memStore, nil },
-	})
-	defer eng.Logout()
-
-	if _, err := eng.LoginWithToken(context.Background(), "im-token-u1"); err != nil {
-		t.Fatalf("LoginWithToken() error = %v", err)
-	}
-
-	msgs, err := memStore.ListMessages(convID, 0, 10)
-	if err != nil {
-		t.Fatalf("ListMessages() error = %v", err)
-	}
-	if len(msgs) != 1 {
-		t.Fatalf("len(msgs) = %d, want 1: %+v", len(msgs), msgs)
-	}
-	if msgs[0].DeliveryState != string(sdktypes.MessageDeliveryFailed) ||
-		msgs[0].Status != sdktypes.MessageStatusFailed ||
-		msgs[0].ErrorCode != 1103 ||
-		msgs[0].ErrorReason != "kicked from group" {
-		t.Fatalf("offline rejected msg = %+v, want failed status=4 code=1103", msgs[0])
-	}
-	cursor, _ := memStore.GetControlEventCursor()
-	if cursor != 11 {
-		t.Fatalf("controlEventCursor = %d, want 11", cursor)
-	}
-}
-
 func TestEngineMessageSendRejectedNeverDowngradesCommittedMessage(t *testing.T) {
 	const convID = "g:group1"
 	memStore := NewMemoryStore()
@@ -917,26 +819,6 @@ func TestEngineMessageSendRejectedNeverDowngradesCommittedMessage(t *testing.T) 
 	}
 
 	sdk := newFakeSDK("u1")
-	sdk.controlPages[0] = sdktypes.ControlEventSyncResult{
-		Events: []sdktypes.ControlEvent{{
-			EventID:        "ev-stale-rej",
-			Cursor:         20,
-			ConversationID: convID,
-			Type:           sdktypes.ControlEventMessageSendRejected,
-			SendRejected: &sdktypes.MessageSendRejectedUpdate{
-				ConversationID: convID,
-				ServerMsgID:    "smsg_committed",
-				ClientMsgID:    "cmsg_committed",
-				SenderID:       "u1",
-				Code:           1103,
-				Permission:     "NOT_MEMBER",
-				Reason:         "stale rejection",
-				RejectedAt:     1735368000000,
-			},
-		}},
-		NextCursor: 20,
-		HasMore:    false,
-	}
 
 	eng := New(sdk, Config{
 		StoreFactory: func(string) (Store, error) { return memStore, nil },
@@ -947,7 +829,7 @@ func TestEngineMessageSendRejectedNeverDowngradesCommittedMessage(t *testing.T) 
 		t.Fatalf("LoginWithToken() error = %v", err)
 	}
 
-	// 再叠加一次在线 7004 过时拒收通知，同样不得降级。
+	// 收到过时的在线 7004 拒收通知，不得降级已提交消息。
 	eng.handleRealtimeMessage(convID, sdktypes.Message{
 		ContentType: sdktypes.ContentTypeMessageSendRejected,
 		Content:     []byte(`{"conversationId":"g:group1","serverMsgId":"smsg_committed","clientMsgId":"cmsg_committed","senderId":"u1","code":1103,"permission":"NOT_MEMBER","reason":"stale online","rejectedAt":1735368000000}`),

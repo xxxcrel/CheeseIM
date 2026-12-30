@@ -67,8 +67,7 @@ class P104CrashRecoveryAndAuthorityTest {
                 null,
                 null,
                 coldRedis,
-                historyQuery,
-                mock(ReadStateService.class));
+                historyQuery);
 
         Map<String, ConversationReadSnapshot> snapshots = syncService.getConversationReadSnapshots("u1", List.of(cid));
         ConversationReadSnapshot snap = snapshots.get(cid);

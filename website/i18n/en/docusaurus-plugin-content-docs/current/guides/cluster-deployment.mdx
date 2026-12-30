@@ -23,7 +23,7 @@ Application Pods do not have Kafka DDL permissions by default, and production ke
 
 Default partition contract:
 - `ingress` / `group-fanout` / `offlinepush`: **64** partitions by default (`.DLT` inherits automatically)
-- The current topic list has no separate `delivery` topic. `postmaster` coordinates online direct push, while offline push is dispatched through `offlinepush`.
+- `postmaster` coordinates online direct push, while offline push is dispatched through `offlinepush`.
 
 On startup, services strictly validate that actual topics match the contract and will never silently mutate partition counts or replication settings.
 

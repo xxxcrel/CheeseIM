@@ -126,6 +126,6 @@ TCP 与 WebSocket 网关统一通过 `GatewayErrorMapper` 输出公共业务数�
 - 网关 `Channel.write` 成功仅表示传输层接受写请求，不更新 deliveredSeq；只有客户端显式 `chat_delivery_ack` 才能推进单聊设备送达状态。
 - 历史同步通过 HTTP 会话同步接口按 seq range 拉取，不通过长连接补偿全部历史。
 - `chat_read` / `chat_revoke` / `chat_typing` 均为已上线的类型化控制命令；客户端必须使用对应 oneof，不得伪装成 `chat_message` 或 JSON 命令体；`chat_read` 是唯一已读入口。
-- 单聊送达按连接校验 `device_id`，服务端将多端确认合并为用户会话水位。离线端通过 `read-snapshots` 获取 `readSeq`、`peerReadSeq` 和 `peerDeliveredSeq`。撤回通过 `GET /api/im/conversations/{conversationId}/mutations` 增量获取。ACK 后群发送拒绝可在线收到 `CHAT_RECV content_type=7004`，发送方通过 `POST /api/im/conversations/{conversationId}/send-status` 核对结果。`control-events` 返回兼容空页。输入中只通知在线端。
+- 单聊送达按连接校验 `device_id`，服务端将多端确认合并为用户会话水位。离线端通过 `read-snapshots` 获取 `readSeq`、`peerReadSeq` 和 `peerDeliveredSeq`。撤回通过 `GET /api/im/conversations/{conversationId}/mutations` 增量获取。ACK 后群发送拒绝可在线收到 `CHAT_RECV content_type=7004`，发送方通过 `POST /api/im/conversations/{conversationId}/send-status` 核对结果。输入中只通知在线端。
 - TCP 与 WebSocket frame 默认最大 64 KiB；`CHAT_SEND` envelope body 同样默认 64 KiB。文本默认最大 16 KiB，自定义内容 64 KiB，富媒体 metadata 与其他内容 32 KiB，均可通过 `CHEESEIM_POSTOFFICE_*_MAX_FRAME_LENGTH` 和 `CHEESEIM_MESSAGE_MAX_*` 环境变量调整。
 - 已废弃 JSON 命令体和旧回执枚举等历史协议概念。

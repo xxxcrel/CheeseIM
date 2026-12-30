@@ -36,7 +36,6 @@ description: github.com/cheeseim/cheeseim-go-sdk/client 与 types 核心导出�
 | `RevokeMessage(conversationID, serverMsgID, reason string) error` | 撤回指定消息 |
 | `SendTyping(conversationID string, action types.TypingAction) error` | 发布输入中状态（`TypingActionStart` / `TypingActionStop`） |
 | `SyncConversations(ctx) (types.ConversationSyncResult, error)` | 增量同步会话元数据并更新本地游标 |
-| `SyncControlEvents(ctx, cursor, limit)` | 兼容接口，返回空页 |
 | `SyncConversationMutations(ctx, conversationID, cursor, limit)` | 按会话获取撤回记录 |
 | `CheckPendingSendStatus(ctx, conversationID, clientMsgIDs)` | 核对受理后的发送状态 |
 | `GetConversationMaxSeqs(ctx) ([]types.ReadSnapshot, error)` | 获取服务端最新会话 `maxSeq` 快照 |
@@ -59,4 +58,4 @@ description: github.com/cheeseim/cheeseim-go-sdk/client 与 types 核心导出�
 
 - `types.Message`：包含 `Sequence`、`ClientMsgID`、`ServerMsgID`、`SenderID`、`ReceiverID`、`GroupID`、`ContentType`、`ChatType`、`Content`、`SendTime`、`Attributes` 等字段。
 - `types.MessageDeliveryState`：`sending` / `broker_accepted` / `committed` / `delivered` / `read` / `failed`。
-- `types.ControlEventType` 保留兼容枚举。群发送拒收通过在线 `ContentTypeMessageSendRejected = 7004` 提示，离线使用 `CheckPendingSendStatus`。
+- 群发送拒收通过在线 `ContentTypeMessageSendRejected = 7004` 提示，离线使用 `CheckPendingSendStatus` 核对。

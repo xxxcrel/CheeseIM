@@ -420,7 +420,7 @@ class ConversationReviewRegressionTest {
         ConversationVisibilityResolver resolver = new ConversationVisibilityResolver(
                 stateStore, syncPoints, groups, members, epochs);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, stateStore, mock(ReadStateService.class), resolver);
+                conversationService, stateStore, resolver);
 
         assertNull(resolver.resolveAuthorizedConversation(conversationService, "u1", convId, history));
         assertTrue(resolver.resolveVisibleConversationIds(conversationService, "u1", List.of(convId), history).isEmpty());
@@ -454,7 +454,7 @@ class ConversationReviewRegressionTest {
 
         ConversationVisibilityResolver resolver = ConversationVisibilityResolver.basic(stateStore, syncPoints);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, stateStore, mock(ReadStateService.class), resolver);
+                conversationService, stateStore, resolver);
 
         Map<String, Long> batchRead = resolver.resolveReadSeqBatch("u1", List.of(c1, c2));
         assertEquals(9L, batchRead.get(c1));
@@ -487,7 +487,7 @@ class ConversationReviewRegressionTest {
 
         ConversationVisibilityResolver resolver = ConversationVisibilityResolver.basic(stateStore, syncPoints);
         ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
-                conversationService, stateStore, mock(ReadStateService.class), resolver, syncPoints,
+                conversationService, stateStore, resolver, syncPoints,
                 ConversationSyncServiceImpl.DEFAULT_MAX_TOTAL_PULLED_BYTES);
 
         Map<String, ConversationReadSnapshot> snapshots = syncService.getConversationReadSnapshots("u1", List.of(convId));
