@@ -9,13 +9,13 @@
 - 查询使用独立 consumer 的 `assign + seek`，不加入 consumer group、不提交 offset。
 - redrive 每次只复制一条记录，原 DLT 保留到 broker retention 到期，不支持批量删除或整分区重放。
 - redrive 必须提供稳定 operationId、列表返回的 checksum、operatorId 和变更原因。
-- 业务存储中的 `im_dlt_redrive_audit`（PostgreSQL 主实现，可扩展切换 MySQL / MongoDB）默认不设过期清理；归档或清理必须由独立合规 migration 执行。
+- 业务存储中的 `im_dlt_redrive_audit`（PostgreSQL）默认不设过期清理；归档或清理必须由独立合规 migration 执行。
 
 ## 2. 前置条件
 
 1. 使用只允许读取 `*.DLT`、写 CheeseIM 管理 topic 的 Kafka 运维凭据。
-2. 使用可读写审计表的主存储凭据（按 `CHEESEIM_STORAGE_TYPE=postgres|mysql|mongo` 选择存储适配器）。
-3. 设置 `KAFKA_BOOTSTRAP_SERVERS` 及对应存储连接（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL` + 凭据；MySQL / MongoDB 使用各自连接环境变量）；redrive 额外设置
+2. 使用可读写审计表的主存储凭据（PostgreSQL）。
+3. 设置 `KAFKA_BOOTSTRAP_SERVERS` 及对应存储连接（使用 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL` + 凭据）；redrive 额外设置
    `CHEESEIM_DLT_OPERATOR_ID` 为工单系统可追踪的操作者身份。
 4. 生产环境应设置 `KAFKA_TOPICS_AUTO_CREATE_ENABLED=false`，避免运维命令误建 topic。
 

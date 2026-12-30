@@ -20,7 +20,7 @@
 - TCP/WebSocket 用于实时长连接消息，统一承载 `ProtoClientEnvelope` / `ProtoServerEnvelope`。
 - WebSocket 不再使用 JSON envelope；TCP/WS 都以 `message_protocol.proto` 为准。
 - `server/common/common-api/src/main/proto/message_protocol.proto` 是唯一协议源；在 SDK 根目录执行 `go generate ./proto` 生成 Go 产物，禁止维护 SDK 内 Proto 副本或手改 `message_protocol.pb.go`。
-- 客户端本地只缓存展示状态和同步游标，服务端消息历史以 PostgreSQL（或启用的扩展存储引擎）为准。
+- 客户端本地只缓存展示状态和同步游标，服务端消息历史以 PostgreSQL为准。
 
 ## Common Commands
 
@@ -54,13 +54,13 @@ cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
 
 ### Automated dual-client E2E
 
-安装 Docker、Docker Compose 与 Go 1.26.0 后，可用一条命令启动 Mongo 单节点 replica set、Redis、all-in-one，并执行双用户真实链路测试：
+安装 Docker、Docker Compose 与 Go 1.26.0 后，可用一条命令启动 PostgreSQL、Redis、all-in-one，并执行双用户真实链路测试：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-测试覆盖 assertion 登录、ticket、TCP 鉴权、好友申请与双向关系、typing START/STOP、broker accepted ACK、对端实时接收、设备 delivery ACK/notify、peer read notify、撤回 notify、历史最终可见和 readSeq 推进。脚本默认在结束时关闭中间件；设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可保留 Mongo/Redis 供手工 TUI 验证。
+测试覆盖 assertion 登录、ticket、TCP 鉴权、好友申请与双向关系、typing START/STOP、broker accepted ACK、对端实时接收、设备 delivery ACK/notify、peer read notify、撤回 notify、历史最终可见和 readSeq 推进。脚本默认在结束时关闭中间件；设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可保留 PostgreSQL/Redis 供手工 TUI 验证。
 
 ### Local identity assertion
 
@@ -78,7 +78,7 @@ go run ./cmd/dev-assertion -user user-1
 
 ## Manual Smoke Test
 
-1. 启动 PostgreSQL（导入 `distro/postgres/schema-{business,history}.sql`）与 Redis（也可按需通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储）。
+1. 启动 PostgreSQL（导入 `distro/postgres/schema-{business,history}.sql`）与 Redis。
 2. 启动 `server:bootstrap-all`（设置 `CHEESEIM_STORAGE_TYPE=postgres` 及对应连接串）。
 3. 打开两个客户端实例（CheeseBox / CheeseWeb / CheeseDesk 任意组合）。
 4. 使用两个不同用户登录。
@@ -88,9 +88,9 @@ go run ./cmd/dev-assertion -user user-1
 
 ## Current Coverage
 
-- Go SDK：HTTP 控制面、TCP 长连接认证、消息发送、typing/revoke/read/delivery/force-logout 控制事件、broker ACK、会话增量同步与离线控制事件 cursor 补拉。
+- Go SDK：HTTP 控制面、TCP 长连接认证、消息发送、typing/revoke/read/delivery/force-logout 命令、broker ACK、会话增量同步、水位快照与消息 mutation 同步。
 - CheeseBox / CheeseDesk / CheeseWeb：三端实时互通、好友与群聊管理、送达/已读回执与撤回、强制下线回登录页与本地状态收敛。
-- Server：all-in-one 本地联调、Protobuf TCP/WS 长连接协议、会话同步 HTTP API 与 PostgreSQL 主实现（可扩展 MySQL / MongoDB）。
+- Server：all-in-one 本地联调、Protobuf TCP/WS 长连接协议、会话同步 HTTP API 与 PostgreSQL 存储实现。
 
 ## Current Limitations
 

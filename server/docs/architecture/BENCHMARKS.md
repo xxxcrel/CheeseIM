@@ -2,6 +2,8 @@
 
 > 执行计划与验收口径见 [server/perf/CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)，Go TCP 压测套件见 [server/perf/tcp-1w/README.md](../../perf/tcp-1w/README.md)，k6 与 Chaos 入口见 [server/perf/README.md](../../perf/README.md)。
 > 账本区分同机短压和多机阶梯验收。§20.3 至 §20.5 分属不同代码版本，每组范围为各压测进程 P99 的最小值到最大值。PG 核账覆盖历史与映射、群送达行数及已读边界，单聊聚合值无法证明逐设备一致。
+>
+> **版本边界**　下文保留测试当时的拓扑、表名和采样口径。历史数据中的 `postman` 指旧在线投递服务，当前同名服务负责离线推送。包含独立在线投递服务、`delivery` 队列或逐设备水位表的结果属于旧实现。六服务版本以 `postmaster` 直推和用户会话送达水位为准，旧数据不能证明新链路的吞吐或故障恢复能力。
 
 ---
 
@@ -9,19 +11,19 @@
 
 主存储为 PostgreSQL + Redis + Kafka / Chronicle：
 
-- **单聊（`s:<min>:<max>`）**：支持设备送达回执 `CHAT_DELIVERY` 与已读回执 `CHAT_READ`。送达水位写入单槽 HASH `uc:s:<uid>:<cid>`（字段 `d:<deviceId>`）与 `im_device_conversation_delivery`，在线经 50ms 微批尽力直推，离线发件人通过 `/read-snapshots` 返回 `peerDeliveredSeq` 收敛，不写入 `im_control_event`。
-- **普通群（`g:`）**：写扩散投递、授权历史补拉、缺口修复与按活跃读者比例合并上报的前台 `CHAT_READ`；无设备送达回执（网关对非单聊 `CHAT_DELIVERY` 返回 `1001 INVALID_PARAM`，`im_device_conversation_delivery` 群行数为 `0`）。
+- **单聊**　客户端落盘后确认 `CHAT_DELIVERY`，账号送达进度由 `uc:s:<uid>:<cid>` 的 `d` 字段和 `im_user_conversation_sync_point.delivered_seq` 保存。发送端从 `read-snapshots` 合并 `peerDeliveredSeq` 与 `peerReadSeq`。
+- **普通群**　按成员页投递，验证授权补拉、缺口修复与前台 `CHAT_READ`。群 `CHAT_DELIVERY` 尝试数和群同步点中正送达水位行数均须为 0。
 - **超级群（`g:`）与通知（`n:`、`ng:`）**　超级群采用读扩散、`SEQ_NUDGE` 游标轮转提示与授权补拉。`ng:` 标识群通知。两类均无设备送达回执。
 
 ### 热路径资源预算红线
 
 | 预算项 | 上限 | Linux 实测 |
 | --- | ---: | --- |
-| 单消息新增临时 Redis Key（不含 HTTP `idem:api:*` 与 `postbox` `push_state:*`） | **`0` 个** | 待实测 |
+| 单消息新增临时 Redis Key（不含 HTTP `idem:api:*` 与 `postman` `push_state:*`） | **`0` 个** | 待实测 |
 | 单聊纯收发 Redis 命令 | **`≤ 14 cmds/msg`** | 待实测 |
 | 单聊含 `CHAT_DELIVERY` Redis 命令 | **`≤ 20 cmds/msg`** | 待实测 |
-| `CHAT_DELIVERY` 写入 `im_control_event` 行数 | **`0` 行** | 待实测 |
-| 群会话写入 `im_device_conversation_delivery` 行数 | **`0` 行** | 待实测 |
+| 单聊乱序 ACK 导致 `delivered_seq` 回退 | **0** | 待实测 |
+| 群同步点 `delivered_seq > 0` 的行数 | **0** | 待实测 |
 
 ---
 
@@ -30,10 +32,10 @@
 | 档位 | 部署形态 | 环境与拓扑（Linux Epoll） | 负载模型（单聊 / 混合） | 吞吐与守恒 | AUTH / ACK / E2E P99 | 资源与极限备注 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **5w TCP** | `bootstrap-all` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 若触及单 JVM 内存/GC 或队列上限须注明极限值 |
-| **5w TCP** | `standalone` | Linux x86_64，7 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 记录单实例 Redis/PG/直推/单机 RSS 瓶颈 |
+| **5w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 记录单实例 Redis/PG/直推/单机 RSS 瓶颈 |
 | **5w TCP** | `cluster` | 多机 Linux Epoll，独立压测机 + 多副本集群 + PgBouncer + Redis Cluster + 3-Broker Kafka | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 作为集群多档扩容起点基线 |
 | **10w TCP** | `bootstrap-all` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待测（连接上限探测 + 稳态单聊/混合） | 待实测 | 待实测 | 达单节点 `max-connections=100,000` 物理上限，注明极限吞吐与首超线指标 |
-| **10w TCP** | `standalone` | Linux x86_64，7 独立单实例 JVM（服务端与压测端拆机）+ 单节点中间件 | 待测（单实例连接上限探测 + 稳态单聊/混合） | 待实测 | 待实测 | 达单 `postoffice` 节点上限，注明单线程 Redis / 单库 PG 瓶颈 |
+| **10w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM（服务端与压测端拆机）+ 单节点中间件 | 待测（单实例连接上限探测 + 稳态单聊/混合） | 待实测 | 待实测 | 达单 `postoffice` 节点上限，注明单线程 Redis / 单库 PG 瓶颈 |
 | **10w TCP** | `cluster` | 多机 Linux Epoll，独立压测集群 + 多副本集群 | 待测（稳态单聊 + 群扩散 + 复杂混合） | 待实测 | 待实测 | 记录单节点容量与集群横向扩展效率 |
 
 ---
@@ -44,8 +46,8 @@
 
 | 部署形态 | 内部通信与中间件 | 适用阶梯档位 | 理论连接上限 | 核心瓶颈与停测注明要求 |
 | --- | --- | --- | ---: | --- |
-| **`bootstrap-all`**（`all-in-one`） | 单 JVM 装配 7 服务、Chronicle Queue（默认 8 分区）、Dubbo `injvm`、单 PG（默认池 32）+ 单 Redis | **5w → 10w**（20w+ 不适用） | **10w**（单网关默认上限） | 1. 单 `LocalConnectionRegistry` 默认上限 `100,000`，单 JVM 共享堆/堆外内存与 GC 停顿域；<br>2. Chronicle 绑定单机本地盘且 8 分区无法水平扩容，无跨节点 `DirectPush` 与 Kafka 重平衡路径；<br>3. 单会话写入与投递受单分区串行化及单连接 Lettuce 约束。<br>**注明规则**：压测到任一极限（连接上限、延迟越线、GC 停顿或队列积压）时停止升档，显式记录实测极限连接数、极限吞吐与首个超线组件。 |
-| **`standalone`**（拆分单实例） | 7 独立 JVM 各 1 实例、Consul 单节点、远程 Dubbo、跨进程 Netty `DirectPush`（`:5149`）、单 Broker Kafka（`RF=1`）、单 PG（默认 `postmaster=20` / `postbook=16` / `postman=12`）+ 单 Redis | **5w → 10w**（20w+ 转 `cluster`） | **10w**（单 `postoffice` 上限） | 1. **单网关天花板**：单 `postoffice` 受 `max-connections=100,000`、单 JVM 内存与心跳批刷（60s / `20,000` 批）约束；<br>2. **单线程 Redis 瓶颈**：无 Redis Cluster 分片，路由批查（`findByUsers`）、`uc:s` 更新、单聊送达与群前台已读全部汇集单线程 Redis 与共享 Lettuce 连接，高扇出群与混合已读场景下最先饱和；<br>3. **单实例 PG 与连接池**：无 PgBouncer/分片，多进程共享单库 `max_connections`、WAL 与热点行锁；<br>4. **单节点 Kafka / Consul 与单进程消费**：单 Broker 吞吐、单 `postman -> postoffice` 直推吞吐与单 IP Consul `http_max_conns_per_client` 限流；同机部署时 7 JVM 底噪与压测端争抢 CPU/内存。 |
+| **`bootstrap-all`**（`all-in-one`） | 单 JVM 装配 6 服务、Chronicle Queue（默认 8 分区）、Dubbo `injvm`、单 PG（默认池 32）+ 单 Redis | **5w → 10w**（20w+ 不适用） | **10w**（单网关默认上限） | 1. 单 `LocalConnectionRegistry` 默认上限 `100,000`，单 JVM 共享堆/堆外内存与 GC 停顿域；<br>2. Chronicle 绑定单机本地盘且 8 分区无法水平扩容，无跨节点 `DirectPush` 与 Kafka 重平衡路径；<br>3. 单会话写入与投递受单分区串行化及单连接 Lettuce 约束。<br>**注明规则**：压测到任一极限（连接上限、延迟越线、GC 停顿或队列积压）时停止升档，显式记录实测极限连接数、极限吞吐与首个超线组件。 |
+| **`standalone`**（拆分单实例） | 6 独立 JVM 各 1 实例、Consul 单节点、远程 Dubbo、跨进程 Netty `DirectPush`（`:5149`）、单 Broker Kafka（`RF=1`）、单 PG+ 单 Redis | **5w → 10w**（20w+ 转 `cluster`） | **10w**（单 `postoffice` 上限） | 1. **单网关天花板**：单 `postoffice` 受 `max-connections=100,000`、单 JVM 内存与心跳批刷（60s / `20,000` 批）约束；<br>2. **单线程 Redis 瓶颈**：无 Redis Cluster 分片，路由批查（`findByUsers`）、`uc:s` 更新、单聊送达与群前台已读全部汇集单线程 Redis 与共享 Lettuce 连接，高扇出群与混合已读场景下最先饱和；<br>3. **单实例 PG 与连接池**：无 PgBouncer/分片，多进程共享单库 `max_connections`、WAL 与热点行锁；<br>4. **单节点 Kafka / Consul 与单进程消费**：单 Broker 吞吐、单 `postmaster -> postoffice` 直推吞吐与单 IP Consul `http_max_conns_per_client` 限流；同机部署时 7 JVM 底噪与压测端争抢 CPU/内存。 |
 | **`cluster`**（生产多副本集群） | 多机 Linux Epoll、多副本无状态服务 + `postoffice` StatefulSet（单节点建议 `5w–8w` 稳态预算）、3+ Broker Kafka（`RF=3`，`64/128` 分区）、Redis Cluster（多主分片、零 `CROSSSLOT`）、PostgreSQL + PgBouncer + 业务/历史拆库 + 32 路分区或 Citus | **5w → 10w → 20w → 30w → 50w** | **按节点水平扩展**（本计划验证至 **50w**） | 重点观测 20w→50w 扩容拐点：Redis Cluster 单槽热点与跨节点路由查询、PostgreSQL 历史表 WAL/分区锁争用（30w–50w 切 Citus 或多历史分片）、Kafka 热点会话分区偏斜、`postoffice` 跨节点重连风暴与 `postdesk` 增量同步放大。 |
 
 ---
@@ -69,12 +71,12 @@
 各有效档位均须覆盖**复杂业务混合场景（Complex Mixed-Business）**，完整配比与验收口径见 [CAPACITY_PLAN.md §4](../../perf/CAPACITY_PLAN.md#complex-mixed)：
 
 1. **多协议接入**：TCP + WebSocket 双协议并发（基准比例 70% TCP / 30% WS），叠加不同载荷尺寸（64B–16KiB）。
-2. **多端与离在线混合**：单设备与双端多设备用户（30% 用户同时在线双端，核对跨端回显与同端互踢）；25% 目标离线，触发 `postman -> OFFLINE_PUSH -> postbox`（模拟厂商端，零 DB 依赖）及重连增量同步恢复。
+2. **多端与离在线混合**：单设备与双端多设备用户（30% 用户同时在线双端，核对跨端回显与同端互踢）；25% 目标离线，触发 `postmaster -> OFFLINE_PUSH -> postman`（模拟厂商端，零 DB 依赖）及重连增量同步恢复。
 3. **全会话类型与回执语义**：
-   - 单聊（含 10% 热点会话）：开启 `CHAT_DELIVERY`（验证单槽 `uc:s` `d:<deviceId>`、在线直推、离线 `peerDeliveredSeq` 收敛与 `im_control_event(type=5)=0`）+ 单聊已读；
+   - 单聊（含 10% 热点会话）：开启 `CHAT_DELIVERY`（验证单槽 `uc:s` `d`、在线直推、离线 `peerDeliveredSeq` 收敛与 `delivered_seq` 单调性）+ 单聊已读；
    - 普通群（50–500 人写扩散）：强制 `groupDeliveryAckAttempted=0`、`pg_group_delivery_rows=0`，叠加 10%–30% 前台活跃读者合并 `CHAT_READ`；
    - 超级群（1,000–5,000+ 人读扩散）：零写扩散帧、零设备送达，验证 `SEQ_NUDGE` 全覆盖 + 分页补拉 + 授权已读。
-4. **控制面与状态跃迁叠加**：压测期间并发穿插消息撤回（`im_control_event` 必达 Outbox）、加群/退群/踢人（`membership_version` 递增、已踢成员 fail-closed 及 L1 缓存窗内 ACK 后群拒收 `7004` 收敛）、媒体附件预签名元数据链路（`postdepot`）、历史深分页补拉与局部（5%–10%）断线重连扰动。
+4. **控制面与状态跃迁叠加**：压测期间并发穿插消息撤回（按会话同步 `mutations`）、加群/退群/踢人（`membership_version` 递增、已踢成员 fail-closed 及 L1 缓存窗内 ACK 后群拒收 `7004` 收敛）、媒体附件预签名元数据链路（`postdepot`）、历史深分页补拉与局部（5%–10%）断线重连扰动。
 5. **统一验收红线**：发送达成率 ≥ 99%、AUTH ≥ 99.9%、Broker ACK P99 ≤ 200ms、在线 E2E P99 ≤ 500ms、PostgreSQL 历史与映射 100% 双向守恒、`dup_seq=0`、`groupDeliveryAckAttempted=0`、`pg_group_delivery_rows=0`、越权/重复可见/未知响应均为 `0`、Redis 零淘汰且满足热路径命令预算。
 
 ---

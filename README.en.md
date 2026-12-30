@@ -19,9 +19,9 @@ Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / Chees
 
 ---
 
-- **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering & history (`postmaster`), intranet online delivery (`postman`), and offline push (`postbox`) across both single-process dev and distributed clusters.
+- **Post-Office Domain Model**: Cleanly separates front desk (`postdesk`), directory & ledger (`postbook`), parcel depot (`postdepot`), edge connections (`postoffice`), ordering, history and online delivery (`postmaster`), and offline push (`postman`) across both single-process dev and distributed clusters.
 - **Unified Persistent Connection Protocol**: Uses Protobuf as a single cross-platform binary contract over both TCP and WebSocket transports for low-latency real-time messaging.
-- **Flexible Multi-Storage Support**: Recommended with PostgreSQL out of the box and compatible with MySQL and MongoDB, supporting separate storage for business data and message history to scale cleanly.
+- **PostgreSQL Storage**: Business and history domains use PostgreSQL and can run in separate databases. MySQL and MongoDB are not supported by the current mainline.
 - **Standalone Operations Console**: Runs independently without impacting live messaging traffic, offering cluster visibility, live configuration updates with rollback, content filtering management, graceful node draining, and everyday diagnostics.
 
 ---
@@ -80,7 +80,7 @@ CheeseOps is a standalone operations console decoupled from core messaging traff
     <td colspan="2" align="center">
       <img src="docs/assets/demo/cheeseops-overview.png" alt="CheeseOps Cluster Topology and Live Port Matrix" />
       <br />
-      <sub><strong>Cluster Overview & Topology</strong> · Real-time 7-service data flow, per-node listening ports & observability links</sub>
+      <sub><strong>Cluster Overview & Topology</strong> · Real-time six-service data flow, per-node listening ports & observability links</sub>
     </td>
   </tr>
   <tr>
@@ -115,25 +115,24 @@ CheeseOps is a standalone operations console decoupled from core messaging traff
 
 ![CheeseIM Service Overview](docs/assets/cheeseim-architecture.en.svg)
 
-### Seven Independently Deployable Services
+### Six Independently Deployable Services
 
 | Service | Responsibility | Docs |
 | --- | --- | --- |
 | `postdesk` | Front desk: HTTP control plane, token authentication, server-to-server admin APIs & tiered rate limiting | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
-| `postbook` | Directory & ledger: users, friends, blacklists, groups, incremental conversation sync & real-time access control | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postbook` | Directory & ledger: users, friends, blacklists, groups, inbox (`postbox`) with conversation sync and receipts & real-time access control | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
 | `postdepot` | Parcel depot: object storage abstraction (S3 / local), presigned direct upload/download, media authorization & async thumbnails | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
 | `postoffice` | Main hall: high-throughput TCP / WebSocket gateway, online route registry & async message ingress | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | PostMaster: global conversation ordering, message orchestration, micro-batch history persistence & group fanout | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | Carrier: intranet targeted direct push, adaptive circuit breaking, control-event reconciliation & offline push routing | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | Mailbox: stateless offline push service, distributed lease scheduling & isolated multi-vendor push channels | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postmaster` | PostMaster: per-conversation sequencing, history, fanout, direct push and offline handoff | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | Mail carrier: stateless offline push service, distributed lease scheduling & isolated multi-vendor push channels | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
 
 ### Key Design Highlights
 
-- **Decoupled End-to-End Receipt Semantics**: Built on a binary Protobuf protocol with server-enforced sender identity, cleanly separating **broker acceptance**, **device delivery**, and **user read** receipts.
+- **Decoupled End-to-End Receipt Semantics**: Built on a binary Protobuf protocol with server-enforced sender identity, separating **broker acceptance**, **device delivery**, and **user read** receipts. Group permission checks can reject a message after broker acceptance; online notification and history lookup reconcile that state.
 - **Strict Conversation Ordering & Micro-Batch Persistence**: A single history transaction assigns per-conversation sequence numbers and commits messages, identity mappings and attachment metadata across conversations.
 - **Tiered Group Fanout**: Normal groups use async paginated write fanout for immediacy, while super-groups switch to read-on-pull with throttled cursor sync to eliminate hot-group write amplification.
 - **Targeted Direct Push & Multi-Vendor Offline Push**: Dispatches in-process with zero overhead in single-process mode and uses multiplexed framed direct push with adaptive circuit breaking in clusters; offline messages route to major vendor push channels (APNs / FCM / Huawei / Xiaomi / JPush).
-- **Pluggable Multi-Engine Storage**: Uses PostgreSQL as the primary storage engine while adapting MySQL and MongoDB through a unified storage abstraction, supporting separate business and history databases; see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md), [STORAGE.md](server/docs/architecture/STORAGE.md), and [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md).
+- **PostgreSQL Storage**: Business and history domains use PostgreSQL, either in one database or split across PostgreSQL databases. Other storage adapters are outside the current supported set; see [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) and [STORAGE.md](server/docs/architecture/STORAGE.md).
 
 <details>
 <summary><strong>Expand: Persisted Message End-to-End Sequence</strong></summary>
@@ -144,10 +143,9 @@ sequenceDiagram
     participant G as postoffice
     participant Q as Message Queue (Kafka / Chronicle)
     participant M as postmaster
-    participant P as postman
-    participant B as postbox
+    participant B as postman
     participant R as Redis
-    participant DB as Storage (PostgreSQL / Pluggable)
+    participant DB as PostgreSQL
     participant Recv as Recipient
 
     Note over S,G: IM Token authentication completed
@@ -162,20 +160,17 @@ sequenceDiagram
         M->>DB: commitBatch (identity, seq, message, mapping, attachment metadata)
         DB-->>M: Committed snapshot
         M->>M: Prepare conversation and update watermarks
-        M->>Q: Publish delivery event
-        Q-->>P: Batch consume delivery
-        P->>R: Batch lookup online routes
-        alt Recipient online
-            P->>G: Intranet multiplexed direct push
-            G-->>Recv: Deliver message (Protobuf)
-        else Eligible for offline push
-            P->>Q: Batch publish offline push
+        M->>R: Look up online routes
+        M->>G: Direct push committed message
+        G-->>Recv: Deliver message (Protobuf)
+        opt Offline push eligible
+            M->>Q: Publish OFFLINE_PUSH
             Q-->>B: Dispatch to multi-vendor push channels
         end
     end
 ```
 
-For a persistent direct message, the send ACK confirms queue acceptance. `postmaster` commits history before publishing delivery. Device delivery and read receipts are separate confirmations. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
+For a persistent direct message, the send ACK confirms queue acceptance. `postmaster` commits history before direct push or offline handoff. Device delivery and read receipts are separate confirmations. See [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) and [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md) for queue semantics.
 
 </details>
 
@@ -191,7 +186,7 @@ Prerequisites: **JDK 25 · Go 1.26.0 · Docker & Docker Compose**.
 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-Starts a single-node MongoDB replica set, Redis, and `bootstrap-all`, then verifies **IM Token issuance → TCP auth → send & ACK → peer receive → delivery/read receipts → revoke → persisted history**. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep middleware running after exit.
+Starts PostgreSQL, Redis, and `bootstrap-all`, then verifies **IM Token issuance → TCP auth → send & ACK → peer receive → delivery/read receipts → revoke → persisted history**. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep middleware running after exit.
 
 ### 2. Run Server & Clients Locally
 
@@ -225,18 +220,13 @@ cd apps/CheeseOps && npm run dev
 ```
 
 <details>
-<summary><strong>Expand: Switch Storage Adapters (MySQL / MongoDB) / S2S Token Issuance</strong></summary>
+<summary><strong>Expand: Split the PostgreSQL History Database / S2S Token Issuance</strong></summary>
 
-Switch storage adapters via `CHEESEIM_STORAGE_TYPE` (`postgres` / `mysql` / `mongo`); see [STORAGE.md](server/docs/architecture/STORAGE.md):
+The supported storage engine is PostgreSQL. Set `CHEESEIM_HISTORY_POSTGRES_URL` to place the history domain in a separate PostgreSQL database; see [STORAGE.md](server/docs/architecture/STORAGE.md):
 
 ```bash
-# MySQL 8.0+ (apply distro/mysql/schema-{business,history}.sql first)
-export CHEESEIM_STORAGE_TYPE=mysql
-export CHEESEIM_MYSQL_URL='jdbc:mysql://127.0.0.1:3306/cheese_im'
-
-# MongoDB
-export CHEESEIM_STORAGE_TYPE=mongo
-export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
+# Optional: separate PostgreSQL history database
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im_history'
 ```
 
 Mint an IM Token via the server-to-server admin API:

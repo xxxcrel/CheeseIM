@@ -12,7 +12,7 @@
 
 共享无头核心（Go，亦可经 cmd/cheesecore + internal/ipc 作为独立 UDS IPC 进程运行）:
     -> internal/core (Runtime / Auth / Chat / Roster / Search / Settings / Events)
-    -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 控制事件分页 / Tombstone / 内存 Typing)
+    -> sdks/go/engine (状态机 / 缺口修复 / Delivery ACK / 消息变更分页 / Tombstone / 内存 Typing)
         ├──> sdks/go/client (HTTP 控制面 18079 + TCP Binary Protobuf 5148，无状态 HS256 IM Token 鉴权)
         └──> internal/store (按 userId 隔离 SQLite WAL + FTS5)
 ```
@@ -28,6 +28,6 @@
 ## 协议不变量
 
 - `SaveIncomingWithDeliveryAck` 在单个 SQLite 事务内原子写入消息与 `pending_delivery_acks`，提交后再调用 `AckDeliveredWithOperationID`；重连按原 `operationId` 重放。
-- `ApplyControlEventPage` 在单个 SQLite 事务内幂等应用已读、送达、撤回并推进 `control_cursor`，失败立即中止后续分页。
+- 撤回通过按会话分页的消息 mutation 接口同步，并持久化 mutation cursor 与 tombstone；已读和单聊送达状态通过同步快照收敛。
 - `FORCE_LOGOUT` 清除内存态与 token 并断开连接，保留 `{dataDir}/users/{base64url(userId)}/im.db` 历史库，且不自动重连。
 - 会话删除必须先获服务端 HTTP 确认成功，再清理本地 SQLite 记录。

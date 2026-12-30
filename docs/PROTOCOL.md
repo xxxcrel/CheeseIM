@@ -20,9 +20,9 @@
 | 输入中 | `ProtoChatTypingCommand` | `ProtoChatTypingNotify` |
 | 强制下线 | — | `ProtoForceLogoutNotify` |
 
-发送成功回执 `ProtoChatSendAck.accepted_state = CHAT_SEND_BROKER_ACCEPTED` 仅确认队列受理。持久消息由 `postmaster` 在历史事务内分配最终 `seq`，提交后再发布投递。若已获队列受理的群消息在 `postmaster` 权威权限复核中被拒绝（且无已提交历史映射），服务端持久化 `ControlEventTypeEnum.MESSAGE_SEND_REJECTED(7)` 并尽力向发送方在线推送 `CHAT_RECV`（`content_type = 7004`），客户端据此将消息状态收敛为 `failed`（离线端通过 `/api/im/conversations/control-events` 补齐）。已读水位由独立的已读命令推进。
+发送成功回执 `ProtoChatSendAck.accepted_state = CHAT_SEND_BROKER_ACCEPTED` 仅确认队列受理。持久消息由 `postmaster` 在历史事务内分配最终 `seq`，提交后再发布投递。若已获队列受理的群消息在 `postmaster` 权威权限复核中被拒绝（且无已提交历史映射），服务端在 Redis 单个发送方 HASH 中暂存拒收结果（key `cheese_im:send:rej:{senderId}`，field `{conversationId}|{clientMsgId}`，TTL 7 天），并尽力向发送方在线推送 `CHAT_RECV`（`content_type = 7004`）。发送方通过 `POST /api/im/conversations/{conversationId}/send-status` 每次提交 1–100 个 `clientMsgIds`。历史映射命中时返回 `COMMITTED`，命中拒收缓存时返回 `REJECTED`，均未命中时为 `PENDING`。拒收键按发送者每次写入续期，缓存失效后可能无法确认拒收。`/api/im/conversations/control-events` 仅返回空页兼容响应，不再提供离线事件恢复。已读与单聊送达高水位从会话快照同步；撤回从消息 mutation 分页同步。
 
-设备送达 ACK 只能在消息成功写入客户端持久化存储后发送。客户端必须持久化待确认的 `operationId + conversationId + maxDeliveredSeq`，以同一 operationId 重试，并在收到对应服务端响应后删除。
+服务端按用户和会话合并送达进度，`device_id` 标识上报设备。送达 ACK 仅用于规范单聊 `s:`，只能在消息成功写入客户端持久化存储后发送。Go SDK 将待确认的 `operationId + conversationId + maxDeliveredSeq` 与消息写入同一存储单元，断线重连后以相同 operationId 重试；收到服务端响应后移除 pending。群聊和通知不发送设备送达 ACK。
 
 ## 控制面模型
 
@@ -31,10 +31,10 @@
 | 字段 | 状态 | 执行方与语义 |
 | --- | --- | --- |
 | `needHistory` | 已执行 | `postmaster` 控制是否写入历史消息块 |
-| `needUnreadCount` | 已执行 | `postmaster` 热未读累加与历史存储层（`storage-jdbc` / 扩展适配器）冷重算均按该位计入未读 |
-| `needOnlinePush` | 已执行 | `postmaster` 控制是否发布在线投递事件 |
-| `needOfflinePush` | 已执行 | `common-core` 发送管线（`postoffice`/`postmaster`）免打扰策略覆盖、`postman` 离线事件门控与 `postbox` 离线推送读取该位 |
-| `notification` | 已执行 | `common-core` / `postoffice` / `postmaster` / `postman` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
+| `needUnreadCount` | 消息选项 | 未读快照按可见水位差计算，不提供逐消息排除计数 |
+| `needOnlinePush` | 已执行 | `postmaster` 控制是否在线直推 |
+| `needOfflinePush` | 已执行 | `common-core` 发送管线（`postoffice`/`postmaster`）免打扰策略覆盖、`postmaster` 离线事件门控与 `postman` 离线推送读取该位 |
+| `notification` | 已执行 | `common-core` / `postoffice` / `postmaster` 用于区分通知流（含 `n:`/`ng:` 路由与免打扰判断） |
 
 - 好友：`ProtoFriend`、`ProtoFriendRequest`、`ProtoSendFriendRequestCommand`、`ProtoHandleFriendRequestCommand`
 - 群摘要：`ProtoGroupSummary`

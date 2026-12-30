@@ -6,15 +6,15 @@
 
 ```text
 CheeseBox TUI (internal/ui + AppStore 纯展示投影)
-    ├──> sdks/go/engine (唯一状态机 / 覆盖区间补洞 / Delivery ACK / 控制事件分页 / Tombstone / 内存 Typing / 黑名单与设置)
+    ├──> sdks/go/engine (唯一状态机 / 覆盖区间补洞 / Delivery ACK / 消息变更分页 / Tombstone / 内存 Typing / 黑名单与设置)
     │       ├──> sdks/go/client (HTTP 控制面 18079 + TCP Binary Protobuf 5148)
     │       └──> internal/store (JSONEngineStore：按 userId 隔离的原子 JSON v2 存储，满足 engine.Store & CoverageStore)
     └──> internal/devauth (仅联调态可选：本地 HS256 签发与 S2S /api/server/tokens、/api/server/groups)
 ```
 
 - 服务端 `message_protocol.proto` 是 TCP/WS 的唯一协议源。CheeseBox 不维护第二份协议模型，所有消息与控制面操作经 `sdks/go/engine` 下发。
-- HTTP 承载同步、社交、黑名单、会话/用户设置与设备踢线；实时消息、送达确认、撤回与输入中走 TCP Binary Protobuf。
-- CheeseBox 不直连 MongoDB、Redis、Kafka 或 Dubbo。
+- HTTP 承载同步、社交、黑名单、会话/用户设置与设备踢线；实时消息、单聊送达确认、撤回与输入中走 TCP Binary Protobuf。消息写入本地存储后才登记单聊 pending delivery ACK，使用同一 operationId 重试并在服务端响应后清除。
+- CheeseBox 不直连 PostgreSQL、Redis、Kafka 或 Dubbo。
 
 ## 目录
 
@@ -44,7 +44,7 @@ CheeseBox TUI (internal/ui + AppStore 纯展示投影)
 ## 生命周期
 
 1. 读取 `CHEESEBOX_*` 与可选 `CHEESEIM_*` 环境变量。
-2. 登录阶段获取无状态 HS256 IM Token（直接粘贴、本地 `CHEESEIM_TOKEN_SECRET` 签发，或经 S2S `/api/server/tokens` 签发），交由 `engine.LoginWithToken` 建立 TCP 长连接并完成会话与控制事件同步。
+2. 登录阶段获取无状态 HS256 IM Token（直接粘贴、本地 `CHEESEIM_TOKEN_SECRET` 签发，或经 S2S `/api/server/tokens` 签发），交由 `engine.LoginWithToken` 建立 TCP 长连接并完成会话、水位快照与消息变更同步。
 3. 登录完成后按需拉取黑名单与用户全局接收策略，并持续订阅 `engine.Events()` 将状态单向投影到 `AppStore`。
 4. 断线后支持手动重连（`R`），服务端下发 `FORCE_LOGOUT` 或用户执行 `/logout` 后清理内存投影并返回登录页，用户隔离的磁盘历史予以保留。
 

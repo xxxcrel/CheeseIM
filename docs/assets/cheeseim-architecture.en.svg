@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM Architecture</title>
-  <desc id="architecture-desc">Logical architecture of CheeseIM's seven postal-domain services and shared infrastructure: HTTP control &amp; media plane (postdesk, postbook, postdepot), realtime pipeline (postoffice, postmaster, postman, postbox), multiplexed Netty direct push, async queues, Redis state and revocation, pluggable homogeneous online storage (PostgreSQL / MySQL / MongoDB), object storage (S3 / Local), and offline push providers.</desc>
+  <desc id="architecture-desc">Six services. The HTTP, domain and media services are postdesk, postbook and postdepot. postoffice publishes to ingress. postmaster commits history to PostgreSQL, looks up routes in Redis and pushes to the gateway or sends offlinepush events to postman. Regular groups use group-fanout.</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -117,16 +117,16 @@
   <!-- Section Headers -->
   <text class="section" x="42" y="116" fill="#b45309">CLIENTS</text>
   <text class="section" x="286" y="116" fill="#1e3a5f">HTTP CONTROL PLANE</text>
-  <text class="section" x="286" y="290" fill="#92400e">REALTIME MESSAGE PIPELINE</text>
+  <text class="section" x="286" y="290" fill="#92400e">MESSAGE PIPELINE</text>
   <text class="section" x="42" y="622" fill="#44403c">RUNTIME MODES</text>
   <text class="section" x="286" y="622" fill="#44403c">SHARED INFRASTRUCTURE</text>
 
   <!-- Left Column: Clients -->
   <rect class="client-sub" x="40" y="132" width="180" height="96" rx="10"/>
-  <text class="name" x="52" y="158">CheeseDesk / Box</text>
-  <text class="role" x="52" y="180">Go SDK · engine core</text>
+  <text class="name" x="52" y="158">Desk · Box · Web</text>
+  <text class="role" x="52" y="180">Go / TypeScript SDK</text>
   <text class="small" x="52" y="201">IM Token · social · sync</text>
-  <text class="small" x="52" y="218">Wails · TUI</text>
+  <text class="small" x="52" y="218">Wails · TUI · Browser</text>
 
   <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
   <text class="role" x="52" y="348">Persistent Channel</text>
@@ -135,7 +135,8 @@
 
   <rect class="client-sub" x="40" y="496" width="180" height="70" rx="10"/>
   <text class="role" x="52" y="520">Local Cursors</text>
-  <text class="small" x="52" y="555">Seq &amp; control catch-up</text>
+  <text class="small" x="52" y="539">Direct chat ACKs</text>
+  <text class="small" x="52" y="555">Seq gaps · revocations</text>
 
   <!-- Bottom Left: Modes -->
   <rect class="client-sub" x="40" y="632" width="180" height="46" rx="8"/>
@@ -153,8 +154,8 @@
   <text class="edge-label" x="560" y="170">Dubbo RPC</text>
   <text class="small" x="560" y="197" text-anchor="middle">social / ACL</text>
   <path class="rpc" d="M490 132V112H1056V130"/>
-  <rect x="694" y="102" width="160" height="20" rx="6" fill="#f1f5f9"/>
-  <text class="edge-label" x="774" y="116">Dubbo RPC · media / objects</text>
+  <rect x="683" y="102" width="182" height="20" rx="6" fill="#f1f5f9"/>
+  <text class="edge-label" x="774" y="116">Dubbo · media</text>
 
   <!-- Control & Media Plane Services -->
   <g>
@@ -169,7 +170,7 @@
     <text class="name" x="618" y="157">postbook</text>
     <text class="role" x="618" y="179">Directory · Domain &amp; ACL</text>
     <text class="small" x="618" y="199">Users · friends · blacklist · groups</text>
-    <text class="small" x="618" y="216">Sync cursors · read watermarks · outbox</text>
+    <text class="small" x="618" y="216">postbox · conversations &amp; receipts</text>
   </g>
   <g>
     <rect class="control-service" x="918" y="132" width="276" height="96" rx="10"/>
@@ -187,35 +188,32 @@
   <path class="queue" d="M492 370H518"/>
   <line class="guide" x1="505" y1="308" x2="505" y2="361"/>
   <rect class="badge-bg" x="469" y="287" width="72" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="505" y="301">INGRESS</text>
-
-  <path class="queue" d="M726 370H752"/>
-  <line class="guide" x1="739" y1="308" x2="739" y2="361"/>
-  <rect class="badge-bg" x="701" y="287" width="76" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="739" y="301">DELIVERY</text>
+  <text class="queue-pill-text mono" x="505" y="301">ingress</text>
 
   <path class="queue" d="M960 370H986"/>
   <line class="guide" x1="973" y1="308" x2="973" y2="361"/>
   <rect class="badge-bg" x="921" y="287" width="104" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="973" y="301">OFFLINE_PUSH</text>
+  <text class="queue-pill-text mono" x="973" y="301">offlinepush</text>
 
-  <!-- Targeted Online Delivery Return Loop (postman -> postoffice) -->
-  <path class="online" d="M857 422V456H389V424"/>
-  <rect class="online-bg" x="402" y="444" width="246" height="23" rx="7"/>
-  <text class="online-pill-text" x="525" y="459">Netty direct push · incl. KICKOFF</text>
+  <!-- Targeted Online Delivery Return Loop (postmaster -> postoffice) -->
+  <path class="online" d="M620 422V456H389V424"/>
+  <rect class="online-bg" x="412" y="444" width="186" height="23" rx="7"/>
+  <text class="online-pill-text" x="505" y="459">Netty direct push</text>
 
   <!-- History transaction -->
-  <path d="M690 446V466" stroke="#f7f4ee" stroke-width="10"/>
+  <path class="queue" d="M780 422V456H933V424"/>
+  <rect class="badge-bg" x="801" y="445" width="111" height="22" rx="6"/>
+  <text class="queue-pill-text mono" x="856" y="460">group-fanout</text>
   <path class="rpc" d="M690 422V494"/>
   <rect class="badge-bg" x="654" y="468" width="72" height="21" rx="6"/>
   <text class="queue-pill-text mono" x="690" y="482">COMMIT</text>
 
-  <!-- postbox Vendor Egress -->
+  <!-- postman Vendor Egress -->
   <path class="rpc" d="M1091 422V494"/>
   <rect x="1038" y="447" width="106" height="21" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
-  <text class="edge-label" x="1091" y="461">HTTPS / TLS Egress</text>
+  <text class="edge-label" x="1091" y="461">HTTPS / TLS</text>
 
-  <!-- 4 Pipeline Services -->
+  <!-- 3 Pipeline Services -->
   <g>
     <rect class="service" x="286" y="318" width="206" height="104" rx="10"/>
     <circle cx="304" cy="340" r="10" fill="#d97706"/>
@@ -226,29 +224,25 @@
     <text class="small" x="300" y="407">Async send · direct push</text>
   </g>
   <g>
-    <rect class="core-service" x="520" y="318" width="206" height="104" rx="10"/>
+    <rect class="core-service" x="520" y="318" width="440" height="104" rx="10"/>
     <circle cx="538" cy="340" r="10" fill="#b45309"/>
     <text class="step-num" x="538" y="344">2</text>
     <text class="name" x="555" y="345">postmaster</text>
-    <text class="role" x="534" y="370">Sequencing &amp; History</text>
+    <text class="role" x="534" y="370">Sequencing &amp; history</text>
     <text class="small" x="534" y="390">Seq + history in one tx</text>
-    <text class="small" x="534" y="407">Group fanout · query · revoke</text>
-  </g>
-  <g>
-    <rect class="service" x="754" y="318" width="206" height="104" rx="10"/>
-    <circle cx="772" cy="340" r="10" fill="#d97706"/>
-    <text class="step-num" x="772" y="344">3</text>
-    <text class="name" x="789" y="345">postman</text>
-    <text class="role" x="768" y="370">Intranet Online Routing</text>
-    <text class="small" x="768" y="390">Batch Redis route lookup</text>
-    <text class="small" x="768" y="407">Async Netty push · outbox</text>
+    <text class="small" x="534" y="407">Publish after commit</text>
+    <line x1="738" y1="333" x2="738" y2="408" stroke="#e0ba83"/>
+    <text class="role" x="756" y="345">Online delivery</text>
+    <text class="small" x="756" y="370">Redis routes per member page</text>
+    <text class="small" x="756" y="390">Direct push · group fanout</text>
+    <text class="small" x="756" y="407">Offline push handoff</text>
   </g>
   <g>
     <rect class="service" x="988" y="318" width="206" height="104" rx="10"/>
     <circle cx="1006" cy="340" r="10" fill="#d97706"/>
-    <text class="step-num" x="1006" y="344">4</text>
-    <text class="name" x="1023" y="345">postbox</text>
-    <text class="role" x="1002" y="370">Offline Push Mailbox</text>
+    <text class="step-num" x="1006" y="344">3</text>
+    <text class="name" x="1023" y="345">postman</text>
+    <text class="role" x="1002" y="370">Offline Push</text>
     <text class="small" x="1002" y="390">Online recheck · lease dedup</text>
     <text class="small" x="1002" y="407">Vendor SDKs · daily quota</text>
   </g>
@@ -258,21 +252,21 @@
     <rect class="callout" x="286" y="496" width="206" height="70" rx="10"/>
     <text class="role" x="300" y="519">Reconnect &amp; Catch-up</text>
     <text class="small" x="300" y="538">Pull history by conv seq</text>
-    <text class="small" x="300" y="555">Control cursor idempotent sync</text>
+    <text class="small" x="300" y="555">Revokes · pending sends</text>
   </g>
   <g>
     <rect class="resource" x="520" y="496" width="206" height="70" rx="10"/>
     <rect class="logo-tile" x="532" y="513" width="36" height="36" rx="8"/>
     <use href="#logo-storage" x="538" y="519" width="24" height="24"/>
     <text class="name" x="578" y="520">Message History</text>
-    <text class="detail" x="578" y="539">MongoDB · PG · MySQL</text>
-    <text class="small" x="578" y="555">Single engine · optional split</text>
+    <text class="detail" x="578" y="539">PostgreSQL</text>
+    <text class="small" x="578" y="555">Seq + history in one tx</text>
   </g>
   <g>
     <rect class="callout" x="754" y="496" width="206" height="70" rx="10"/>
     <text class="role" x="768" y="519">Group Fanout Policy</text>
-    <text class="small" x="768" y="538">Normal: paged async fanout</text>
-    <text class="small" x="768" y="555">Super: persist &amp; pull by seq</text>
+    <text class="small" x="768" y="538">Regular · member pages</text>
+    <text class="small" x="768" y="555">Super · pull by seq</text>
   </g>
   <g>
     <rect class="resource" x="988" y="496" width="206" height="70" rx="10"/>
@@ -283,7 +277,7 @@
     <text class="small" x="1046" y="555">Xiaomi · JPush</text>
   </g>
 
-  <!-- Shared Infrastructure (with Redis / Kafka / Pluggable Storage Vector Logos) -->
+  <!-- Shared Infrastructure (with Redis / Kafka / PostgreSQL Vector Logos) -->
   <g>
     <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
@@ -297,15 +291,15 @@
     <rect class="logo-tile" x="607" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
     <text class="name" x="657" y="662">Kafka / Chronicle</text>
-    <text class="small" x="657" y="684">5 main topics · batch ACK · DLT</text>
+    <text class="small" x="657" y="684">3 queues · dead letters</text>
   </g>
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="916" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-storage" x="923" y="657" width="26" height="26"/>
-    <text class="name" x="966" y="656">MongoDB / PG / MySQL</text>
+    <text class="name" x="966" y="656">PostgreSQL</text>
     <text class="detail" x="966" y="676">Domain · History · Max seq</text>
-    <text class="small" x="966" y="694">Single engine · enabled-domains</text>
+    <text class="small" x="966" y="694">Optional history database</text>
   </g>
 
   <!-- Boundary Gate Strip -->

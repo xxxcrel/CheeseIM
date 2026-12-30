@@ -9,7 +9,7 @@ CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/
   - **IM Token mode** (`F2` / `Ctrl+E` on login): paste a stateless HS256 IM Token issued by your business backend, or enter a `userId` with `CHEESEIM_TOKEN_SECRET` set to mint a local dev token.
 - **Realtime Messaging & Sync** (via `sdks/go/engine`):
   - TCP Binary Protobuf messaging with `sending (⋯) → broker_accepted (✓) → delivered (✓✓) → read (✓✓ colored)` high-watermark status.
-  - Coverage-tracked seq history sync, reconnect gap repair, and cursor-based offline read/delivery/revoke control-event recovery.
+  - Coverage-tracked seq history sync, reconnect gap repair, and read/delivery snapshot sync and versioned message mutation recovery. Direct single-chat messages are persisted before delivery ACK; pending ACKs replay with the same operation ID after reconnect.
   - Server-initiated force logout with in-memory session cleanup while preserving user-scoped local history.
 - **Conversations & Messages**:
   - Pin/unpin (`/pin`, `/unpin`, `p`), mute/unmute (`/mute`, `/unmute`, `m`), delete with confirmation (`/delconv` → `/delconv confirm`), revoke (`/revoke [serverMsgId|last] [reason]`, `r`), load older history (`/older`, `[`), and local message search (`/find <keyword>`).

@@ -8,7 +8,7 @@
 
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、PostgreSQL（或扩展引擎 MySQL / MongoDB） | 本地联调 |
+| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、PostgreSQL | 本地联调 |
 | `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | PostgreSQL（或扩展引擎）、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
 | `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | PostgreSQL + PgBouncer（或扩展引擎集群）、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
@@ -27,7 +27,7 @@
 ```
 
 - 所有模式默认启动 `ops-center`（HTTP 18090，管理端口 19090）。首次使用需为运维账号准备 [运维表](../distro/postgres/schema-ops.sql)。`--dry-run` 仅打印计划，`--skip-build` 复用服务端 bootJar。
-- `standard` 对应 `standalone`，启动七个独立服务，默认连接 Consul 8500、Kafka 9092。`cluster` 在当前机器各启动一个业务实例，按第 3 节配置外部依赖，通过 `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_NODES` 选择 Redis profile。脚本不负责部署中间件。
+- `standard` 对应 `standalone`，启动六个独立服务，默认连接 Consul 8500、Kafka 9092。`cluster` 在当前机器各启动一个业务实例，按第 3 节配置外部依赖，通过 `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_NODES` 选择 Redis profile。脚本不负责部署中间件。
 - `all-in-one` 和 `standard` 读 `~/.config/cheeseim/local.env`，`cluster` 只读 `~/.config/cheeseim/cluster.env`。可用 `--env-file` 替换文件。每行一个 `KEY=VALUE`，不加 shell 引号，已导出的环境变量优先。凭据文件权限建议设为 `600`。
 - 本地 PostgreSQL 默认使用 `jdbc:postgresql://127.0.0.1:5432/cheese_im` 和用户 `cheeseim`。配置 `CHEESEIM_POSTGRES_PASSWORD`、`SPRING_DATA_REDIS_PASSWORD`，S3 兼容存储还需 `CHEESEIM_OBJECT_STORAGE_ENDPOINT`、`CHEESEIM_OBJECT_STORAGE_ACCESS_KEY`、`CHEESEIM_OBJECT_STORAGE_SECRET_KEY` 和已建好的 `CHEESEIM_OBJECT_STORAGE_BUCKET`（默认 `cheeseim-media`）。
 - `--web` 启动 CheeseWeb（默认 5173），`--desk` 从源码构建并启动 CheeseDesk，`--box` 在当前终端运行 CheeseBox。Web 和桌面端需要 Node.js/npm，桌面端和 TUI 需要 Go 及对应平台构建工具。
@@ -66,16 +66,16 @@ cd apps/CheeseOps && npm run dev
 
 ```bash
 cd server
-./gradlew :postman:bootRun --args='--spring.profiles.active=cluster,redis-cluster'
+./gradlew :postmaster:bootRun --args='--spring.profiles.active=cluster,redis-cluster'
 ```
 
 cluster profile 不提供任何中间件的 `localhost` 默认值，部署时必须配置：
 
 | 配置 | 用途 |
 | --- | --- |
-| `CHEESEIM_STORAGE_TYPE` | 全局存储引擎：主实现为 `postgres`，可扩展切换 `mysql` / `mongo`（在线运行态严格单一引擎） |
+| `CHEESEIM_STORAGE_TYPE` | 当前支持的主存储引擎为 `postgres` |
 | `CHEESEIM_POSTGRES_URL` | PostgreSQL 业务库 JDBC URL（配套 `CHEESEIM_POSTGRES_USERNAME` / `CHEESEIM_POSTGRES_PASSWORD`）；可选 `CHEESEIM_HISTORY_POSTGRES_URL` 物理分离历史库；集群前置 [`distro/postgres/pgbouncer.ini`](../distro/postgres/pgbouncer.ini) |
-| `CHEESEIM_MYSQL_URL` / `MONGODB_URI` | 扩展存储引擎连接配置（仅当 `CHEESEIM_STORAGE_TYPE=mysql` 或 `mongo` 时必填） |
+
 | `KAFKA_BOOTSTRAP_SERVERS` | Kafka broker 列表 |
 | `KAFKA_TRANSACTION_ID_PREFIX` | 可选；Kafka 事务 producer 前缀，显式配置时必须包含 pod/节点唯一部分 |
 | `KAFKA_TOPICS_AUTO_CREATE_ENABLED` | 生产保持 false；topic 由 migration 预创建，应用启动仍强校验契约 |
@@ -102,7 +102,7 @@ profile 名自动加载另一个 base name 的 `profiles/cluster.yml`。
   --retention-ms 604800000
 ```
 
-脚本从 `TopicNames` 读取 4 个主 topic（`ingress` / `delivery` / `group-fanout` / `offlinepush`），并同时创建 8 个主/DLT topic。省略 `--partitions` 时按主题默认值创建：`ingress` / `group-fanout` / `offlinepush` 为 **64** 分区，`delivery` 为 **128** 分区（`.DLT` 自动继承，可用 `--partitions` 统一覆盖）。已有 topic 不会被静默改分区、
+脚本从 `TopicNames` 读取 3 个主 topic（`ingress` / `group-fanout` / `offlinepush`），并同时创建 6 个主/DLT topic。省略 `--partitions` 时三个主 topic 均为 **64** 分区（`.DLT` 自动继承，可用 `--partitions` 统一覆盖）。已有 topic 不会被静默改分区、
 副本或配置；若与契约不兼容，应用启动校验会失败，运维必须使用显式 partition expansion、
 replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动修改。
 
@@ -115,8 +115,12 @@ replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动�
 ## 5. 服务镜像
 
 `server/Dockerfile` 是六个生产服务的统一镜像入口，只允许
-`postdesk/postbook/postdepot/postoffice/postbox/postmaster/postman`，明确拒绝把 all-in-one 或 ops-cli
+`postdesk/postbook/postdepot/postoffice/postman/postmaster`，明确拒绝把 all-in-one 或 ops-cli
 误发布为常驻业务服务。
+
+离线推送使用镜像 `cheeseim/postman` 和 Secret `cheeseim-postman-secrets`。管理端口、消费总尝试次数和重试间隔分别由
+`CHEESEIM_POSTMAN_MANAGEMENT_PORT`、`CHEESEIM_POSTMAN_MAX_ATTEMPTS`、`CHEESEIM_POSTMAN_RETRY_INTERVAL_MS` 设置，默认值为 19082、6 和 4000 毫秒。
+`postbook.postbox` 是会话收件箱包，随 `postbook` 一起部署。
 
 以仓库 `server/` 为 build context：
 
@@ -147,13 +151,12 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 | postbook | HTTP 18085 / management 19085 | 20885 |
 | postdepot | HTTP 18086 / management 19086 | 20886 |
 | postoffice | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
-| postbox | management 19082 | 20882 |
+| postman | management 19082 | 20882 |
 | postmaster | management 19081 | 20881 |
-| postman | management 19083 | 20883 |
 
 独立模块的管理端口只暴露 `/actuator/health`、`/actuator/health/liveness`、
 `/actuator/health/readiness`、`/actuator/info` 和 `/actuator/prometheus`。liveness 只表示进程自身，
-不得因主存储或 Redis 短暂故障触发重启风暴；readiness 按模块实际依赖收敛：`postdesk` / `postoffice` / `postbox` 均无数据库依赖（`postbox` 显式配置 `enabled-domains: none`），探针仅包含 `readinessState,redis`；`business` / `postmaster` / `postman` 包含 `readinessState,storage,redis`。
+不得因主存储或 Redis 短暂故障触发重启风暴；readiness 按模块实际依赖收敛：`postdesk` / `postoffice` / `postman` 均无数据库依赖（`postman` 显式配置 `enabled-domains: none`），探针仅包含 `readinessState,redis`；`postbook` / `postdepot` / `postmaster` 包含 `readinessState,storage,redis`。
 管理端口不得通过公网 Service/Ingress 暴露，必须由 NetworkPolicy/安全组只允许 kubelet、
 Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health indicator 后才能纳入探针。
 
@@ -161,23 +164,23 @@ Prometheus 和运维网访问。Kafka readiness 仍需专用 AdminClient health 
 
 ## 7. Kubernetes / Helm
 
-[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供七服务 Chart。它只部署应用，
+[`distro/helm/cheeseim`](../distro/helm/cheeseim/README.md) 提供六服务 Chart。它只部署应用，
 不在同一 Chart 搭建 PostgreSQL、Redis、Kafka 或 Consul，也不创建任何 Secret。
 
 关键约束：
 
-- postdesk/postbook/postdepot/postbox/postmaster/postman 使用 Deployment；
+- postdesk/postbook/postdepot/postman/postmaster 使用 Deployment；
 - postoffice 使用 StatefulSet，以稳定 ordinal Pod 名作为 gateway nodeId，保证 `gateway:push:node:{nodeId}` 直连端点稳定可路由；
 - 默认 3 副本、PDB `minAvailable=2`、双 topology spread；这只是 HA 基线，不是百万 DAU 容量证明；
 - root filesystem 只读、UID 10001、禁提权、drop all capabilities、不挂载 ServiceAccount token；
 - image 必须在生产 values 中改为不可变 digest；
 - 每个服务引用独立 Secret，`CHEESEIM_TOKEN_SECRET` 仅注入 `postdesk` 与 `postoffice`，`CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；
 - NetworkPolicy 默认只允许同 namespace Dubbo、ingress namespace 的外部入口和 monitoring namespace 的管理端口；
-- egress 暂不限制，待列全 DNS/Consul/Kafka/PostgreSQL（或扩展存储）/Redis/厂商推送地址后再收紧。
+- egress 暂不限制，待列全 DNS/Consul/Kafka/PostgreSQL/Redis/厂商推送地址后再收紧。
 
 正式安装前必须执行 `helm lint`、`helm template` 和 `kubectl apply --dry-run=server`。
 
-postbook/postmaster 包含 read/max/delivery write-behind，默认 termination grace 为 120 秒、
+postbook 异步合并已读与送达进度，postmaster 按会话分片执行在线直推，默认 termination grace 为 120 秒、
 preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，再 drain 队列。发布前观察
 `cheeseim_writer_backlog_*`，积压或 oldest age 超阈值时不得继续滚动，实际 grace 由退出演练校准。
 
@@ -189,14 +192,14 @@ preStop 为 15 秒；writer 在收到停机后最多等待当前批次 30 秒，
 
 集群发布前按 [`server/perf/README.md`](../server/perf/README.md) 执行 k6 长连接 smoke 和目标容量阶梯测试。脚本覆盖 auth、heartbeat、chat-send、read 与 delivery ACK，并用 broker ACK、唯一接收数和 delivery ACK 数核对已接受消息的零丢失/零重复。
 
-多节点 chaos 只允许在隔离的预发布环境执行。至少覆盖 postoffice 重启、Redis 短断、Kafka broker 不可用和主库主从切换（PostgreSQL primary failover 或扩展引擎主节点切换）；保存 k6 summary、Prometheus 快照、consumer lag 与存储集群状态。未附这些证据时，不得把估算连接数描述为已验证容量。
+多节点 chaos 只允许在隔离的预发布环境执行。至少覆盖 postoffice 重启、Redis 短断、Kafka broker 不可用和PostgreSQL primary failover；保存 k6 summary、Prometheus 快照、consumer lag 与存储集群状态。未附这些证据时，不得把估算连接数描述为已验证容量。
 
 ## 9. 灾备恢复
 
-区域恢复必须遵循 [`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)。PostgreSQL（或启用的扩展存储引擎）是业务与历史持久状态主真相源（含 `im_conversation_sequence` 已提交上界）；
+区域恢复必须遵循 [`DISASTER_RECOVERY.md`](DISASTER_RECOVERY.md)。PostgreSQL 是业务与历史持久状态主真相源（含 `im_conversation_sequence` 已提交上界）；
 Redis 恢复使用空集群或新 namespace，禁止整体回灌与数据库/Kafka 不同时间点的 RDB/AOF，
 避免陈旧路由、已读/送达水位或过期消费 inbox 状态错乱。
 
 Kafka retention 只提供重放窗口，不等于备份；生产需保留 topic/consumer offset 时间线并按业务 RPO
-部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、七服务灰度恢复和 k6 smoke，
+部署跨区域复制。每季度在隔离环境完成 PITR、空 Redis 重建、Kafka offset、六服务灰度恢复和 k6 smoke，
 保存实际 RPO/RTO 证据。

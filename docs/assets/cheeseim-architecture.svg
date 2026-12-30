@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 776" role="img" aria-labelledby="architecture-title architecture-desc">
   <title id="architecture-title">CheeseIM 系统架构</title>
-  <desc id="architecture-desc">CheeseIM 7 个邮局域核心服务与共享基础设施架构图：HTTP 控制与媒体面（postdesk、postbook、postdepot）、实时消息主干（postoffice、postmaster、postman、postbox）、Netty 多路复用直连推流、异步队列、Redis 状态与撤销态、可插拔同构在线存储（PostgreSQL / MySQL / MongoDB）、对象存储（S3 / Local）与离线厂商推送。</desc>
+  <desc id="architecture-desc">六个服务。postdesk、postbook、postdepot 负责 HTTP、业务和媒体。postoffice 将消息写入 ingress。postmaster 在 PostgreSQL 提交历史后查询 Redis 路由，直推网关或经 offlinepush 交给 postman。普通群经 group-fanout 异步扇出。</desc>
   <defs>
     <marker id="rpc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10Z" fill="#1e3a5f"/>
@@ -123,10 +123,10 @@
 
   <!-- 左侧：客户端 -->
   <rect class="client-sub" x="40" y="132" width="180" height="96" rx="10"/>
-  <text class="name" x="52" y="158">CheeseDesk / Box</text>
-  <text class="role" x="52" y="180">Go SDK · engine 核心</text>
+  <text class="name" x="52" y="158">Desk · Box · Web</text>
+  <text class="role" x="52" y="180">Go / TypeScript SDK</text>
   <text class="small" x="52" y="201">IM Token · 社交 · 同步</text>
-  <text class="small" x="52" y="218">Wails · TUI</text>
+  <text class="small" x="52" y="218">Wails · TUI · Browser</text>
 
   <rect class="client-sub" x="40" y="318" width="180" height="104" rx="10"/>
   <text class="role" x="52" y="348">双向长连接</text>
@@ -135,8 +135,8 @@
 
   <rect class="client-sub" x="40" y="496" width="180" height="70" rx="10"/>
   <text class="role" x="52" y="520">本地状态与游标</text>
-  <text class="small" x="52" y="539">落盘回执</text>
-  <text class="small" x="52" y="555">按 seq / 控制游标追平</text>
+  <text class="small" x="52" y="539">单聊落盘回执</text>
+  <text class="small" x="52" y="555">序号补洞 · 撤回同步</text>
 
   <!-- 左侧底部：部署形态 -->
   <rect class="client-sub" x="40" y="632" width="180" height="46" rx="8"/>
@@ -154,7 +154,7 @@
   <text class="edge-label" x="560" y="170">Dubbo RPC</text>
   <text class="small" x="560" y="197" text-anchor="middle">社交 / 权限</text>
   <path class="rpc" d="M490 132V112H1056V130"/>
-  <rect x="708" y="102" width="132" height="20" rx="6" fill="#f1f5f9"/>
+  <rect x="683" y="102" width="182" height="20" rx="6" fill="#f1f5f9"/>
   <text class="edge-label" x="774" y="116">Dubbo RPC · 媒体/附件</text>
 
   <!-- 控制面与媒体服务卡片 -->
@@ -170,7 +170,7 @@
     <text class="name" x="618" y="157">postbook</text>
     <text class="role" x="618" y="179">名录账簿 · 领域与权限</text>
     <text class="small" x="618" y="199">用户 · 好友 · 黑名单 · 群组</text>
-    <text class="small" x="618" y="216">同步游标 · 已读水位 · Outbox</text>
+    <text class="small" x="618" y="216">postbox · 会话与回执</text>
   </g>
   <g>
     <rect class="control-service" x="918" y="132" width="276" height="96" rx="10"/>
@@ -188,35 +188,32 @@
   <path class="queue" d="M492 370H518"/>
   <line class="guide" x1="505" y1="308" x2="505" y2="361"/>
   <rect class="badge-bg" x="469" y="287" width="72" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="505" y="301">INGRESS</text>
-
-  <path class="queue" d="M726 370H752"/>
-  <line class="guide" x1="739" y1="308" x2="739" y2="361"/>
-  <rect class="badge-bg" x="701" y="287" width="76" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="739" y="301">DELIVERY</text>
+  <text class="queue-pill-text mono" x="505" y="301">ingress</text>
 
   <path class="queue" d="M960 370H986"/>
   <line class="guide" x1="973" y1="308" x2="973" y2="361"/>
   <rect class="badge-bg" x="921" y="287" width="104" height="21" rx="6"/>
-  <text class="queue-pill-text mono" x="973" y="301">OFFLINE_PUSH</text>
+  <text class="queue-pill-text mono" x="973" y="301">offlinepush</text>
 
-  <!-- 定向在线投递回环（postman -> postoffice） -->
-  <path class="online" d="M857 422V456H389V424"/>
-  <rect class="online-bg" x="402" y="444" width="246" height="23" rx="7"/>
-  <text class="online-pill-text" x="525" y="459">Netty 多路复用直连推流 · 含 KICKOFF</text>
+  <!-- 定向在线投递回环（postmaster -> postoffice） -->
+  <path class="online" d="M620 422V456H389V424"/>
+  <rect class="online-bg" x="412" y="444" width="186" height="23" rx="7"/>
+  <text class="online-pill-text" x="505" y="459">Netty 网关直推</text>
 
   <!-- History transaction -->
-  <path d="M690 446V466" stroke="#f7f4ee" stroke-width="10"/>
+  <path class="queue" d="M780 422V456H933V424"/>
+  <rect class="badge-bg" x="801" y="445" width="111" height="22" rx="6"/>
+  <text class="queue-pill-text mono" x="856" y="460">group-fanout</text>
   <path class="rpc" d="M690 422V494"/>
   <rect class="badge-bg" x="654" y="468" width="72" height="21" rx="6"/>
   <text class="queue-pill-text mono" x="690" y="482">COMMIT</text>
 
-  <!-- postbox 外网厂商通道 -->
+  <!-- postman 外网厂商通道 -->
   <path class="rpc" d="M1091 422V494"/>
   <rect x="1043" y="447" width="96" height="21" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
-  <text class="edge-label" x="1091" y="461">外网 HTTPS/TLS</text>
+  <text class="edge-label" x="1091" y="461">HTTPS / TLS</text>
 
-  <!-- 消息主干 4 核心服务 -->
+  <!-- 消息主干 3 核心服务 -->
   <g>
     <rect class="service" x="286" y="318" width="206" height="104" rx="10"/>
     <circle cx="304" cy="340" r="10" fill="#d97706"/>
@@ -227,29 +224,25 @@
     <text class="small" x="300" y="407">异步发信 · 直连推流</text>
   </g>
   <g>
-    <rect class="core-service" x="520" y="318" width="206" height="104" rx="10"/>
+    <rect class="core-service" x="520" y="318" width="440" height="104" rx="10"/>
     <circle cx="538" cy="340" r="10" fill="#b45309"/>
     <text class="step-num" x="538" y="344">2</text>
     <text class="name" x="555" y="345">postmaster</text>
-    <text class="role" x="534" y="370">定序、落块与查询</text>
+    <text class="role" x="534" y="370">定序、历史与撤回</text>
     <text class="small" x="534" y="390">事务定序 · 批量提交</text>
-    <text class="small" x="534" y="407">群扩散 · 历史查询 · 撤回</text>
-  </g>
-  <g>
-    <rect class="service" x="754" y="318" width="206" height="104" rx="10"/>
-    <circle cx="772" cy="340" r="10" fill="#d97706"/>
-    <text class="step-num" x="772" y="344">3</text>
-    <text class="name" x="789" y="345">postman</text>
-    <text class="role" x="768" y="370">内网在线投递路由</text>
-    <text class="small" x="768" y="390">批量直读 Redis 路由</text>
-    <text class="small" x="768" y="407">Netty 异步推流 · 控制补偿</text>
+    <text class="small" x="534" y="407">提交后发布可见水位</text>
+    <line x1="738" y1="333" x2="738" y2="408" stroke="#e0ba83"/>
+    <text class="role" x="756" y="345">在线投递</text>
+    <text class="small" x="756" y="370">按成员页批查 Redis 路由</text>
+    <text class="small" x="756" y="390">单聊异步直推 · 普通群扇出</text>
+    <text class="small" x="756" y="407">离线推送事件发布</text>
   </g>
   <g>
     <rect class="service" x="988" y="318" width="206" height="104" rx="10"/>
     <circle cx="1006" cy="340" r="10" fill="#d97706"/>
-    <text class="step-num" x="1006" y="344">4</text>
-    <text class="name" x="1023" y="345">postbox</text>
-    <text class="role" x="1002" y="370">独立离线信箱服务</text>
+    <text class="step-num" x="1006" y="344">3</text>
+    <text class="name" x="1023" y="345">postman</text>
+    <text class="role" x="1002" y="370">独立离线推送服务</text>
     <text class="small" x="1002" y="390">离线复检 · 租约去重</text>
     <text class="small" x="1002" y="407">多厂商推送 · 日配额</text>
   </g>
@@ -259,21 +252,21 @@
     <rect class="callout" x="286" y="496" width="206" height="70" rx="10"/>
     <text class="role" x="300" y="519">断线恢复与补拉</text>
     <text class="small" x="300" y="538">按会话 seq 补拉历史</text>
-    <text class="small" x="300" y="555">控制事件游标幂等追平</text>
+    <text class="small" x="300" y="555">同步撤回与待发消息状态</text>
   </g>
   <g>
     <rect class="resource" x="520" y="496" width="206" height="70" rx="10"/>
     <rect class="logo-tile" x="532" y="513" width="36" height="36" rx="8"/>
     <use href="#logo-storage" x="538" y="519" width="24" height="24"/>
     <text class="name" x="578" y="520">消息历史存储</text>
-    <text class="detail" x="578" y="539">MongoDB · PG · MySQL</text>
-    <text class="small" x="578" y="555">同构单引擎 · 可选拆库</text>
+    <text class="detail" x="578" y="539">PostgreSQL</text>
+    <text class="small" x="578" y="555">消息与序号同事务</text>
   </g>
   <g>
     <rect class="callout" x="754" y="496" width="206" height="70" rx="10"/>
     <text class="role" x="768" y="519">群扩散策略</text>
-    <text class="small" x="768" y="538">普通群：分页异步扩散</text>
-    <text class="small" x="768" y="555">超级群：落块按 seq 拉取</text>
+    <text class="small" x="768" y="538">普通群按成员页投递</text>
+    <text class="small" x="768" y="555">超级群按 seq 拉取</text>
   </g>
   <g>
     <rect class="resource" x="988" y="496" width="206" height="70" rx="10"/>
@@ -284,7 +277,7 @@
     <text class="small" x="1046" y="555">Xiaomi · JPush</text>
   </g>
 
-  <!-- 共享基础设施（带 Redis / Kafka / 可插拔存储矢量 Logo） -->
+  <!-- 共享基础设施（带 Redis / Kafka / PostgreSQL矢量 Logo） -->
   <g>
     <rect class="resource" x="286" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="298" y="650" width="40" height="40" rx="9"/>
@@ -298,15 +291,15 @@
     <rect class="logo-tile" x="607" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-kafka" x="614" y="657" width="26" height="26"/>
     <text class="name" x="657" y="662">Kafka / Chronicle</text>
-    <text class="small" x="657" y="684">5 主 Topic · 批量 ACK · DLT</text>
+    <text class="small" x="657" y="684">3 个主队列 · 对应死信队列</text>
   </g>
   <g>
     <rect class="resource" x="904" y="632" width="290" height="76" rx="10"/>
     <rect class="logo-tile" x="916" y="650" width="40" height="40" rx="9"/>
     <use href="#logo-storage" x="923" y="657" width="26" height="26"/>
-    <text class="name" x="966" y="656">MongoDB / PG / MySQL</text>
+    <text class="name" x="966" y="656">PostgreSQL</text>
     <text class="detail" x="966" y="676">领域数据 · 消息历史 · 已提交上界</text>
-    <text class="small" x="966" y="694">单引擎同构 · enabled-domains 域隔离</text>
+    <text class="small" x="966" y="694">业务库与历史库可分开部署</text>
   </g>
 
   <!-- 架构门禁条 -->

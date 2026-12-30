@@ -22,8 +22,6 @@ server/
 │   ├── infra-state       状态运行时：Redis adapter + Cache/State 装配
 │   ├── storage-jdbc      关系型存储共享内核：jOOQ DDL 代码生成与 DSL + `SqlDialect` SPI + 通用 JDBC 实现 + 共享 TCK
 │   ├── storage-postgres  PostgreSQL 主存储适配器：PostgresSqlDialect + pgjdbc + 自动装配
-│   ├── storage-mysql     MySQL 8.0+ 扩展方言适配器：MysqlSqlDialect + mysql-connector-j + 自动装配
-│   ├── storage-mongo     MongoDB 扩展双域适配器：业务仓储 + 分块消息历史 + 事务装配
 │   ├── object-storage-local 本地对象存储适配器（开发/契约测试）
 │   ├── object-storage-s3 S3 兼容对象存储适配器（MinIO / OSS / S3 / R2）
 │   ├── ops-agent         业务节点内嵌运维代理（管理端口 /ops/**、临时日志调级与 Consul liveness 目录静态注册）
@@ -33,9 +31,8 @@ server/
 │   ├── postbook          名录账簿：用户/安全状态/好友/黑名单/群/会话/同步点业务域（CacheStore）
 │   ├── postdepot         包裹仓：媒体对象生命周期、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理
 │   ├── postoffice        邮局大厅：TCP/WS 网关 + 本地 IM Token 验签 + 本地发送接入 + 在线路由 + 心跳 + 踢下线
-│   ├── postbox           信箱：独立离线推送服务（OFFLINE_PUSH 消费 + 推送租约状态机 + 日配额 + 五厂商 SDK）
-│   ├── postmaster        邮局局长：seq 分配 + 历史块读写归口 + S2S/通知发送导出 + delivery/group-fanout
-│   └── postman           邮递员：纯内网在线投递服务（DELIVERY 消费 + 直连推流 + 在线控制通知补偿 + OFFLINE_PUSH 生产）
+│   ├── postman           邮递员：独立离线推送服务（OFFLINE_PUSH 消费 + 推送租约状态机 + 日配额 + 五厂商 SDK）
+│   └── postmaster        邮局局长：seq 分配 + 历史块读写归口 + S2S/通知发送导出 + 群扩散 + 合帧直推 postoffice + OFFLINE_PUSH 生产
 └── runtime/
     ├── bootstrap-all     all-in-one 单 JVM 联调入口（推荐）
     ├── ops-cli           DLT 等独立运维命令，不开放业务端口
@@ -52,17 +49,14 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `postbook` | 名录账簿：业务域（用户/安全状态/好友/黑名单/群/会话/同步点）；历史在 postmaster，连接在 postoffice | 不持有消息历史、不操作连接 |
 | `postdepot` | 包裹仓：媒体对象生命周期、上传会话、预签名直传直下、会话鉴权、缩略图异步加工与孤儿清理 | 不代理生产大文件字节流、不直接 import 具体对象存储 SDK |
 | `postoffice` | 网关接入 + 本地发送接入（`MessageSendPipeline`）+ 在线路由 + 连接管理 + 踢下线 | 不做消息存储、不做 seq 分配、不引入 DB 依赖 |
-| `postbox` | 独立离线推送（信箱）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史、不引入 DB 依赖 |
-| `postmaster` | 邮局局长：历史事务内 seq 分配（`MessageHistoryRepository.commitBatch`）+ 历史读写归口 + `MessageSender` 导出 + delivery/fanout 编排 | 不接客户端、不做最终在线投递 |
-| `postman` | 纯内网在线投递执行（`GatewayPushServer` 直连推流）+ 在线控制通知补偿 + `OFFLINE_PUSH` 发布 | 不分配 seq、不写历史、不直连外部厂商 SDK |
+| `postman` | 独立离线推送（邮递员）服务：`OFFLINE_PUSH` 消费 + 推送租约状态机 + 日配额 + 5 厂商 SDK | 不处理在线直推、不持有消息历史、不引入 DB 依赖 |
+| `postmaster` | 邮局局长：历史事务内 seq 分配（`MessageHistoryRepository.commitBatch`）+ 历史读写归口 + `MessageSender` 导出 + 群扩散编排 + `NettyGatewayPushTransport` 合帧直推 `postoffice` + `OFFLINE_PUSH` 批量发布 | 不接客户端、不直连外部厂商 SDK |
 | `common-api` | 领域模型（`domain/`）+ Protobuf（`proto/` + 生成 `protocol/`）+ 事件（`event/`）+ 枚举 + DTO | **不写业务逻辑**、**不依赖存储框架类型** |
 | `common-core` | Repository/store port + 队列 port/model + `CacheStore` + 无状态 `ConversationSeqAllocator` + 无状态发送管线 + `OfflinePushEventFactory` + 网关直连推流客户端 | 不依赖任何具体存储/队列/状态驱动实现 |
-| `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验（4 主 + 4 DLT）与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
+| `infra-queue` | Kafka/Chronicle adapter、listener runtime、topic 校验（3 主 + 3 DLT）与 Kafka DLT 实现 | 不放业务 listener；不被 feature 源码直接 import |
 | `infra-state` | Redis 状态、typed cache、幂等 inbox 与自动装配 | 不放业务编排；不引入本地嵌入式状态回退 |
 | `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史事务定序与全量业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
-| `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
-| `storage-mysql` | MySQL 8.0+ 扩展方言、DDL（`distro/mysql/`）、驱动与 `@ConditionalOnStorageEngine(MYSQL)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
-| `storage-mongo` | MongoDB 扩展双域适配器（`BusinessMongoAutoConfiguration` / `HistoryMongoAutoConfiguration`，受 `enabled-domains` 门控） | 不放领域服务或历史业务规则；不向 feature 暴露 Document/BSON/MongoTemplate |
+| `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`，19 业务 + 5 历史 = 24 张表）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `config` | `application-*.yml` + `base/*.yml` + `shared/*.yml` + `modules/*.yml` + `profiles/cluster.yml` | 不写 Java 代码 |
 | `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
 | `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与持久化审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
@@ -70,28 +64,25 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 ### 1.2 依赖矩阵
 
 以下为生产 Gradle 模块依赖（省略各服务的 config 配置依赖和测试依赖），不表示 RPC 调用关系；
-全部 7 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` / `:object-storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
+全部 6 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` / `:object-storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
 
 ```
-bootstrap-all → common-api, common-core, postdesk, postbook, postdepot, postoffice, postbox, postmaster, postman（基础设施经传递 runtimeOnly 装配）
-ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-mongo, storage-postgres, storage-mysql
+bootstrap-all → common-api, common-core, postdesk, postbook, postdepot, postoffice, postman, postmaster（基础设施经传递 runtimeOnly 装配）
+ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-postgres
 ops-center    → compile: common-api, common-core, ops-api | runtimeOnly: infra-queue, storage-postgres
-ops-agent     → common-api, common-core, ops-api（被 7 个服务与 bootstrap-all 以 runtimeOnly 装配）
+ops-agent     → common-api, common-core, ops-api（被 6 个服务与 bootstrap-all 以 runtimeOnly 装配）
 ops-api       → common-api
 postdesk      → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
-postbook      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
-postdepot     → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-mongo, storage-postgres, storage-mysql
+postbook      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-postgres
+postdepot     → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-postgres
 postoffice    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
-postbox       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
-postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
-postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-mongo, storage-postgres, storage-mysql
+postman       → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state
+postmaster    → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-postgres
 infra-queue   → common-api, common-core
 infra-state   → common-api, common-core
 common-core   → common-api
-storage-mongo    → common-api, common-core
 storage-jdbc     → common-api, common-core
 storage-postgres → common-api, common-core, storage-jdbc
-storage-mysql    → common-api, common-core, storage-jdbc
 object-storage-local → common-api, common-core
 object-storage-s3    → common-api, common-core
 common-api    → 无其它 Java 业务模块
@@ -135,8 +126,6 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
                                                           └──> common-core Repository 接口
                                                                    │
                                                                    ├──> storage-postgres ──> storage-jdbc（PostgreSQL 主实现）
-                                                                   ├──> storage-mysql    ──> storage-jdbc（MySQL 扩展）
-                                                                   ├──> storage-mongo                    （MongoDB 扩展）
                                                                    ├──> infra-state Redis adapter
                                                                    └──> common-core Cache / Queue / StateStore port
 ```
@@ -176,11 +165,11 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
 - 集群部署用 `profiles/cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
-- Kafka 主 topic（`ingress` / `delivery` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 8 个 topic）
+- Kafka 主 topic（`ingress` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 6 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
-  全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`group-fanout`/`offlinepush` 64 分区、`delivery` 128 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
+  全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`group-fanout`/`offlinepush` 64 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
 - 集群默认关闭 2PC 事务（`transactional-send=false`）走幂等 producer + `acks=all`，支持非阻塞 `sendAsync`；需强事务语义时可显式开启，`transaction-id-prefix` 必须包含节点唯一部分，多副本不得共用固定 prefix。
-- Topic 命名集中在 `TopicNames`；INGRESS 按 `ConversationIdUtil.buildIngressPartitionKey` 路由，普通群 DELIVERY 按成员拆键。
+- Topic 命名集中在 `TopicNames`；INGRESS 按 `ConversationIdUtil.buildIngressPartitionKey` 路由。
 - 消费者用 `@QueueListener`，批量消费 `batch=true` 优先。
 
 ### 8.2 缓存（`CacheStore` / `CacheRegion`）
@@ -199,29 +188,25 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 | postbook | `application-postbook.yml` | `modules/postbook.yml` | HTTP 18085 / management 19085 | 20885 |
 | postdepot | `application-postdepot.yml` | `modules/postdepot.yml` | HTTP 18086 / management 19086 | 20886 |
 | postoffice | `application-postoffice.yml` | `modules/postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
-| postbox | `application-postbox.yml` | `modules/postbox.yml` | management 19082 | 20882 |
+| postman | `application-postman.yml` | `modules/postman.yml` | management 19082 | 20882 |
 | postmaster | `application-postmaster.yml` | `modules/postmaster.yml` | management 19081 | 20881 |
-| postman | `application-postman.yml` | `modules/postman.yml` | management 19083 | 20883 |
 | ops-cli | `application-ops.yml` | 独立命令进程 | – | – |
 | cluster overlay | `profiles/cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
-- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为主实现（`CHEESEIM_STORAGE_TYPE=postgres`），可通过 `CHEESEIM_STORAGE_TYPE=mysql|mongo` 切换扩展存储适配器。
+- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为唯一主实现（`CHEESEIM_STORAGE_TYPE=postgres`）。
 - 分模块 standalone 和 cluster 均关闭 Dubbo 配置中心，禁止将注册中心复用为配置中心。
 - 分模块 standalone：Consul 注册与元数据上报 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `postdesk` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；附件发送令牌密钥 `CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET` 注入 `postdepot` 与 `postoffice`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
-- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过对应存储凭据（PostgreSQL 为 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL`，扩展存储使用 `CHEESEIM_MYSQL_URL` 或 `MONGODB_URI`）以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`。非 Mongo 模式下 `StorageMongoAutoConfigurationFilter` 自动过滤全部 Spring Boot Mongo 自动配置。
+- 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL` 以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
-- GROUP_FANOUT 默认 Kafka retention 7 天，完成 job 默认保留 8 天；
-  `CHEESEIM_DELIVERY_GROUP_FANOUT_COMPLETED_RETENTION_SECONDS` 必须始终大于实际 topic retention，
-  Kafka 模式启动守卫会拒绝不满足该关系的配置。
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
   operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
-- 七个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19083、19085 与 19086，可由
+- 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19082、19085 与 19086，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
-  readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster`/`postman` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postbox` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
+  readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postman` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `profiles/cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
   `spring.config.name` 自动找到该文件。
@@ -232,7 +217,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 协议源在 `server/common/common-api/src/main/proto/message_protocol.proto`。
 - 改完必须 `./gradlew :common-api:generateProto` 重生成；不要手改 `protocol/` 目录下生成代码。
 - 新字段用类型化 nested message，不要用 `int32` 套复杂结构。
-- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。已读/撤回通知已接通 control-event outbox、postman 补偿与客户端游标补齐；强制下线使用定向节点命令，不能混同为同一 outbox 链路。
+- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 均采用尽力在线直推，离线恢复分别由 `/read-snapshots`（`readSeq` + `peerDeliveredSeq`）与 `im_message_mutation` 覆盖（`GET /api/im/conversations/control-events` 保留空页兼容响应）；强制下线使用定向节点命令。
 - TCP/WS 当前均使用 typed Protobuf envelope，WS 为 Binary Frame；新代码禁止重新引入 JSON 客户端命令路径。
 
 ## 11. 测试
@@ -266,7 +251,6 @@ cd server
 ./gradlew :postdepot:test
 ./gradlew :postoffice:test
 ./gradlew :postmaster:test
-./gradlew :postbox:test
 ./gradlew :postman:test
 ./gradlew :bootstrap-all:bootRun                    # 联调拉起
 ```

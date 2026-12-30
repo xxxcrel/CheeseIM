@@ -14,6 +14,7 @@
 | `cheeseim_gateway_connections` | state | 网关当前总连接数与在线用户数（`total` / `online_users`） |
 | `cheeseim_gateway_event_total` | event | 网关关键事件计数（`heartbeat_fastpath` / `auth_timeout` / `outbound_unwritable` / `business_queue_full` 等） |
 | `cheeseim_gateway_direct_push_total` / `cheeseim_gateway_direct_push_latency_seconds` | result | 网关直连推流（`:5149`）结果与延迟（`delivered` / `no_conn` / `unwritable` / `rejected` / `failed` / `fallback`） |
+| `cheeseim_postmaster_push_by_target_total` / `cheeseim_postmaster_push_by_target_latency_seconds` | target_node, result | postmaster 按目标网关统计在线直推结果与延迟 |
 | `cheeseim_gateway_business_executor_queue` | stat | 业务执行器分片队列积压与容量（`total` / `max_shard` / `capacity`） |
 | `cheeseim_gateway_eventloop_pending_tasks` / `cheeseim_gateway_eventloop_workers` | transport | Netty EventLoop 待处理任务数与工作线程数 |
 | `cheeseim_netty_memory_used_bytes` | type | Netty 堆内/堆外池化内存占用（`direct` / `heap`） |
@@ -21,7 +22,7 @@
 | `cheeseim_delivery_dedup_claim_total` | status | acquired/delivered/in_progress/unavailable |
 | `cheeseim_read_advance_total` | result | advanced/unchanged/invalid/not_found |
 | `cheeseim_writer_operation_total` | writer, result | fallback/retry/drop |
-| `cheeseim_writer_backlog_depth` | writer, state | read/max/delivery write-behind 的 queued/inflight 数量 |
+| `cheeseim_writer_backlog_depth` | writer, state | read/delivery write-behind 的 queued/inflight 数量 |
 | `cheeseim_writer_backlog_oldest_age_milliseconds` | writer, state | 最老 queued/inflight 更新的实时等待时长；依赖卡死后仍持续增长 |
 | `cheeseim_typing_signal_total` | result | dispatched/suppressed/rejected/disabled |
 | `cheeseim_offline_push_total` / `cheeseim_offline_push_latency_seconds` | provider, result | 厂商推送尝试、结果和延迟 |
@@ -40,7 +41,7 @@
 
 - **低基数原则**：Prometheus 指标标签仅限服务、主题、分段、消息类型、结果等低基数维度，严禁将 `conversationId`、`userId`、`messageId` 等高基数标识写入常规指标标签，防止时序基数爆炸。
 - **热点定位**：单会话锁竞争或热点群排查使用采样日志与内存有界 Top-K 统计，不靠高基数标签聚合。
-- **性能排障对照维度**：定位入站积压时联合观察 `gateway_ingress`、`history_persist`、`postmaster_orchestrate`（与 `history_persist` 的差值反映提交后副作用耗时）及 Kafka Partition Lag；如压测确认存在热点锁争用或租约等待瓶颈，再补齐 `inbox_lease_wait` 与历史库锁等待专项指标。
+- **性能排障**　对照 `gateway_ingress`、`history_persist`、`postmaster_orchestrate` 和 Kafka 分区积压。`delivery_queue_wait` 统计从消息创建（缺失时取网关接收时间）到投递处理的间隔，包含此前的入站处理与持久化时间。
 
 ## Grafana 与 Prometheus 规则
 
@@ -61,13 +62,13 @@
 
 ## 健康端点
 
-七个独立服务显式启用 Actuator 和 Prometheus：`postdesk` 使用 `19079`，`postoffice` `19080`，
-`postmaster` `19081`，`postbox` `19082`，`postman` `19083`，`postbook` `19085`，`postdepot` `19086`
+六个独立服务显式启用 Actuator 和 Prometheus：`postdesk` 使用 `19079`，`postoffice` `19080`，
+`postmaster` `19081`，`postman` `19082`，`postbook` `19085`，`postdepot` `19086`
 （与 Dubbo `20880–20885` 按模块尾号对应）。只开放 health/info/prometheus，
 健康详情默认隐藏。
 
 - `/actuator/health/liveness`：只看 JVM/Spring 可用状态，中间件故障不能触发全副本重启；
-- `/actuator/health/readiness`：按模块实际依赖收敛——`postdesk`、`postoffice`、`postbox`（`enabled-domains: none`）仅检查 `readinessState,redis`；`postbook`、`postdepot`、`postmaster`、`postman` 检查 `readinessState,storage,redis`，失败时停止接收新流量；
+- `/actuator/health/readiness`：按模块实际依赖收敛——`postdesk`、`postoffice`、`postman`（`enabled-domains: none`）仅检查 `readinessState,redis`；`postbook`、`postdepot`、`postmaster` 检查 `readinessState,storage,redis`，失败时停止接收新流量；
 - `/actuator/prometheus`：供内网 Prometheus 抓取，不得暴露公网。
 
 Kafka 客户端当前没有统一 Actuator health contributor；Kafka 可用性仍以 producer failure、
@@ -76,7 +77,7 @@ consumer lag、DLT 和 broker exporter 告警为主，后续补 AdminClient read
 
 ## write-behind RPO 告警
 
-`read_seq`、`user_max_seq`、`delivery_seq` 同时上报 queued 与 inflight。depth 用于判断积压规模，
+`read_seq` 与 `delivery_seq` 同时上报 queued 与 inflight。depth 用于判断积压规模，
 oldest age 才是灾备 RPO 的主要代理指标；只看队列长度会漏掉单次主存储写入长时间卡住的情况。
 建议先以以下 PromQL 建立预警，再用容量压测校准阈值：
 
@@ -84,7 +85,7 @@ oldest age 才是灾备 RPO 的主要代理指标；只看队列长度会漏掉�
 max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds) > 5000
 ```
 
-持续 5 分钟超过 5 秒先告警，不自动重启 Pod。主存储（PostgreSQL 或扩展存储引擎）故障时重启会丢失进程内 write-behind，
+持续 5 分钟超过 5 秒先告警，不自动重启 Pod。主存储（PostgreSQL）故障时重启会丢失进程内 write-behind，
 应先摘除写流量、确认主存储状态与 writer oldest age，再决定 drain 或故障切换。
 `cheeseim_writer_operation_total{result=~"shutdown_timeout|shutdown_interrupted|shutdown_drop|drop|sync_failed"}`
 任一增长都需要人工处置。

@@ -19,9 +19,9 @@
 
 ---
 
-- **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、定序落库（`postmaster`）、在线直推（`postman`）与离线信箱（`postbox`）七服务彻底解耦，单进程开发与分布式集群共用同一代码基线。
+- **邮局域模型**：将前台柜台（`postdesk`）、名录账簿（`postbook`）、包裹仓（`postdepot`）、接入大厅（`postoffice`）、历史定序与在线直推（`postmaster`）及离线推送（`postman`）六服务解耦，单进程开发与分布式集群共用同一代码基线。
 - **统一长连接协议**：以 Protobuf 作为跨端二进制契约，同时提供 TCP 与 WebSocket 双通道接入，保障全端低延迟实时互通。
-- **多存储引擎支持**：默认推荐 PostgreSQL，同时兼容 MySQL 与 MongoDB，支持业务数据与消息历史分离存储，按需平滑扩展。
+- **PostgreSQL 存储**：业务域与历史域使用 PostgreSQL，可配置独立历史库；当前主干不支持 MySQL 与 MongoDB。
 - **独立运维控制台**：独立运行且不影响在线消息业务，提供集群状态观测、配置热更新与回滚、内容过滤管理、节点平滑下线及日常排查能力。
 
 ---
@@ -80,7 +80,7 @@ CheeseOps 是独立运行的运维管理控制台，与核心消息服务解耦�
     <td colspan="2" align="center">
       <img src="docs/assets/demo/cheeseops-overview.png" alt="CheeseOps 集群总览与消息数据流拓扑" />
       <br />
-      <sub><strong>集群总览与拓扑</strong> · 七服务实时数据流、各服务与多节点监听端口一览及外部观测工具入口</sub>
+      <sub><strong>集群总览与拓扑</strong> · 六服务实时数据流、各服务与多节点监听端口一览及外部观测工具入口</sub>
     </td>
   </tr>
   <tr>
@@ -115,25 +115,24 @@ CheeseOps 是独立运行的运维管理控制台，与核心消息服务解耦�
 
 ![CheeseIM 服务总览](docs/assets/cheeseim-architecture.svg)
 
-### 七服务边界
+### 六服务边界
 
 | 服务 | 职责 | 文档 |
 | --- | --- | --- |
 | `postdesk` | 前台柜台：HTTP 控制面入口、令牌鉴权、服务端管理接口与分级限流 | [`ARCH`](server/services/postdesk/ARCH.md) · [`DESIGN`](server/services/postdesk/docs/DESIGN.md) |
-| `postbook` | 名录账簿：用户、好友、黑名单、群组关系、会话增量同步与实时权限校验 | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
+| `postbook` | 名录账簿：用户、好友、黑名单、群组关系、收件箱（`postbox`）的会话增量同步与实时权限校验 | [`ARCH`](server/services/postbook/ARCH.md) · [`DESIGN`](server/services/postbook/docs/DESIGN.md) |
 | `postdepot` | 包裹仓：对象存储适配（S3 / 本地）、预签名直传直下、媒体鉴权与缩略图异步加工 | [`ARCH`](server/services/postdepot/ARCH.md) · [`DESIGN`](server/docs/architecture/MEDIA_STORAGE.md) |
 | `postoffice` | 邮局大厅：高性能 TCP / WebSocket 长连接网关、在线路由维护与消息异步接入 | [`ARCH`](server/services/postoffice/ARCH.md) · [`DESIGN`](server/services/postoffice/docs/DESIGN.md) |
-| `postmaster` | 邮局局长：会话全局定序、消息编排、微批历史持久化与群消息扩散 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
-| `postman` | 邮递员：内网定向直推、自适应熔断、控制事件补偿与离线推送路由 | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
-| `postbox` | 信箱：无状态离线推送服务、分布式推送租约调度与主流厂商通道隔离 | [`ARCH`](server/services/postbox/ARCH.md) · [`DESIGN`](server/services/postbox/docs/DESIGN.md) |
+| `postmaster` | 邮局局长：会话内定序、历史提交、群扇出、在线直推与离线分流 | [`ARCH`](server/services/postmaster/ARCH.md) · [`DESIGN`](server/services/postmaster/docs/DESIGN.md) |
+| `postman` | 邮递员：无状态离线推送服务、分布式推送租约调度与主流厂商通道隔离 | [`ARCH`](server/services/postman/ARCH.md) · [`DESIGN`](server/services/postman/docs/DESIGN.md) |
 
 ### 核心设计亮点
 
-- **端到端回执语义解耦**：基于二进制 Protobuf 协议并在服务端强制校验发送方身份，将**受理回执**、**设备送达回执**与**用户已读回执**三阶段语义彻底分离。
+- **端到端回执语义解耦**：基于二进制 Protobuf 协议并在服务端强制校验发送方身份，将**受理回执**、**设备送达回执**与**用户已读回执**三阶段语义分离；群权限复核可能在受理后拒收，拒收由在线通知与历史查询补齐。
 - **严格会话定序与微批持久化**：在历史库本地事务内按会话定序，跨会话批量提交消息、幂等映射与附件元数据。
 - **普通群与超大群分级扩散**：普通群采用异步分页写扩散保障实时性，超大群切换为读扩散与节流游标同步，避免热点群写放大。
 - **定向直推与多厂商离线推送**：单进程模式下进程内零开销直投，集群模式下通过内网长连接合帧直推并具备自适应熔断；离线消息自动汇聚至多厂商推送通道（APNs / FCM / 华为 / 小米 / 极光）。
-- **可插拔多引擎存储**：默认以 PostgreSQL 作为主存储方案，通过统一存储抽象适配 MySQL 与 MongoDB，支持业务库与消息历史库分离部署；架构评估、存储规范与压测基线见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md)、[STORAGE.md](server/docs/architecture/STORAGE.md) 与 [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md)。
+- **PostgreSQL 存储**：业务域与历史域默认共用 PostgreSQL，也可将历史域拆至独立 PostgreSQL；扩展存储适配器不属于当前支持范围。架构评估与存储边界见 [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) 与 [STORAGE.md](server/docs/architecture/STORAGE.md)。
 
 <details>
 <summary><strong>展开：普通持久化消息端到端时序图</strong></summary>
@@ -144,10 +143,9 @@ sequenceDiagram
     participant G as postoffice
     participant Q as Message Queue (Kafka / Chronicle)
     participant M as postmaster
-    participant P as postman
-    participant B as postbox
+    participant B as postman
     participant R as Redis
-    participant DB as Storage (PostgreSQL / Pluggable)
+    participant DB as PostgreSQL
     participant Recv as Recipient
 
     Note over S,G: IM Token authentication completed
@@ -162,20 +160,17 @@ sequenceDiagram
         M->>DB: commitBatch (identity, seq, message, mapping, attachment metadata)
         DB-->>M: Committed snapshot
         M->>M: Prepare conversation and update watermarks
-        M->>Q: Publish delivery event
-        Q-->>P: Batch consume delivery
-        P->>R: Batch lookup online routes
-        alt Recipient online
-            P->>G: Intranet multiplexed direct push
-            G-->>Recv: Deliver message (Protobuf)
-        else Eligible for offline push
-            P->>Q: Batch publish offline push
+        M->>R: Look up online routes
+        M->>G: Direct push committed message
+        G-->>Recv: Deliver message (Protobuf)
+        opt Offline push eligible
+            M->>Q: Publish OFFLINE_PUSH
             Q-->>B: Dispatch to multi-vendor push channels
         end
     end
 ```
 
-图示为持久化单聊。发送 ACK 表示队列已受理。`postmaster` 提交历史事务后才发布投递事件，设备送达与已读各自确认。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
+图示为持久化单聊。发送 ACK 表示队列已受理。`postmaster` 提交历史事务后执行在线直推，并按策略发布离线推送，设备送达与已读各自确认。队列语义见 [infra-queue/ARCH.md](server/infra/infra-queue/ARCH.md) 与 [infra-queue/docs/DESIGN.md](server/infra/infra-queue/docs/DESIGN.md)。
 
 </details>
 
@@ -191,7 +186,7 @@ sequenceDiagram
 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-自动拉起单节点 MongoDB 副本集、Redis 与 `bootstrap-all`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史可见** 全链路。设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可在退出后保留中间件供交互调试。
+自动拉起 PostgreSQL、Redis 与 `bootstrap-all`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史可见** 全链路。设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可在退出后保留中间件供交互调试。
 
 ### 2. 本地启动服务端与客户端
 
@@ -225,18 +220,13 @@ cd apps/CheeseOps && npm run dev
 ```
 
 <details>
-<summary><strong>展开：切换其他存储扩展（MySQL / MongoDB）与 S2S 签发 IM Token 示例</strong></summary>
+<summary><strong>展开：拆分 PostgreSQL 历史库与 S2S 签发 IM Token 示例</strong></summary>
 
-通过 `CHEESEIM_STORAGE_TYPE` 切换存储适配器（`postgres` / `mysql` / `mongo`），详见 [STORAGE.md](server/docs/architecture/STORAGE.md)：
+主干仅支持 PostgreSQL，可通过 `CHEESEIM_HISTORY_POSTGRES_URL` 将历史域部署到独立 PostgreSQL；详见 [STORAGE.md](server/docs/architecture/STORAGE.md)：
 
 ```bash
-# MySQL 8.0+（先执行 distro/mysql/schema-{business,history}.sql）
-export CHEESEIM_STORAGE_TYPE=mysql
-export CHEESEIM_MYSQL_URL='jdbc:mysql://127.0.0.1:3306/cheese_im'
-
-# MongoDB
-export CHEESEIM_STORAGE_TYPE=mongo
-export MONGODB_URI='mongodb://127.0.0.1:27017/cheese_im?replicaSet=rs0'
+# 可选：历史域使用独立 PostgreSQL
+export CHEESEIM_HISTORY_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im_history'
 ```
 
 通过服务端管理接口代签 IM Token：

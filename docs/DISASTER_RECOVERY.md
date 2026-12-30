@@ -1,12 +1,12 @@
 # CheeseIM 灾备与恢复手册
 
 > 状态：**权威（仓库侧基线，待真实灾备演练验收）**。
-> 本文定义主存储（PostgreSQL 主实现；MySQL / MongoDB 扩展适配器遵循同口径）、Redis、Kafka、Consul 与附件对象存储的恢复边界、顺序、RPO/RTO 目标和验收证据。
+> 本文定义主存储（PostgreSQL）、Redis、Kafka、Consul 与附件对象存储的恢复边界、顺序、RPO/RTO 目标和验收证据。
 > 未在隔离环境完成恢复演练并保存证据前，不得宣称生产灾备已就绪。
 
 ## 1. 恢复原则
 
-1. **PostgreSQL（主实现；可扩展切换 MySQL / MongoDB）是业务持久状态的主真相源**。消息历史、会话 seq 已提交上界、用户/群关系、同步水位、控制事件和 DLT redrive 审计都以主存储为准。若启用了独立历史库，恢复时业务库与历史库必须对齐到同一 PITR 时间点。
+1. **PostgreSQL是业务持久状态的主真相源**。消息历史、会话 seq 已提交上界、用户/群关系、同步水位、消息 mutation 和 DLT redrive 审计都以主存储为准。若启用了独立历史库，恢复时业务库与历史库必须对齐到同一 PITR 时间点。
 2. **Redis 是混合状态设施，不是可整体回灌的缓存快照**。其中既有可丢弃缓存，也有在线租约、离线推送设备 Token、短期幂等、write-behind 热水位；不同时间点的主存储/Redis 快照不能安全拼接。
 3. **Kafka retention 是可重放窗口，不是业务备份**。恢复必须保留 topic 配置、consumer group offset
    与事件时间线；不得在未审计幂等窗口时把 offset 重置到 earliest。
@@ -18,18 +18,18 @@
 
 | 状态类别 | 代表数据 | 真相源 | 区域灾难恢复策略 |
 | --- | --- | --- | --- |
-| 核心业务事实 | 用户、安全状态、好友、群/成员 epoch、会话、消息历史、消息映射、mutation、附件元数据 | PostgreSQL（或扩展主存储） | 按 PITR 恢复完整集群（含独立历史库时对齐同一时间点），校验索引、分区/分片与引用完整性 |
+| 核心业务事实 | 用户、安全状态、好友、群/成员 epoch、会话、消息历史、消息映射、mutation、附件元数据 | PostgreSQL | 按 PITR 恢复完整集群（含独立历史库时对齐同一时间点），校验索引、分区/分片与引用完整性 |
 | 会话序号上界 | `conversation_sequence` | 主存储 | 与历史同事务恢复，禁止从 Redis 推算或重置上界 |
-| 用户同步水位 | `user_conversation_sync_point`、`device_conversation_delivery` | 主存储 + Redis write-behind | 主存储恢复到备份点；Redis 留空并按主存储/lazy read 重建，接受经批准的 write-behind RPO |
-| 控制事件 | event、cursor、delivery preference、version log | 主存储 | 与业务主存储同一时间线恢复；TTL / 保留期已过数据不承诺恢复 |
-| 群扩散任务 | `group_fanout_job`、成员 epoch | 主存储 + Kafka | 主存储任务状态和 Kafka offset 必须联合审计；稳定 job/message ID 允许幂等续跑 |
+| 用户同步水位 | `im_user_conversation_sync_point` 的 `read_seq` 与 `delivered_seq` | 主存储 + Redis write-behind | 主存储恢复到备份点；Redis 留空并按主存储/lazy read 重建，接受经批准的 write-behind RPO |
+| 消息变更 | `im_message_mutation` | 主存储 | 与消息历史同一时间线恢复；客户端按会话 mutation cursor 增量同步撤回状态 |
+| 普通群扇出 | `group-fanout`、成员 epoch | Kafka + PostgreSQL | 联合核对消息成员版本、成员区间和消费位点。重放从任务首个成员页开始，允许重复传输。 |
 | DLT 运维审计 | `dlt_redrive_audit` | 主存储 | 必须恢复；DLT record 本体仍在 Kafka，不以审计表/集合代替 |
 | 在线连接与直推事实 | route、session 反向索引、login lease、`gateway:push:node:{nodeId}` | Redis + 进程连接 | **全部丢弃重建**；客户端重连并由 `postoffice` 重新注册直推端点，禁止复活旧 route/lease |
-| 离线推送设备 Token | `DeviceToken`（`postbox` 零 DB，仅存于 Redis） | Redis | 留空；客户端重连后调用 `registerDeviceToken` 自然重建，重建窗口内离线推送会降级跳过 |
+| 离线推送设备 Token | `DeviceToken`（`postman` 零 DB，仅存于 Redis） | Redis | 留空；客户端重连后调用 `registerDeviceToken` 自然重建，重建窗口内离线推送会降级跳过 |
 | 短期幂等 | ingress/message/delivery/API/consumer inbox、push state | Redis | 默认不回灌旧快照；恢复前评估 Kafka 回放窗口和重复副作用 |
 | Token 撤销态与登录租约 | `auth:rev:{userId}` 撤销态、多端登录 lease、在线路由 | Redis（用户封禁/安全版本权威在主存储） | Redis 灾难后需按主存储重建封禁/撤销态并要求客户端重连；禁止复活旧 lease |
 | 业务缓存 | user/friend/conversation cache、push quota/state、API rate limit | 主存储或可重算状态 | 留空，按请求回源/自然重建 |
-| 事件日志 | 4 个主 topic（`ingress`/`group-fanout`/`delivery`/`offlinepush`）、4 个 `.DLT`、consumer offset | Kafka | 同步复制或恢复 broker volume；保留 partition、key、offset 和 timestamp |
+| 事件日志 | 3 个主 topic（`ingress`/`group-fanout`/`offlinepush`）、3 个 `.DLT`、consumer offset | Kafka | 同步复制或恢复 broker volume；保留 partition、key、offset 和 timestamp |
 | 配置与发现 | Consul KV/config/service metadata | Git/部署配置/Secret 管理器 + Consul | 导出 Consul KV/配置；服务实例由 Pod 重新注册，Secret 不从普通配置备份恢复 |
 | 富媒体对象与衍生版本 | 聊天图片/语音/视频/文件（`cheeseim-media`）、用户/群头像（独立 Bucket `cheeseim-avatar`）及缩略图衍生对象 | S3 兼容对象存储 + `BUSINESS` 域元数据表（`im_media_object` / `im_media_variant` / `im_media_task`） | 主集群开启 Bucket Versioning + KMS + 跨区域异步复制（CRR）；恢复后先对齐主存储 PITR 与对象存储副本，再执行 `MediaReconciliationService` 抽检 DB-对象一致并重放未完成 `im_media_task` |
 
@@ -49,18 +49,18 @@ Redis 中的租约、短期幂等记录和热水位可能超前或落后于恢�
 ### 3.2 空 Redis 的预期后果
 
 - 所有客户端重新认证和重连；旧 route、connection、login lease、直推端点注册不得恢复；
-- `postbox` 离线推送设备 Token（仅存于 Redis）随客户端重连重新注册后恢复；
+- `postman` 离线推送设备 Token（仅存于 Redis）随客户端重连重新注册后恢复；
 - API 限流、push quota/cache 从空状态重新累计，切流初期需由边缘限流保护；
 - 短期 inbox/dedup/push state 消失，Kafka 历史事件重放可能再次触发业务处理或离线推送；
 - readSeq、maxSeq、deliveredSeq 从主存储水位开始恢复，灾难前尚未 drain 的热状态可能丢失；
-- 在线直推不持久化队列，客户端通过历史补拉、控制事件补拉和重连同步收敛。
+- 在线直推不持久化队列，客户端通过历史补拉、水位快照与消息 mutation 同步和重连同步收敛。
 
 Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可用和短故障恢复；它们不改变上述
 跨时间点恢复规则。
 
 ## 4. Kafka 恢复硬约束
 
-- topic 契约固定为 **4 个主 topic**（`ingress` / `group-fanout` / `delivery` / `offlinepush`）和对应 **4 个 `.DLT`**（共 8 个 topic）；恢复后必须验证 partition（默认 `delivery`=128、其余=64）、replication factor、`min.insync.replicas` 与 retention。
+- topic 契约固定为 **3 个主 topic**（`ingress` / `group-fanout` / `offlinepush`）和对应 **3 个 `.DLT`**（共 6 个 topic）；恢复后必须验证 partition（默认均为 64）、replication factor、`min.insync.replicas` 与 retention。
 - 同区域 broker 故障依靠 replication=3、minISR=2 恢复；区域灾难若要求 RPO 小于备份周期，
   必须部署跨区域复制并监控复制 lag。仓库当前未提供 MirrorMaker 2/集群链接配置。
 - consumer offset 与消息必须来自同一 Kafka 时间线。恢复 offset 后先保持消费者缩容为 0，
@@ -74,21 +74,20 @@ Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可
 
 ### 5.1 备份基线
 
-- **PostgreSQL（主实现）**：基于 WAL 归档（pgBackRest / WAL-G）实施一致 PITR；若启用了物理独立历史库（`CHEESEIM_HISTORY_POSTGRES_URL`），业务库与历史库必须使用同一 PITR 目标时间点并核对 `distro/postgres/` 分区/Citus DDL。
-- **扩展存储引擎（MySQL / MongoDB）**：分别采用 binlog（XtraBackup）或分片一致 PITR 备份，并校验对应 `distro/mysql/` 或 `distro/mongo/` 索引与分区/分片基线。
+- **PostgreSQL**：基于 WAL 归档（pgBackRest / WAL-G）实施一致 PITR；若启用了物理独立历史库（`CHEESEIM_HISTORY_POSTGRES_URL`），业务库与历史库必须使用同一 PITR 目标时间点并核对 `distro/postgres/` 分区/Citus DDL。
 - 记录 backup/snapshot ID、集群拓扑、引擎版本、开始/完成时间、PITR 可用时间范围和加密密钥版本；备份账号只读、加密、跨区域保存，恢复账号与业务账号隔离。
 
 ### 5.2 恢复与验证
 
-1. 将完整主存储（PostgreSQL 业务库 + 独立历史库 / Citus 分片，或对应扩展引擎集群）恢复到隔离环境的同一 PITR 时间点。
+1. 将完整主存储（PostgreSQL 业务库 + 独立历史库 / Citus 分片）恢复到隔离环境的同一 PITR 时间点。
 2. 核对拓扑、分区/分片定义和必要索引。
 3. 运行只读一致性检查：
-   - `im_conversation_sequence.max_seq`（或对应扩展表/集合）不小于已恢复消息历史的最大 seq；
+   - `im_conversation_sequence.max_seq`不小于已恢复消息历史的最大 seq；
    - 对照灾前已对外可见的序号与消息身份，若 PITR 回退了已提交上界，先补齐缺失事务并复核。无法排除序号复用时保持停写；
    - `im_message_id_mapping` 能定位抽样消息记录，核对身份、指纹与序号；
    - `im_attachment_metadata` 引用的消息存在，对象本体另行校验；
    - 群当前成员与 `im_group_member_epoch` 版本区间无非法重叠；
-   - fanout job、control event cursor、redrive audit 状态可解释；
+   - `group-fanout` 消费位点、message mutation cursor、redrive audit 状态可解释；
    - 用户安全状态、会话与同步水位抽样可读取。
 4. 只在校验通过后把应用 Secret/DNS 指向新集群；失败时保留现场，不覆盖原集群。
 
@@ -102,10 +101,10 @@ Redis Sentinel/Cluster、AOF 和副本仍应启用，它们解决单节点高可
 6. 启动空 Redis HA 集群，确认不存在旧 route、lease、session 与直推端点注册。
 7. 恢复 Consul 配置；Secret 从专用 Secret 管理器注入，服务实例由进程重新注册。
 8. 按依赖顺序启动：
-   `postbook` → `postdepot`（确认对象存储探针健康、隔离异常不阻塞主链） → `postmaster/postbox/postman` → `postdesk` → `postoffice`。
+   `postbook` → `postdepot`（确认对象存储探针健康、隔离异常不阻塞主链） → `postmaster/postman` → `postdesk` → `postoffice`。
    每步先检查 readiness、错误率、主存储/Redis/对象存储连接和 Kafka lag，再进入下一步。
 9. 先放开内部消费者并限速消化 backlog，再灰度 postdesk，最后灰度 postoffice 和客户端重连。
-10. 验证 seq 单调、历史补拉、登录失效、群扩散、已读/送达、控制事件、设备 Token 重注册和 DLT；逐步恢复流量。
+10. 验证 seq 单调、历史补拉、登录失效、群扩散、已读/单聊送达、撤回 mutation、设备 Token 重注册和 DLT；逐步恢复流量。
 11. 记录实际 RPO/RTO、丢失/重复范围、人工操作与最终证据，事故后更新本手册。
 
 不要并行无序启动六个模块。恢复早期的空 Redis 会放大主存储回源和登录洪峰，应在边缘限流、
@@ -137,10 +136,10 @@ write-behind RPO 必须从指标测量：队列深度、最老待写 age、fallb
 - 演练编号、负责人、时间线、批准的目标 PITR、backup/snapshot ID 和校验和；
 - 主存储拓扑、引擎版本、分片/分区与索引导出，表/集合 count 与抽样一致性报告；
 - 恢复消息最大 seq 与 `conversation_sequence` 对比，连续发送后无重复/回退的证明；
-- 群 membership epoch、fanout job、控制事件 cursor、mutation、附件元数据抽样；
+- 群 membership epoch、`group-fanout` 消费位点、mutation cursor、附件元数据抽样；
 - 空 Redis 证明：无旧 route/lease/session 与直推端点注册，旧 token 不可复活；
-- Kafka 8 topic 契约、consumer group offset、恢复前后 lag、DLT 与 redrive audit 抽样；
-- 七服务 readiness、Prometheus 快照、错误率、主存储/Redis 延迟和 Kafka consumer lag；
+- Kafka 6 topic 契约、consumer group offset、恢复前后 lag、DLT 与 redrive audit 抽样；
+- 六服务 readiness、Prometheus 快照、错误率、主存储/Redis 延迟和 Kafka consumer lag；
 - k6 小流量 smoke：登录、发消息、接收、已读、送达 ACK、历史补拉、群聊；
 - 实际 RPO/RTO、丢失/重复/空洞范围、未达标项、负责人和整改截止时间。
 

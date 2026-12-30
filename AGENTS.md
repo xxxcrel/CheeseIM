@@ -22,7 +22,7 @@
 CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 
 ```
-server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（23 个子模块）
+server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（20 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
 sdks/ts      通用 IM Client SDK（TypeScript / ESM，支持 Browser & Node.js，包名 @cheeseim/sdk）
 apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）、CheeseOps（React 19 运维管理控制台）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
@@ -30,15 +30,15 @@ apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台�
 
 - 三块工程**不共享构建**，分别用 `./gradlew` / `go test`。
 - **不要给 Go 代码引入 Java 依赖**，反之亦然。
-- `server/common/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postbox/postmaster/postman/postbook/postdesk/postdepot 的影响。
+- `server/common/common-api` 是所有 Java 模块的共享契约（领域模型 + Protobuf + 事件 + 枚举）；任何字段变更需评估对 postoffice/postman/postmaster/postbook/postdesk/postdepot 的影响。
 
 ## 2. 架构心智模型（一句话版）
 
 ```
-Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ──delivery──> postman ──> postoffice ──> Client
-                                                      │                       │
-                                                      │                       └──OFFLINE_PUSH──> postbox ──> APNs/FCM/Huawei/Xiaomi/JPush
-                                                      └──> history tx (seq + PostgreSQL Pluggable Storage)
+Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ──DirectPush──> postoffice ──> Client
+                                                      │
+                                                      ├──OFFLINE_PUSH──> postman ──> APNs/FCM/Huawei/Xiaomi/JPush
+                                                      └──> history tx (seq + PostgreSQL)
 ```
 
 详细链路、模块边界、阻断性问题见 `server/docs/architecture/ASSESSMENT.md`。
@@ -109,11 +109,10 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 | 在 `postdesk` Controller 调用存储 Repository | 违反分层 |
 | 给新消息字段在 `message_protocol.proto` 用 `int32` 装复杂结构 | 用类型化 nested message |
 | 在 `MessageSendPipeline` / `MessageSender` 同步链路新增 Dubbo 调用 | 已有权限聚合单次调用，禁止再加同步 RPC |
-| 在 `DeliveryEventListener` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
-| 不读 `RouteSnapshot.gatewayNode` 就调 `OnlineDispatcher.dispatchMessage` | 跨节点在线投递优先经 `NettyGatewayPushTransport` 按 node 直推，`OnlineDispatcher` 仅作降级 |
+| 在 `postmaster` / `OnlineDeliveryDispatcher` 直连 `KafkaTemplate.send` | 必须经 `OfflinePushEventProducer` → `QueueAdapter.send` / `sendBatch` |
+| 不读 `RouteSnapshot.gatewayNode` 就调在线投递降级路径 | 跨节点在线投递优先经 `NettyGatewayPushTransport` 按 node 直推 |
 | 将进程本地生命周期状态写入 Redis | `connectionId` 级投递去重等属于 L0 本地态，入 Redis 会按连接/消息线性放大内存与命令数 |
-| 为每条消息叠加热路径分布式租约或线性创建 `idem:*` 临时键 | 持久消息幂等与指纹冲突由 `postmaster` 历史库事务内 `im_message_idempotency` 唯一裁决 |
-| 将已满足离线同步恢复前提的单调送达水位（`CHAT_DELIVERY`）或超级群 `SEQ_NUDGE` 写入 `im_control_event` Outbox | 两者已满足持久化、主动查询、同步/重连触发及最新水位完备恢复四前提，仅维护最新单调水位 + 在线尽力微批直推 + 离线同步收敛 |
+| 为每条消息叠加热路径分布式租约或线性创建 `idem:*` 临时键 | 持久消息幂等与指纹冲突由 `postmaster` 历史库事务内 `im_message_id_mapping` 唯一裁决 |
 
 ## 9. 验证命令速查
 
@@ -127,7 +126,6 @@ cd server && ./gradlew compileJava
 ./gradlew :postdepot:test
 ./gradlew :postoffice:test
 ./gradlew :postmaster:test
-./gradlew :postbox:test
 ./gradlew :postman:test
 
 # Go SDK
@@ -145,7 +143,7 @@ cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
 ## 10. 架构收敛与复核
 
 1. **开发期只维护当前版本**。内部契约、表结构、配置与调用方一起替换，直接删除旧路径。默认不做旧版本兼容、双写、迁移或混部。保留同版本重试、重启、故障恢复与权限校验，客户端协议变更仍遵守第 5 节。
-2. **按发送、持久化、投递、同步四条链路判断影响**。沿用七服务分工，每个业务事实明确一个最终判定者。Broker 受理、历史提交、设备接收和已读分别核对。允许未使用的空号和重复传输，禁止序号复用、重复可见消息、越权可见和已承诺历史静默丢失。允许在线提示失败的前提是授权端能通过正常同步发现最后一条消息。
+2. **按发送、持久化、投递、同步四条链路判断影响**。沿用六服务分工，每个业务事实明确一个最终判定者。Broker 受理、历史提交、设备接收和已读分别核对。允许未使用的空号和重复传输，禁止序号复用、重复可见消息、越权可见和已承诺历史静默丢失。允许在线提示失败的前提是授权端能通过正常同步发现最后一条消息。
 3. **先做减法**。依次考虑接受有界代价、删除重复职责、收口到既有接口。新增事件、Topic、持久状态、Redis key、锁、后台任务、线程池或服务前，给出可复现反例或同口径实测瓶颈、简化方案为何不足、恢复责任及可删除项。容量目标本身不能证明需要新机制。
 4. **复核按影响分级**。阻断项须有违反上述约束或现行验收标准的证据，重大项说明触发条件、影响范围和恢复方式。优化需有对照数据。已接受的取舍记录代价与重评条件，假设只列验证方法。后两类不自动进入整改计划。
 5. **按验收条件结束**。先写明本次范围、允许的退化、验证方式和停止条件。已有取舍仅在需求变化、新反例或实测越界时重开。同一根因合并处理，复核只检查本次变化及其直接影响。区分源码推断、离线回归和真实集群结果，未验证项不得标为通过。

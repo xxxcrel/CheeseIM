@@ -17,7 +17,7 @@
 | `sdks/ts/README.md` | TypeScript SDK 模块说明与 Browser / Node.js 使用指南 |
 | `apps/CheeseBox/AGENTS.md` | CheeseBox TUI 开发约束 |
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
-| `docs/assets/cheeseim-architecture.svg` | README 服务总览中文自包含矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
+| `docs/assets/cheeseim-architecture.svg` | 六服务、普通群扇出和网关直推的中文矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
 | `docs/assets/demo/` | README 与官网演示截图（CheeseDesk / CheeseWeb / CheeseBox / CheeseOps） |
 | `website/README.md` | CheeseIM GitHub Pages 开发者文档站工程（Docusaurus 3 + React + TypeScript + MDX）与资产映射 |
@@ -30,18 +30,18 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `server/docs/architecture/ASSESSMENT.md` | [七服务边界、消息确认与恢复、容量目标及待验项](../server/docs/architecture/ASSESSMENT.md) |
+| `server/docs/architecture/ASSESSMENT.md` | [六服务边界、消息确认与恢复、容量目标及待验项](../server/docs/architecture/ASSESSMENT.md) |
 | `contracts/errors/error-codes.json` | 跨语言公共错误码契约真源（由 `:common-api:exportErrorCatalog` 导出，同步至 Go/TS SDK 与四端应用） |
 | `website/docs/reference/error-codes.mdx` | 公共错误码、HTTP 状态映射与 `ErrorAction` 恢复契约参考手册 |
 | `formal/README.md` | [TLA+ 运行入口](../formal/README.md) · [单聊入站提交、重放与发布模型及反例](../formal/ingress/README.md) |
-| `server/docs/architecture/STORAGE.md` | 存储扩展架构（SPI 与端口边界）、PostgreSQL 主实现（分区/Citus/PgBouncer）及 MySQL/Mongo 扩展 |
+| `server/docs/architecture/STORAGE.md` | 存储端口边界与 PostgreSQL 部署（分区/Citus/PgBouncer） |
 | `server/docs/architecture/MEDIA_STORAGE.md` | 媒体与对象存储架构设计（`ObjectStorageProvider` SPI、`postdepot`、零 RPC 网关验签与下载鉴权） |
 | `server/docs/architecture/OPS_CENTER.md` | 运维管理中心架构设计（开发期版：`ops-center` / `ops-agent` / `CheeseOps`、`SERVER_GOAWAY` 无损排空、`@RuntimeTunable` 动态配置、过滤引擎、分段耗时观测与 DLT 治理） |
 | `server/docs/architecture/BENCHMARKS.md` | [Linux 5w / 10w 压测基线账本、三形态能力边界与 5w→50w 阶梯及复杂混合测试总览](../server/docs/architecture/BENCHMARKS.md) |
 | `docs/PROTOCOL.md` | TCP/WS 与 HTTP 控制面边界、共享模型与送达 ACK 契约 |
 | `server/services/postoffice/docs/TCP_PROTOCOL.md` | TCP/WS Protobuf 长连接 wire 协议与帧限制 |
 | `server/common/common-api/src/main/proto/message_protocol.proto` | 客户端长连接与控制面唯一 Protobuf 源 |
-| `server/common/common-api/src/main/proto/queue.proto` | INGRESS / DELIVERY 内部消息封装、网关时间、成员版本与载荷指纹 |
+| `server/common/common-api/src/main/proto/queue.proto` | INGRESS 内部消息封装、网关时间、成员版本与载荷指纹 |
 | `server/common/common-api/src/main/java/com/cheeseocean/im/common/api/group/GroupFanoutReceivePermissionResult.java` | 内部群扇出接收权限结果，含当前成员版本与授权成员交集 |
 | `server/common/common-api/src/main/java/com/cheeseocean/im/common/api/protocol/QueueMessageMapper.java` | 内部队列消息转换、网关接收时间编码；回归覆盖 `QueueMessageMapperTest` 和 `IngressMessagePublisherTest` |
 
@@ -50,20 +50,17 @@
 | 模块 | 快照文档 | 核心设计文档 | 职责 |
 | --- | --- | --- | --- |
 | `postdesk` | `server/services/postdesk/ARCH.md` | `server/services/postdesk/docs/DESIGN.md` | 前台柜台：独立 HTTP 入口、验签后两级限流、展示分片聚合与全量禁重试 Dubbo consumer |
-| `postbook` | `server/services/postbook/ARCH.md` | `server/services/postbook/docs/DESIGN.md` | 名录账簿：用户、好友、黑名单、群、会话增量同步、送达/已读高水位与权限分离模型 |
+| `postbook` | `server/services/postbook/ARCH.md` | `server/services/postbook/docs/DESIGN.md` | 名录账簿：用户、好友、黑名单、群、收件箱（`postbox`）的会话增量同步、账号送达与已读水位、逻辑隐藏和权限分离模型 |
 | `postdepot` | `server/services/postdepot/ARCH.md` | `server/docs/architecture/MEDIA_STORAGE.md` | 包裹仓：对象存储封装（S3 / Local）、预签名直传直下、会话访问鉴权、缩略图异步加工与孤儿清理 |
 | `postoffice` | `server/services/postoffice/ARCH.md` | `server/services/postoffice/docs/DESIGN.md` | TCP/WS 网关、三池隔离（独立 `authExecutor`）、在线路由（600s TTL）与本地异步发送 |
-| `postbox` | `server/services/postbox/ARCH.md` | `server/services/postbox/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、按厂商隔离并发与 OEM 路由） |
-| `postmaster` | `server/services/postmaster/ARCH.md` | `server/services/postmaster/docs/DESIGN.md` | 历史事务内批量定序与 `commitBatch` 原子持久化、`INGRESS` 跨会话批处理、已提交读视图、普通群写扩散与超级群游标轮转提示 |
-| `postman` | `server/services/postman/ARCH.md` | `server/services/postman/docs/DESIGN.md` | 纯内网多通道合帧直推、AIMD 分离熔断、控制事件分片批补偿与失败目标定向重投 |
+| `postman` | `server/services/postman/ARCH.md` | `server/services/postman/docs/DESIGN.md` | 独立离线推送服务（零 DB 依赖、纯 Redis 状态机、按厂商隔离并发与 OEM 路由） |
+| `postmaster` | `server/services/postmaster/ARCH.md` | `server/services/postmaster/docs/DESIGN.md` | 历史事务内批量定序与 `commitBatch` 原子持久化、`INGRESS` 跨会话批处理、已提交读视图、普通群写扩散、多通道合帧直推 `postoffice` 与离线批量发布 |
 | `common-api` | `server/common/common-api/ARCH.md` | — | 跨模块领域模型、RPC 契约、事件、枚举与 Protobuf 源 |
 | `common-core` | `server/common/common-core/ARCH.md` | — | 共享 port/model、无状态 `ConversationSeqAllocator` 与核心不变量 |
 | `infra-queue` | `server/infra/infra-queue/ARCH.md` | `server/infra/infra-queue/docs/DESIGN.md` | Kafka（`CooperativeStickyAssignor`）/ Chronicle 队列运行时、单条毒消息隔离与 `.DLT` |
 | `infra-state` | `server/infra/infra-state/ARCH.md` | `server/infra/infra-state/docs/DESIGN.md` | Redis Cluster 零 `CROSSSLOT` 批执行、键空间容量模型、single-flight 缓存与集群守卫 |
 | `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 见 `STORAGE.md` | 关系型存储共享内核（jOOQ DDL 代码生成、`SqlDialect` SPI、保留期调度与共享 TCK） |
-| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | **PostgreSQL 主实现**：方言、30 表 DDL（25 业务 + 5 历史）、32 路分区/Citus 与自动装配 |
-| `storage-mysql` | `server/infra/storage-mysql/ARCH.md` | 见 `STORAGE.md` | MySQL 8.0+ 扩展方言适配器、DDL 与自动装配 |
-| `storage-mongo` | `server/infra/storage-mongo/ARCH.md` | 见 `STORAGE.md` | MongoDB 扩展双域适配器（业务与分块历史） |
+| `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | **PostgreSQL 主实现**：方言、24 表 DDL（19 业务 + 5 历史）、32 路分区/Citus 与自动装配 |
 | `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | — | 单 JVM 开发联调装配（Chronicle + injvm） |
 | `ops-cli` | `server/runtime/ops-cli/ARCH.md` | — | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
 
@@ -93,8 +90,8 @@
 | `docs/OBSERVABILITY.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
 | `docs/DLT_RUNBOOK.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
 | `docs/DISASTER_RECOVERY.md` | PostgreSQL（主存储）/ Redis / Kafka / Consul 分级灾备与恢复边界 |
-| `distro/helm/cheeseim/README.md` | 七服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
-| `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 25 张表、索引与热点表 HOT 更新调优脚本 |
+| `distro/helm/cheeseim/README.md` | 六服务 Helm Chart 部署、Secret 边界与 NetworkPolicy |
+| `distro/postgres/schema-business.sql` | PostgreSQL 业务存储全量 19 张表、索引与热点表 HOT 更新调优脚本 |
 | `distro/postgres/schema-history.sql` | PostgreSQL 消息历史 5 张表（含 `im_conversation_sequence`）建表与索引脚本 |
 | `distro/postgres/schema-ops.sql` | PostgreSQL `cheeseim_ops` 运维控制面 4 张核心表建表脚本（兼容 H2 PostgreSQL 模式） |
 | `distro/prometheus/cheeseim-recording-rules.yml` | Prometheus 业务受理率、直推成功率、阶段耗时与样本 Recording Rules |
@@ -103,10 +100,6 @@
 | `distro/postgres/schema-history-partitioned.sql` | 百万 DAU PostgreSQL 声明式 32 路 HASH 分区消息历史脚本 |
 | `distro/postgres/citus-sharding.sql` | PostgreSQL Citus 水平分片共置分布脚本 |
 | `distro/postgres/pgbouncer.ini` | PostgreSQL 生产级 PgBouncer Transaction Pooling 配置模板 |
-| `distro/mysql/schema-business.sql` | MySQL 8.0+ 扩展业务表与索引脚本 |
-| `distro/mysql/schema-history.sql` | MySQL 8.0+ 扩展消息历史与索引脚本 |
-| `distro/mysql/schema-history-partitioned.sql` | MySQL 8.0+ 声明式 32 路 KEY 分区消息历史脚本 |
-| `distro/mongo/README.md` | MongoDB 扩展分片迁移（`enable-im-sharding.js`）说明 |
 | `server/perf/CAPACITY_PLAN.md` | [Linux 5w/10w/20w/30w/50w 阶梯压测计划、三部署形态极限/瓶颈与复杂业务混合测试方案](../server/perf/CAPACITY_PLAN.md) |
 | `server/perf/tcp-loadgen/ledger.go`、`ledger_test.go` | 分片落盘、设备身份对账、分档速率与 P99 门禁及回归 |
 | `server/perf/tcp-1w/verify-postgres.sh` | TCP 正常持久发送的 PostgreSQL 历史与映射双向核对 |
