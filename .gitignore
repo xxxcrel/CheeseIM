@@ -11,6 +11,7 @@
 /logs
 */*/logs
 server/.gradle/
+server/**/.gradle/
 server/build/
 server/.idea/
 server/out/

@@ -1,0 +1,12 @@
+plugins {
+    id 'java-gradle-plugin'
+}
+
+gradlePlugin {
+    plugins {
+        verification {
+            id = 'cheeseim.verification'
+            implementationClass = 'com.cheeseocean.im.gradle.verification.VerificationPlugin'
+        }
+    }
+}

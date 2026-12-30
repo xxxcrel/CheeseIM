@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild('gradle/verification')
     repositories {
         maven { 
             url 'https://maven.aliyun.com/repository/gradle-plugin'
