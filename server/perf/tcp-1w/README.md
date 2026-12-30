@@ -12,6 +12,7 @@
 - `server/perf/tcp-1w/02-start-all-in-one.sh` — 模式 A（`bootstrap-all`）构建/启停脚本。
 - `server/perf/tcp-1w/03-start-microservices.sh` — 模式 B（6 微服务）构建/顺序启停脚本。
 - `server/perf/tcp-1w/04-run-suite.sh` — 一键执行 `T0/T1/T2/T3`，自动抓取 Prometheus 快照、系统资源采样与落库守恒核对。
+- `server/perf/tcp-1w/05-run-all-in-one-benchmark.sh` — 面向 `bootstrap-all` 的端到端压测编排脚本（直连已运行或按需拉起的 PostgreSQL / Redis，创建隔离库并执行 `s0` 回归、`5w` 基线、`10w` 单机摸顶，自动计算 Redis 命令预算、抓 `jstack` 与生成 Markdown 报告；机器专属路径与凭据可放于 Git 忽略的 `server/perf/tcp-1w/local.env`）。
 
 ## 2. 压测前准备
 

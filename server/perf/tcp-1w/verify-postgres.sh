@@ -2,7 +2,7 @@
 # 持久消息、单聊会话送达（im_user_conversation_sync_point.delivered_seq）与已读快照/群成员授权（im_user_conversation_sync_point + im_group_member）核账。
 set -euo pipefail
 summary="${1:?用法: verify-postgres.sh summary.json}"
-psql_bin="$(command -v psql || true)"
+psql_bin="${PSQL_BIN:-$(command -v psql || true)}"
 if [[ -z "$psql_bin" && -x /opt/homebrew/opt/postgresql@17/bin/psql ]]; then
   psql_bin=/opt/homebrew/opt/postgresql@17/bin/psql
 fi

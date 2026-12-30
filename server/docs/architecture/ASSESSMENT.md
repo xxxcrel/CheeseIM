@@ -124,15 +124,15 @@ flowchart LR
 | Redis Cluster | 约 12–18 GB 活跃内存（`uc:s:<userId>:<conversationId>` 单 HASH 仅含 `r`/`d` + `conv:pubState`/路由；单消息零临时 `idem:*` 键） | 建议 32–64 GB 级 Redis Cluster（全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)） |
 
-**实测边界**：Linux Epoll 环境下的 **5w / 10w** 实测基线与 **5w → 10w → 20w → 30w → 50w** 阶梯（覆盖 `bootstrap-all`、`standalone`、`cluster` 三形态边界及复杂业务混合场景）待实测，详见 [BENCHMARKS.md](BENCHMARKS.md) 与 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
+**实测边界**：Linux Epoll 环境下的 **5w / 10w** `bootstrap-all` 单机基线已登记，**5w → 10w → 20w → 30w → 50w** `standalone` / `cluster` 阶梯及完整复杂业务混合场景待实测，详见 [BENCHMARKS.md](BENCHMARKS.md) 与 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
 
 ### 热路径资源预算基线
 
-| 预算项 | 上限 | Linux 实测 |
+| 预算项 | 上限 | Linux 实测（`bootstrap-all` 单机，`4f497b01`） |
 | --- | ---: | --- |
-| 单消息新增临时 Redis Key | `0` 个（禁止按消息线性写入 `idem:*` 临时键） | 待实测 |
-| 单聊纯收发 Redis 命令 | `≤ 14 cmds/msg` | 待实测 |
-| 单聊含 `CHAT_DELIVERY` Redis 命令 | `≤ 20 cmds/msg` | 待实测 |
+| 单消息新增临时 Redis Key | `0` 个（禁止按消息线性写入 `idem:*` 临时键） | **`0` 个**（仅用户/会话常驻键，见 [BENCHMARKS.md](BENCHMARKS.md)） |
+| 单聊纯收发 Redis 命令 | `≤ 14 cmds/msg` | **`3.77 cmds/msg`**（`S0_nodeliv`） |
+| 单聊含 `CHAT_DELIVERY` Redis 命令 | `≤ 20 cmds/msg` | **`7.26 cmds/msg`**（`S0_deliv`） |
 
 ---
 

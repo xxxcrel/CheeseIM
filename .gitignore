@@ -36,5 +36,7 @@ dist/
 .env.local
 server/infra/config/src/main/resources/profiles/local.yml
 server/perf/artifacts/
+server/perf/tcp-1w/local.env
+server/perf/tcp-1w/local.*.env
 server/perf/tcp-loadgen/tcp-loadgen
 /skills/
