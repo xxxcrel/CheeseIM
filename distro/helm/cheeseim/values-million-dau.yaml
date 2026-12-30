@@ -46,13 +46,7 @@ services:
       requests: {cpu: "2", memory: 3Gi}
       limits: {cpu: "4", memory: 6Gi}
     jvmOpts: "-XX:MaxRAMPercentage=60.0 -XX:MaxDirectMemorySize=512m"
-    # 与 postoffice 共享直推鉴权令牌，须在 cheeseim-postmaster-secrets 中配置。
-    env:
-      - name: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
-        valueFrom:
-          secretKeyRef:
-            name: cheeseim-postmaster-secrets
-            key: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
+    # 与 postoffice 共享直推鉴权令牌，须在 services.postmaster.secretName 指向的 Secret 中配置 CHEESEIM_DIRECT_PUSH_AUTH_TOKEN。
     hpa:
       enabled: true
       minReplicas: 6

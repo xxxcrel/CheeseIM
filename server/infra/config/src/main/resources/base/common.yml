@@ -27,6 +27,8 @@ spring:
           max-active: ${REDIS_LETTUCE_POOL_MAX_ACTIVE:32}
           max-idle: ${REDIS_LETTUCE_POOL_MAX_IDLE:32}
           min-idle: ${REDIS_LETTUCE_POOL_MIN_IDLE:8}
+          max-wait: ${REDIS_LETTUCE_POOL_MAX_WAIT:2000ms}
+          time-between-eviction-runs: ${REDIS_LETTUCE_POOL_EVICTION_INTERVAL:30s}
 
 management:
   endpoints:

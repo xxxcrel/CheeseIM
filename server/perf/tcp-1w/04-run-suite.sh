@@ -75,38 +75,8 @@ verify_storage_conservation() {
     bash "${SCRIPT_DIR}/verify-postgres.sh" "${summary_file}" 2>&1 | tee "${out_file}"
     return "${PIPESTATUS[0]}"
   fi
-
-  local prefix accepted
-  prefix="$(grep -o '"clientMsgIdPrefix": *"[^"]*"' "${summary_file}" | head -n 1 | cut -d'"' -f4)"
-  accepted="$(grep -o '"brokerAccepted": *[0-9]*' "${summary_file}" | head -n 1 | awk '{print $2}')"
-  if [[ -z "${accepted}" || "${accepted}" == "0" ]]; then
-    echo "brokerAccepted=0，跳过存储守恒核对" | tee "${out_file}"
-    return 0
-  fi
-
-  local mongosh_bin=""
-  if command -v mongosh >/dev/null 2>&1; then
-    mongosh_bin="$(command -v mongosh)"
-  elif [[ -x "${HOME}/tools/mongosh/bin/mongosh" ]]; then
-    mongosh_bin="${HOME}/tools/mongosh/bin/mongosh"
-  fi
-  if [[ -z "${mongosh_bin}" ]]; then
-    echo "[skip] 未安装 mongosh，跳过 Mongo message_id_mapping 守恒核对" | tee "${out_file}"
-    return 0
-  fi
-  local mongo_count
-  mongo_count="$("${mongosh_bin}" --quiet "${MONGODB_URI}" --eval "db.message_id_mapping.countDocuments({clientMsgId: /^${prefix}/})" 2>/dev/null | tail -n 1 | tr -d '[:space:]')"
-  {
-    echo "storage=mongo"
-    echo "clientMsgIdPrefix=${prefix}"
-    echo "client_brokerAccepted=${accepted}"
-    echo "mongo_message_id_mapping=${mongo_count}"
-    if [[ "${mongo_count}" == "${accepted}" ]]; then
-      echo "conservation=PASS"
-    else
-      echo "conservation=MISMATCH"
-    fi
-  } | tee "${out_file}"
+  echo "[skip] 当前仅支持 PostgreSQL 存储守恒核对（verify-postgres.sh）" | tee "${out_file}"
+  return 0
 }
 
 run_one_case() {

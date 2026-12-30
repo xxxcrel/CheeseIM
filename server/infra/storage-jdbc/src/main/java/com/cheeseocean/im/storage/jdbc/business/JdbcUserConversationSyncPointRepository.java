@@ -91,7 +91,7 @@ public class JdbcUserConversationSyncPointRepository implements UserConversation
                 ? maxConflict.where(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ.lt(
                         DSL.excluded(IM_USER_CONVERSATION_SYNC_POINT.MAX_SEQ)))
                 : maxConflict;
-        // deleted_seq 不加 WHERE 过滤，保证 PostgreSQL/MySQL 在重复或零水位删除时同样获取行排他锁。
+        // deleted_seq 不加 WHERE 过滤，保证 PostgreSQL 在重复或零水位删除时同样获取行排他锁。
         this.upsertDeletedSeqTemplate = dsl.insertInto(
                         IM_USER_CONVERSATION_SYNC_POINT,
                         IM_USER_CONVERSATION_SYNC_POINT.USER_ID,

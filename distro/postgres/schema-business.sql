@@ -237,7 +237,7 @@ CREATE INDEX IF NOT EXISTS idx_im_dlt_audit_record_created
 CREATE INDEX IF NOT EXISTS idx_im_dlt_audit_status_lease
     ON im_dlt_redrive_audit (status, lease_until);
 
--- ==================== 群成员、会话、同步水位、扇出任务与控制事件 ====================
+-- ==================== 群成员、会话与同步水位 ====================
 
 CREATE TABLE IF NOT EXISTS im_group_member (
     group_id         VARCHAR(128) NOT NULL,

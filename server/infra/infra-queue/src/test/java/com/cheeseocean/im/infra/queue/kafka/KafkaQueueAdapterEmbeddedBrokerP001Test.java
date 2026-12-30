@@ -90,8 +90,6 @@ class KafkaQueueAdapterEmbeddedBrokerP001Test {
                 TopicNames.INGRESS,
                 TopicNames.INGRESS + ".DLT",
                 TopicNames.OFFLINE_PUSH,
-                TopicNames.OFFLINE_PUSH + ".DLT",
-                TopicNames.OFFLINE_PUSH,
                 TopicNames.OFFLINE_PUSH + ".DLT");
         broker.brokerProperty("transaction.state.log.replication.factor", "1");
         broker.brokerProperty("transaction.state.log.min.isr", "1");

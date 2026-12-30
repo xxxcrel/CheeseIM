@@ -28,15 +28,6 @@ module = "server/services/postbook"
 debug-adapter = "java-debug"
 
 [[configurations]]
-id = "user:postbox"
-name = "Postbox"
-kind = "spring-boot"
-command = "java"
-args = ["-cp", "${classpath}", "com.cheeseocean.im.postbox.Postbox"]
-module = "server/services/postbox"
-debug-adapter = "java-debug"
-
-[[configurations]]
 id = "user:postdepot"
 name = "Postdepot"
 kind = "spring-boot"

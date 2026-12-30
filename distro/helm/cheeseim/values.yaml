@@ -107,12 +107,6 @@ services:
       digest: ""
     secretName: cheeseim-postmaster-secrets
     # Secret cheeseim-postmaster-secrets 必须包含 CHEESEIM_DIRECT_PUSH_AUTH_TOKEN，用于网关直推鉴权。
-    env:
-      - name: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
-        valueFrom:
-          secretKeyRef:
-            name: cheeseim-postmaster-secrets
-            key: CHEESEIM_DIRECT_PUSH_AUTH_TOKEN
     ports:
       dubbo: 20881
       management: 19081

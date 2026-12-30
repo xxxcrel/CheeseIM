@@ -1,5 +1,6 @@
 package com.cheeseocean.im.infra.state.rejection;
 
+import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.store.rejection.SendRejectionStore;
@@ -8,6 +9,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,15 +21,37 @@ import java.util.Map;
 /**
  * 基于单 key Redis HASH 的发送拒收终态存储实现。
  *
- * <p>Key 为 {@code cheese_im:send:rej:{senderId}}，field 为 {@code {conversationId}|{clientMsgId}}，
- * value 为紧凑 JSON，TTL 固定 7 天，避免引入独立 DB 表或线性散键。</p>
+ * <p>Key 为 {@code cheese_im:send:rej:<senderId>}，field 为 {@code {conversationId}|{clientMsgId}}，
+ * value 为紧凑 JSON，通过单次原子 Lua 脚本写入并设置 7 天 TTL，单发送者上限 {@value #MAX_ENTRIES_PER_SENDER} 条，
+ * 避免引入独立 DB 表或线性散键及 BigKey 膨胀。</p>
  *
  * @author xxxcrel
  */
 public class RedisSendRejectionStore implements SendRejectionStore {
 
-    private static final String KEY_PREFIX = "cheese_im:send:rej:";
-    private static final Duration KEY_TTL = Duration.ofDays(7);
+    static final long KEY_TTL_SECONDS = Duration.ofDays(7).toSeconds();
+    static final int MAX_ENTRIES_PER_SENDER = 2048;
+
+    private static final DefaultRedisScript<Long> RECORD_SCRIPT = new DefaultRedisScript<>("""
+            local key = KEYS[1]
+            local field = ARGV[1]
+            local value = ARGV[2]
+            local ttl = tonumber(ARGV[3]) or 0
+            local maxEntries = tonumber(ARGV[4]) or 0
+            if maxEntries > 0 and redis.call('HEXISTS', key, field) == 0 then
+                if redis.call('HLEN', key) >= maxEntries then
+                    return 0
+                end
+            end
+            redis.call('HSET', key, field, value)
+            if ttl > 0 then
+                local curTtl = redis.call('TTL', key)
+                if curTtl == -2 or curTtl == -1 or curTtl < ttl then
+                    redis.call('EXPIRE', key, ttl)
+                end
+            end
+            return 1
+            """, Long.class);
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
@@ -48,7 +72,7 @@ public class RedisSendRejectionStore implements SendRejectionStore {
         if (isBlank(senderId) || isBlank(conversationId) || isBlank(clientMsgId)) {
             return;
         }
-        String key = buildKey(senderId);
+        String key = RedisKeys.sendRejection(senderId);
         String field = buildField(conversationId, clientMsgId);
         String json;
         try {
@@ -56,8 +80,18 @@ public class RedisSendRejectionStore implements SendRejectionStore {
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Failed to serialize send rejection record", ex);
         }
-        redisTemplate.opsForHash().put(key, field, json);
-        redisTemplate.expire(key, KEY_TTL);
+        Long stored = redisTemplate.execute(
+                RECORD_SCRIPT,
+                List.of(key),
+                field,
+                json,
+                String.valueOf(KEY_TTL_SECONDS),
+                String.valueOf(MAX_ENTRIES_PER_SENDER));
+        if (Long.valueOf(0L).equals(stored)) {
+            CommonLoggers.POSTMASTER.warn(
+                    "event=send_rejection_cap_reached conversationId={} clientMsgId={} maxEntries={}",
+                    conversationId, clientMsgId, MAX_ENTRIES_PER_SENDER);
+        }
     }
 
     @Override
@@ -79,7 +113,7 @@ public class RedisSendRejectionStore implements SendRejectionStore {
         if (validIds.isEmpty()) {
             return Map.of();
         }
-        List<Object> rawValues = redisTemplate.opsForHash().multiGet(buildKey(senderId), fields);
+        List<Object> rawValues = redisTemplate.opsForHash().multiGet(RedisKeys.sendRejection(senderId), fields);
         if (rawValues == null || rawValues.isEmpty()) {
             return Map.of();
         }
@@ -104,10 +138,6 @@ public class RedisSendRejectionStore implements SendRejectionStore {
             }
         }
         return results;
-    }
-
-    private static String buildKey(String senderId) {
-        return KEY_PREFIX + senderId;
     }
 
     private static String buildField(String conversationId, String clientMsgId) {

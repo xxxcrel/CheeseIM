@@ -36,7 +36,7 @@ else
   echo "JDK 25    : 未找到（请设置 JAVA25_HOME 或先执行 cd server && ./gradlew compileJava 让 Gradle 自动下载 JDK 25）"
 fi
 echo "Go        : $(go version 2>/dev/null || echo '未安装')"
-echo "mongosh   : $(command -v mongosh || echo '未安装（可选，用于 Mongo 守恒自动核对）')"
+echo "psql      : $(command -v psql || echo '未安装（可选，用于 PostgreSQL 守恒自动核对）')"
 echo "redis-cli : $(command -v redis-cli || echo '未安装（可选）')"
 
 echo ""
@@ -49,7 +49,7 @@ check_port() {
     echo "  [DOWN] ${label} (${host}:${port})"
   fi
 }
-check_port "MongoDB (两种模式必需)" "127.0.0.1" "27017"
+check_port "PostgreSQL (两种模式必需)" "127.0.0.1" "5432"
 check_port "Redis   (两种模式必需)" "${SPRING_DATA_REDIS_HOST}" "${SPRING_DATA_REDIS_PORT}"
 check_port "Consul  (仅微服务必需)" "${CONSUL_SERVER_ADDR%:*}" "${CONSUL_SERVER_ADDR##*:}"
 check_port "Kafka   (仅微服务必需)" "${KAFKA_BOOTSTRAP_SERVERS%:*}" "${KAFKA_BOOTSTRAP_SERVERS##*:}"

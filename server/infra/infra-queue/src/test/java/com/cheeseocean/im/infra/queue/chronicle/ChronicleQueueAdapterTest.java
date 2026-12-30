@@ -198,13 +198,13 @@ class ChronicleQueueAdapterTest {
         ChronicleQueueAdapter adapter = new ChronicleQueueAdapter(objectMapper, props);
         List<String> received = new CopyOnWriteArrayList<>();
 
-        Subscription sub = adapter.subscribe("delivery", "fast-wake", 2, DemoPayload.class,
+        Subscription sub = adapter.subscribe("offlinepush", "fast-wake", 2, DemoPayload.class,
                 payload -> received.add(payload.value()));
         try {
             // 让 worker 进入空闲 park 状态
             Thread.sleep(50);
             long startedNs = System.nanoTime();
-            adapter.send("delivery", "k1", objectMapper.writeValueAsBytes(new DemoPayload("fast")));
+            adapter.send("offlinepush", "k1", objectMapper.writeValueAsBytes(new DemoPayload("fast")));
             awaitAtMost(Duration.ofMillis(800), () -> assertThat(received).containsExactly("fast"));
             long elapsedMs = Duration.ofNanos(System.nanoTime() - startedNs).toMillis();
             assertThat(elapsedMs).isLessThan(800L);

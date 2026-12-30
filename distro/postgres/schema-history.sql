@@ -55,6 +55,9 @@ COMMENT ON COLUMN im_message_history.created_at IS '入库时间';
 CREATE INDEX IF NOT EXISTS idx_im_msg_history_created
     ON im_message_history (created_at);
 
+CREATE INDEX IF NOT EXISTS idx_im_msg_history_conv_server_msg
+    ON im_message_history (conversation_id, server_msg_id);
+
 CREATE TABLE IF NOT EXISTS im_message_id_mapping (
     conversation_id     VARCHAR(128) NOT NULL,
     sender_id           VARCHAR(128) NOT NULL,

@@ -98,10 +98,7 @@ start_service() {
       --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
     )
   fi
-  if [[ "${CHEESEIM_STORAGE_TYPE}" == "mongo" ]]; then
-    export SPRING_MONGODB_URI="${MONGODB_URI}"
-    app_args+=(--spring.mongodb.uri="${MONGODB_URI}")
-  fi
+  # PostgreSQL 连接参数通过环境变量 CHEESEIM_POSTGRES_* 注入
 
   local jvm_heap="${ALL_IN_ONE_HEAP:--Xms2g -Xmx3g}"
   local jvm_direct="${ALL_IN_ONE_DIRECT:--XX:MaxDirectMemorySize=1g}"

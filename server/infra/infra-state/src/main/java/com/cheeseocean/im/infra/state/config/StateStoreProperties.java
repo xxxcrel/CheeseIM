@@ -15,7 +15,7 @@ public class StateStoreProperties {
     private Conversation conversation = new Conversation();
 
     /**
-     * 会话热水位状态配置（TTL 控制 Redis 内存上界，冷回源以 Mongo 为真相）。
+     * 会话热水位状态配置（TTL 控制 Redis 内存上界，冷回源以 PostgreSQL 为真相）。
      */
     @Data
     public static class Conversation {

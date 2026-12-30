@@ -47,7 +47,7 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
                     local current = tonumber(redis.call('HGET', KEYS[1], 'd'))
                     if not current then return {-1, 0, 0} end
                     local bounded = tonumber(ARGV[1]) or 0
-                    if bounded <= 0 then return {0, 0, 0} end
+                    if bounded <= 0 then return {current, 0, current > 0 and 1 or 0} end
                     if bounded <= current then return {current, 0, bounded < current and 1 or 0} end
                     redis.call('HSET', KEYS[1], 'd', bounded)
                     local ttl = tonumber(ARGV[2]) or 0

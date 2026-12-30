@@ -66,8 +66,9 @@ class RedisDeliveryStateStoreTest {
 
         DeliveryStateStore.AdvanceResult nonPositive = store.advanceIfPresent("u2", "s:u1:u2", 0L);
         assertNotNull(nonPositive);
-        assertEquals(0L, nonPositive.deliveredSeq());
+        assertEquals(15L, nonPositive.deliveredSeq());
         assertFalse(nonPositive.changed());
+        assertTrue(nonPositive.stale());
         assertEquals("15", env.getField(key, "d"));
         assertEquals("10", env.getField(key, "r"));
     }
@@ -257,10 +258,10 @@ class RedisDeliveryStateStoreTest {
             if (deliveredStr == null) {
                 return List.of(-1L, 0L, 0L);
             }
-            if (bounded <= 0L) {
-                return List.of(0L, 0L, 0L);
-            }
             long current = Long.parseLong(deliveredStr);
+            if (bounded <= 0L) {
+                return List.of(current, 0L, current > 0L ? 1L : 0L);
+            }
             if (bounded <= current) {
                 return List.of(current, 0L, bounded < current ? 1L : 0L);
             }

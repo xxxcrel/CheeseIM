@@ -10,9 +10,9 @@ case "$scenario" in
   postoffice-restart) start_var=POSTOFFICE_RESTART_CMD; heal_var=POSTOFFICE_HEAL_CMD ;;
   redis-short-outage) start_var=REDIS_OUTAGE_CMD; heal_var=REDIS_HEAL_CMD ;;
   kafka-broker-unavailable) start_var=KAFKA_OUTAGE_CMD; heal_var=KAFKA_HEAL_CMD ;;
-  mongo-primary-stepdown) start_var=MONGO_STEPDOWN_CMD; heal_var=MONGO_HEAL_CMD ;;
+  postgres-primary-failover) start_var=POSTGRES_FAILOVER_CMD; heal_var=POSTGRES_HEAL_CMD ;;
   *)
-    echo "usage: $0 {postoffice-restart|redis-short-outage|kafka-broker-unavailable|mongo-primary-stepdown}" >&2
+    echo "usage: $0 {postoffice-restart|redis-short-outage|kafka-broker-unavailable|postgres-primary-failover}" >&2
     exit 2
     ;;
 esac

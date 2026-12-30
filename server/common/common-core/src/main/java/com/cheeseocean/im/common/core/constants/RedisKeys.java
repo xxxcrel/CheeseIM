@@ -164,6 +164,13 @@ public final class RedisKeys {
     }
 
     /**
+     * 发送者被拒收消息终态 HASH key（field 为 {@code conversationId|clientMsgId}，TTL 7 天）。
+     */
+    public static String sendRejection(String senderId) {
+        return AUTH_PREFIX + ":send:rej:" + senderId;
+    }
+
+    /**
      * 生成不会受未转义花括号影响的 Redis hash tag。
      */
     private static String hashTag(String namespace, String... components) {

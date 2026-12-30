@@ -166,3 +166,8 @@ spring:
           refresh:
             adaptive: ${REDIS_CLUSTER_REFRESH_ADAPTIVE:true}
             period: ${REDIS_CLUSTER_REFRESH_PERIOD:30s}
+cheeseim:
+  state:
+    redis:
+      # Redis Cluster 模式下每条集群连接覆盖所有分片节点，默认共享原生连接避免 32×N 连接放大。
+      share-native-connection: ${REDIS_SHARE_NATIVE_CONNECTION:true}
