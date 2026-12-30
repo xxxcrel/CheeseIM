@@ -21,5 +21,5 @@ dependencies {
 }
 
 springBoot {
-    mainClass = 'com.cheeseocean.im.bootstrap.all.AllInOneApplication'
+    mainClass = 'com.cheeseocean.im.posthub.PostHub'
 }

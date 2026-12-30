@@ -20,7 +20,7 @@ public class NodeIdentityAutoConfiguration {
     @ConditionalOnMissingBean(NodeIdentityProvider.class)
     public NodeIdentityProvider nodeIdentityProvider(
             @Value("${cheeseim.node.id:}") String globalNodeId,
-            @Value("${spring.application.name:cheese-im-all-in-one}") String applicationName,
+            @Value("${spring.application.name:cheese-im-posthub}") String applicationName,
             @Value("${cheeseim.cluster.id:default}") String clusterId,
             @Value("${spring.profiles.active:}") String activeProfiles,
             @Value("${cheeseim.runtime.mode:}") String runtimeMode,

@@ -14,7 +14,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 验证通用启动摘要在单模块独立部署与 {@code all-in-one} 聚合模式下的输出契约。
+ * 验证通用启动摘要在单模块独立部署与 {@code standalone} 聚合模式下的输出契约。
  *
  * @author xxxcrel
  */
@@ -24,9 +24,9 @@ class StartupSummaryRunnerTest {
             .withConfiguration(AutoConfigurations.of(StartupSummaryAutoConfiguration.class));
 
     @Test
-    void postofficeStandaloneShouldIncludeGatewayEndpointsAndSkipDisabledHttpPort() {
+    void postofficeStandardShouldIncludeGatewayEndpointsAndSkipDisabledHttpPort() {
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
-                "po-node-1", "cheese-im-postoffice", "default", "1.0.0", "abc", "", "standalone");
+                "po-node-1", "cheese-im-postoffice", "default", "1.0.0", "abc", "", "standard");
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
 
         contextRunner
@@ -34,7 +34,7 @@ class StartupSummaryRunnerTest {
                 .withBean(QueueAdapter.class, () -> queueAdapter)
                 .withPropertyValues(
                         "spring.application.name=cheese-im-postoffice",
-                        "cheeseim.runtime.mode=standalone",
+                        "cheeseim.runtime.mode=standard",
                         "server.port=-1",
                         "management.server.port=19080",
                         "cheeseim.postoffice.websocket.port=5147",
@@ -62,7 +62,7 @@ class StartupSummaryRunnerTest {
     }
 
     @Test
-    void postmasterStandaloneShouldIncludeStorageTopicsAndPipelineSummary() {
+    void postmasterStandardShouldIncludeStorageTopicsAndPipelineSummary() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         QueueListenerControl control = mock(QueueListenerControl.class);
         when(control.list()).thenReturn(List.of(
@@ -98,7 +98,7 @@ class StartupSummaryRunnerTest {
     }
 
     @Test
-    void allInOneShouldPrintSingleConsolidatedOverviewWithoutPerModuleDetailLines() {
+    void posthubShouldPrintSingleConsolidatedOverviewWithoutPerModuleDetailLines() {
         QueueAdapter queueAdapter = mock(QueueAdapter.class);
         QueueListenerControl control = mock(QueueListenerControl.class);
         when(control.list()).thenReturn(List.of(
@@ -109,8 +109,8 @@ class StartupSummaryRunnerTest {
                 .withBean(QueueAdapter.class, () -> queueAdapter)
                 .withBean(QueueListenerControl.class, () -> control)
                 .withPropertyValues(
-                        "spring.application.name=cheese-im-all-in-one",
-                        "cheeseim.runtime.mode=all-in-one",
+                        "spring.application.name=cheese-im-posthub",
+                        "cheeseim.runtime.mode=standalone",
                         "server.port=18079",
                         "management.server.port=19079",
                         "cheeseim.postoffice.websocket.port=5147",
@@ -118,7 +118,7 @@ class StartupSummaryRunnerTest {
                         "cheeseim.postoffice.direct-push.port=5149",
                         "cheeseim.storage.type=postgres",
                         "cheeseim.storage.enabled-domains=business,history",
-                        "dubbo.application.name=cheese-im-all-in-one",
+                        "dubbo.application.name=cheese-im-posthub",
                         "dubbo.registry.register=false",
                         "dubbo.registry.subscribe=false",
                         "dubbo.protocol.injvm=true")

@@ -34,12 +34,12 @@ server/
 │   ├── postman           邮递员：独立离线推送服务（OFFLINE_PUSH 消费 + 推送租约状态机 + 日配额 + 五厂商 SDK）
 │   └── postmaster        邮局局长：seq 分配 + 历史块读写归口 + S2S/通知发送导出 + 群扩散 + 合帧直推 postoffice + OFFLINE_PUSH 生产
 └── runtime/
-    ├── bootstrap-all     all-in-one 单 JVM 联调入口（推荐）
+    ├── posthub     standalone 单 JVM 联调入口（推荐）
     ├── ops-cli           DLT 等独立运维命令，不开放业务端口
     └── ops-center        内网运维管理中心单实例控制面（127.0.0.1:18090 / management 19090）
 ```
 
-Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`），在 `server/settings.gradle` 中通过 `projectDir` 映射到上述 4 层目录。
+Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:posthub`），在 `server/settings.gradle` 中通过 `projectDir` 映射到上述 4 层目录。
 
 ### 1.1 模块职责事实（与早期 rules 偏差点已修正）
 
@@ -58,7 +58,7 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 | `storage-jdbc` | 关系型共享内核（基于 `distro/postgres/` DDL 生成的 jOOQ 类型安全表模型、`SqlDialect` SPI、历史事务定序与全量业务仓储实现、保留期清理调度、事务执行器、数据源复用与 TCK） | 不引入具体驱动；不引入 `spring-boot-starter-jdbc` / `spring-boot-starter-jooq`；不向业务层泄漏 `org.jooq.*` |
 | `storage-postgres` | **PostgreSQL 主实现**：方言、历史/业务 DDL（`distro/postgres/`，19 业务 + 5 历史 = 24 张表）、驱动与 `@ConditionalOnStorageEngine(POSTGRES)` 自动装配 | 不复制公共 JDBC 业务逻辑 |
 | `config` | `application-*.yml` + `base/*.yml` + `shared/*.yml` + `modules/*.yml` + `profiles/cluster.yml` | 不写 Java 代码 |
-| `bootstrap-all` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
+| `posthub` | 单 JVM 拉起全部模块，Dubbo injvm + Chronicle | 不与 kafka/远程 Dubbo 混用 |
 | `ops-cli` | Kafka DLT 摘要查询、受控单条 redrive 与持久化审计 | 不开放业务 HTTP/Dubbo；不输出 payload；不做无界批量重放 |
 
 ### 1.2 依赖矩阵
@@ -67,10 +67,10 @@ Gradle 逻辑项目名仍保持扁平（如 `:postoffice`、`:bootstrap-all`）�
 全部 6 个服务模块与 `ops-cli` 对 `:infra-*` / `:storage-*` / `:object-storage-*` 均为 `runtimeOnly` 装配，编译期仅依赖 `common-api` / `common-core` port（由 `verifyModuleDependencyGraphBoundary` 硬校验）。
 
 ```
-bootstrap-all → common-api, common-core, postdesk, postbook, postdepot, postoffice, postman, postmaster（基础设施经传递 runtimeOnly 装配）
+posthub → common-api, common-core, postdesk, postbook, postdepot, postoffice, postman, postmaster（基础设施经传递 runtimeOnly 装配）
 ops-cli       → compile: common-api, common-core | runtimeOnly: infra-queue, storage-postgres
 ops-center    → compile: common-api, common-core, ops-api | runtimeOnly: infra-queue, storage-postgres
-ops-agent     → common-api, common-core, ops-api（被 6 个服务与 bootstrap-all 以 runtimeOnly 装配）
+ops-agent     → common-api, common-core, ops-api（被 6 个服务与 posthub 以 runtimeOnly 装配）
 ops-api       → common-api
 postdesk      → compile: common-api, common-core | runtimeOnly: infra-state（IdempotencyStore + ImTokenAuthAutoConfiguration）
 postbook      → compile: common-api, common-core | runtimeOnly: infra-queue, infra-state, storage-postgres
@@ -90,7 +90,7 @@ common-api    → 无其它 Java 业务模块
 
 RPC 调用与上述依赖分开：postdesk 经 common-api 契约调用 postbook/postdepot/postmaster/postoffice 等服务；
 postmaster 经契约调用 postbook，postoffice 本地完成 IM Token 验签并经本地发送管线直写 INGRESS，仅按需经契约调用权限与控制服务。
-all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依赖了 provider 实现模块。
+standalone 将 provider 装配在同一 JVM，不能据此推导独立服务依赖了 provider 实现模块。
 
 禁止反向依赖（业务模块 → common-api 之外的契约循环）。Gradle 实现层校验见根 `build.gradle`。
 
@@ -141,7 +141,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - `<dubbo:reference>` 必须显式 `@DubboReference(check=false)`；timeout 默认 5000ms 由全局 consumer 配置统一提供。幂等查询可沿用全局 `retries=2`，写调用必须显式 `retries=0` 或提供幂等 key。Dubbo 3.2 的引用代理是框架注入例外，统一使用 private `@DubboReference` 字段；不要伪装成不生效的构造器参数。
 - **幂等接口可重试，写接口必须 `retries=0`** 或显式幂等 key。
 - common-api 是 Dubbo 契约唯一锚点；新增 Dubbo 接口需先评估对调用方的兼容影响。
-- all-in-one 走 injvm，不开放固定 Dubbo 端口；分模块部署端口见 `server/infra/config/src/main/resources/application-*.yml`。
+- standalone 走 injvm，不开放固定 Dubbo 端口；分模块部署端口见 `server/infra/config/src/main/resources/application-*.yml`。
 
 ## 6. 持久层扩展规范
 
@@ -163,7 +163,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 - 后端切换：`cheeseim.queue.type=chronicle`（默认，单机文件）→ `=kafka`（集群）。
 - **Chronicle 仅 dev/单机**，禁止生产使用。
-- 集群部署用 `profiles/cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 all-in-one 仍保持 Chronicle。
+- 集群部署用 `profiles/cluster.yml` 通过环境变量启用 `cheeseim.queue.type=kafka` 与 `spring.kafka.bootstrap-servers`，默认 standalone 仍保持 Chronicle。
 - Kafka 主 topic（`ingress` / `group-fanout` / `offlinepush`）及各自 `.DLT`（共 6 个 topic）
   由统一 topic 契约声明；cluster 强制校验，生产默认不授予应用 DDL 权限，由 migration 预创建。
   全局默认 12 分区，`profiles/cluster.yml` 默认按主题覆盖为 `ingress`/`group-fanout`/`offlinepush` 64 分区（3 副本、minISR 2、retention 7 天），可通过 `KAFKA_*` 环境变量覆盖。
@@ -182,7 +182,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 | 模块 | profile | 配置文件 | 暴露端口 | Dubbo 端口 |
 | --- | --- | --- | --- | --- |
-| all-in-one | `application-all.yml` | + `modules/*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
+| standalone | `application-posthub.yml` | + `modules/*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
 | postdesk | `application-postdesk.yml` | `modules/postdesk.yml` | HTTP 18079 / management 19079（Netty） | consumer only |
 | postbook | `application-postbook.yml` | `modules/postbook.yml` | management 19085（Netty） | 20885 |
 | postdepot | `application-postdepot.yml` | `modules/postdepot.yml` | management 19086（Netty） | 20886 |
@@ -193,9 +193,9 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 | cluster overlay | `profiles/cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
 中间件事实：
-- `all-in-one`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为唯一主实现（`CHEESEIM_STORAGE_TYPE=postgres`）。
-- 分模块 standalone 和 cluster 均关闭 Dubbo 配置中心，禁止将注册中心复用为配置中心。
-- 分模块 standalone：Consul 注册与元数据上报 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
+- `standalone`：Chronicle + injvm Dubbo；Redis 是状态存储、在线路由表、直连推流节点发现与投递去重的硬依赖。持久化以 PostgreSQL 为唯一主实现（`CHEESEIM_STORAGE_TYPE=postgres`）。
+- 分模块 standard 和 cluster 均关闭 Dubbo 配置中心，禁止将注册中心复用为配置中心。
+- 分模块 standard：Consul 注册与元数据上报 + Dubbo 远程；保留既有 `localhost:8500` 便捷默认，仅用于本地单机拆模块联调。
 - 无状态 HS256 IM Token 密钥由 `CHEESEIM_TOKEN_SECRET`（至少 32 字节，支持 `CHEESEIM_TOKEN_PREVIOUS_SECRET` 平滑轮换）注入 `postdesk` 与 `postoffice`；S2S 管理面密钥 `CHEESEIM_SERVER_API_SECRET` 仅注入 `postdesk`；附件发送令牌密钥 `CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET` 注入 `postdepot` 与 `postoffice`。撤销态统一经 Redis `TokenRevocationStore`（`cheese_im:auth:rev:{<userId>}`）单次校验。
 - 分模块 cluster：在模块 profile 外叠加 `cluster`，并按 Redis 形态追加 `redis-sentinel` 或 `redis-cluster`。`profiles/cluster.yml` 不提供 `localhost` 默认值，必须通过 `CHEESEIM_STORAGE_TYPE=postgres` + `CHEESEIM_POSTGRES_URL` 以及 `KAFKA_BOOTSTRAP_SERVERS`、`CONSUL_SERVER_ADDR`、`REDIS_SENTINEL_*` 或 `REDIS_CLUSTER_*` 配置（可选 `CONSUL_GROUP`）；该 profile 默认 `CHEESEIM_QUEUE_TYPE=kafka`。
 - Redis Cluster profile 强制使用 database 0；Cluster 不支持 SELECT，命名空间隔离必须依赖 key 前缀/ACL。
@@ -204,7 +204,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
   operatorId 和 reason，并长期写入 `im_dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19082、19085 与 19086，可由
-  `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。全部六个服务与 `bootstrap-all` 统一由 `ops-agent` 内嵌轻量 Netty 管理服务器暴露 `/ops/**` 与 `/actuator/{health,info,prometheus}`（五个非 Web 服务不引入 Tomcat；`postdesk` 与 `bootstrap-all` 排除 `ManagementContextAutoConfiguration` 不再为管理端口额外启动第二个 Tomcat）。只暴露 health/info/prometheus；liveness 不包含中间件，
+  `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。全部六个服务与 `posthub` 统一由 `ops-agent` 内嵌轻量 Netty 管理服务器暴露 `/ops/**` 与 `/actuator/{health,info,prometheus}`（五个非 Web 服务不引入 Tomcat；`postdesk` 与 `posthub` 排除 `ManagementContextAutoConfiguration` 不再为管理端口额外启动第二个 Tomcat）。只暴露 health/info/prometheus；liveness 不包含中间件，
   readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postman` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `profiles/cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义
@@ -251,7 +251,7 @@ cd server
 ./gradlew :postoffice:test
 ./gradlew :postmaster:test
 ./gradlew :postman:test
-./gradlew :bootstrap-all:bootRun                    # 联调拉起
+./gradlew :posthub:bootRun                    # 联调拉起
 ```
 
 ## 14. 勘误记录

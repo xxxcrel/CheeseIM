@@ -5,8 +5,8 @@
 ## 运行与开发
 
 ```bash
-# 1. 启动服务端 all-in-one（默认 HTTP 18079 / TCP 5148）
-cd server && ./gradlew :bootstrap-all:bootRun
+# 1. 启动服务端 standalone（默认 HTTP 18079 / TCP 5148）
+cd server && ./gradlew :posthub:bootRun
 
 # 2. Wails v3 开发模式（热重载前端 + 原生系统 WebView）
 cd apps/CheeseDesk

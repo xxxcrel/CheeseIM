@@ -41,7 +41,7 @@ flowchart LR
 
 ## 队列、路由与持久状态
 
-- 集群通过 Kafka 运行 `INGRESS`、`GROUP_FANOUT` 和 `OFFLINE_PUSH`；本地 all-in-one 使用 Chronicle。队列用于异步解耦，不是消息历史的最终真相源。
+- 集群通过 Kafka 运行 `INGRESS`、`GROUP_FANOUT` 和 `OFFLINE_PUSH`；本地 standalone 使用 Chronicle。队列用于异步解耦，不是消息历史的最终真相源。
 - `postmaster` 直接读取 Redis 在线路由并按 gateway 合帧直推；连接级投递去重维护在 `postoffice` 进程内有界状态中。
 - 普通群按成员页进行写扩散，超级群采用读扩散与 `SEQ_NUDGE` 提示。
 - 未读由读路径结合会话发布水位和 `readSeq` 计算。
@@ -50,6 +50,6 @@ flowchart LR
 
 ## 部署与存储
 
-六个服务可独立部署，也可由 `bootstrap-all` 在单 JVM 装配。生产关系存储为 PostgreSQL；业务库和历史库可分开配置。对象字节存放于 S3 兼容或本地对象存储，不经 HTTP API 代理大文件。
+六个服务可独立部署，也可由 `posthub` 在单 JVM 装配。生产关系存储为 PostgreSQL；业务库和历史库可分开配置。对象字节存放于 S3 兼容或本地对象存储，不经 HTTP API 代理大文件。
 
 相关页面：[服务端总览](/docs/server/overview) · [消息生命周期](/docs/concepts/message-lifecycle) · [存储架构](/docs/concepts/storage-architecture)

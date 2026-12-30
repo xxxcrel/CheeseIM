@@ -1,15 +1,15 @@
 ---
 title: 本地开发与联调
-description: 本地单 JVM all-in-one、拆分模块 standalone 以及双端客户端 E2E 联调流程。
+description: 本地单 JVM standalone、拆分模块 standard 以及双端客户端 E2E 联调流程。
 ---
 
 # 本地开发与联调 <StatusBadge status="validated" />
 
 <Intro>
-本页汇总日常开发中最常用的三种本地运行与验证流程：单 JVM `all-in-one`、拆分模块 `standalone` 与双端客户端联调。
+本页汇总日常开发中最常用的三种本地运行与验证流程：单 JVM `standalone`、拆分模块 `standard` 与双端客户端联调。
 </Intro>
 
-## 1. 本地 `all-in-one` 启动（推荐）
+## 1. 本地 `standalone` 启动（推荐）
 
 以 PostgreSQL + Redis 为例：
 
@@ -25,10 +25,10 @@ export CHEESEIM_POSTGRES_USERNAME=postgres
 export CHEESEIM_POSTGRES_PASSWORD=postgres
 
 cd server
-./gradlew :bootstrap-all:bootRun
+./gradlew :posthub:bootRun
 ```
 
-## 2. 拆分模块联调（`standalone` + 中间件 Compose）
+## 2. 拆分模块联调（`standard` + 中间件 Compose）
 
 `distro/docker/docker-compose.middleware.yml` 用于在本地拉起 **Consul + Kafka + Zookeeper + Kafka Console**（不包含 PostgreSQL 与 Redis，需本地单独提供）：
 

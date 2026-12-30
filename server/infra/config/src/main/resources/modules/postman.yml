@@ -1,4 +1,4 @@
-# postman 领域参数（不含进程级端口/应用名/探针/全局重试覆盖，可安全并入 all-in-one）
+# postman 领域参数（不含进程级端口/应用名/探针/全局重试覆盖，可安全并入 standalone）
 cheeseim:
   queue:
     listeners:

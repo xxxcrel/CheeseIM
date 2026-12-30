@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 业务节点目录发现服务：支持 Consul {@code cheeseim-node} 动态发现与 {@code all-in-one} 静态配置直连。
+ * 业务节点目录发现服务：支持 Consul {@code cheeseim-node} 动态发现与 {@code standalone} 静态配置直连。
  *
  * @author xxxcrel
  */

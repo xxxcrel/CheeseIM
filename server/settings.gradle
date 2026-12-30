@@ -95,9 +95,9 @@ project(':postman').projectDir = file('services/postman')
 project(':postmaster').projectDir = file('services/postmaster')
 
 // 运行入口与运维工具
-include 'bootstrap-all'
+include 'posthub'
 include 'ops-cli'
 include 'ops-center'
-project(':bootstrap-all').projectDir = file('runtime/bootstrap-all')
+project(':posthub').projectDir = file('runtime/posthub')
 project(':ops-cli').projectDir = file('runtime/ops-cli')
 project(':ops-center').projectDir = file('runtime/ops-center')

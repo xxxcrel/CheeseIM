@@ -13,7 +13,7 @@ All authoritative configuration files live in `server/infra/config/src/main/reso
 
 | Module / Mode | Business / External Channels | Management Probe Channel (Internal Only) | RPC Role |
 | --- | --- | --- | --- |
-| `bootstrap-all` (`all-in-one`) | HTTP 18079 · WebSocket 5147 · TCP 5148 | 19079 | `injvm` |
+| `posthub` (`standalone`) | HTTP 18079 · WebSocket 5147 · TCP 5148 | 19079 | `injvm` |
 | `postdesk` | HTTP 18079 · `/api/im/**` · `/api/server/**` | 19079 | Dubbo consumer |
 | `postbook` | HTTP 18085 | 19085 | Dubbo 20885 |
 | `postdepot` | HTTP 18086 | 19086 | Dubbo 20886 |

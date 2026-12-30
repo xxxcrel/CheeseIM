@@ -15,8 +15,8 @@ description: 队列适配运行时（Kafka / Chronicle）、毒消息隔离、Re
 
 | 引擎 | 运行模式 | 适用场景与特征 |
 | --- | --- | --- |
-| **Chronicle Queue** | `all-in-one` | 零外部 Broker 依赖、本地内存映射持久化日志，适合本机联调与单机测试 |
-| **Apache Kafka** | `cluster` / `standalone` | 生产级高吞吐分布队列，使用 `CooperativeStickyAssignor` 降低再平衡停顿，默认开启幂等 Producer + `acks=all` + `lz4` 压缩 |
+| **Chronicle Queue** | `standalone` | 零外部 Broker 依赖、本地内存映射持久化日志，适合本机联调与单机测试 |
+| **Apache Kafka** | `cluster` / `standard` | 生产级高吞吐分布队列，使用 `CooperativeStickyAssignor` 降低再平衡停顿，默认开启幂等 Producer + `acks=all` + `lz4` 压缩 |
 
 ### 关键韧性机制
 

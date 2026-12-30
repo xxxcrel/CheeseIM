@@ -24,7 +24,7 @@ import org.springframework.context.annotation.Primary;
  * HTTP adapter 的远程契约装配，每种契约只声明一个共享引用。
  *
  * <p>Dubbo 在 Bean 工厂方法上解析引用配置，Controller/Facade 只需构造器注入契约，
- * 独立进程无需本地 provider。Primary 保证 all-in-one 中存在本地 provider 时，
+ * 独立进程无需本地 provider。Primary 保证 standalone 中存在本地 provider 时，
  * HTTP 入口仍使用同一引用及重试策略；是否走 injvm 由部署配置决定。
  * 含写操作的混合契约整体禁重试，避免后续新增写调用继承查询的自动重试。</p>
  *

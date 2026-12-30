@@ -25,7 +25,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
 | --- | --- | --- |
 | `NettyTransportSupport` | `server/NettyTransportSupport.java` | 原生 Epoll（含 `SO_REUSEPORT`）/ KQueue / NIO 自动探测、TCP/WS/直连推流共享 EventLoopGroup，并绑定 `PooledByteBufAllocator` 堆外/堆内内存与 EventLoop 任务数指标 |
 | `GatewayPushServer` | `push/GatewayPushServer.java` | 内部直连推流 Netty TCP 服务端（默认端口 `5149`，默认启用），按 `requestId` 多路复用在线投递与多线程跨节点踢线控制池，集群模式强制校验非空 `authToken`，并向 Redis 注册 `gateway:push:node:{nodeId}` 心跳地址 |
-| `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `all-in-one` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
+| `PostOfficeGatewayPushConfiguration` | `push/PostOfficeGatewayPushConfiguration.java` | 暴露同 JVM `LocalGatewayDeliveryHandler`（供 `standalone` 进程内零回环直派）与 `LocalAwareGatewayPushTransport`（底层 `NettyGatewayPushTransport` 无锁 CAS 异步建连合并）跨节点踢线客户端 |
 | `AbstractGatewayChannelHandler` | `server/AbstractGatewayChannelHandler.java` | TCP/WS 共享的通道生命周期、空闲驱逐、认证超时、背压、按连接分片分发与 `AsyncMessageHandler` 异步回包基类；`WsServerHandler` 在 `channelActive` 即注册待认证连接配额，`TcpEnvelopeDecoder` 遇到非法魔数/版本/长度立即断开连接 |
 | `MessageHandlerRegistry` | `handler/MessageHandlerRegistry.java` | 命令处理器注册表，启动期发现重复命令时 fail-fast 抛出异常 |
 | `GatewayMessageSender` | `handler/GatewayMessageSender.java` | 网关上行消息发送器，基于 `MessageSendPipeline.forGateway` 执行异步发送编排（无历史库依赖），提供单聊与群聊短 TTL 放行 L1 缓存（含抖动与局部驱逐；群权限缓存发现跨版本或群类型变更时作废旧条目并整组回源 `postbook`，禁止 `Math.max` 混用版本）及独立有界准备池（`postoffice-send-prepare-*`；broker ACK 回调零阻塞 I/O，直接内联完成响应构造交回 EventLoop），零数据库依赖 |
@@ -58,7 +58,7 @@ TCP/WS frame 默认限制 64 KiB；`ChatSendMessageHandler` 在 Protobuf 解析�
   后刷成功项的 session 反向索引
 - 路由是跨节点共享真相，读写都直连 Redis；不得接入业务 CacheStore 或本地 L1
 - `findByUser` 走 `HGETALL`，Java 侧合并 `route:` / `heartbeat:` 双字段，按 `deviceId` 排序
-- `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；all-in-one 可使用进程内默认值，cluster 必须显式配置稳定 node-id
+- `gatewayNode` 经 `NodeIdentityProvider` 写入真实节点 ID；standalone 可使用进程内默认值，cluster 必须显式配置稳定 node-id
 - 跨节点在线投递与踢线均通过 `GatewayPushServer`（默认端口 `5149`）直连推流执行：节点启动后注册 `gateway:push:node:{nodeId}` 地址心跳，服务端按 `requestId` 接收 `DELIVER` / `KICKOFF` 帧并在业务线程异步执行本地投递或 `LocalKickoffExecutor`，即时回写结果帧
 - 网关传输默认参数：`SO_RCVBUF`/`SO_SNDBUF=0`（交由 OS 动态调优）、`SO_BACKLOG=16384`、WS 默认关闭 zlib 压缩且不含 `ChunkedWriteHandler`、`TcpEnvelopeEncoder`/`OutboundBackpressureHandler` `@Sharable` 单例复用、建连/握手后未认证 15s 自动断连、`write-timeout-ms=100`、断连批清理默认 `cleanup-threads=min(4, max(2, cores/4))`、`cleanup-queue-capacity=120000`、`cleanup-batch-size=500`、`cleanup-linger-ms=15`
 - 已认证且本地租约有效的心跳经 `HeartbeatMessageHandler.tryHandleFastPath` 在 Netty EventLoop 内直返 `pong`（零线程池切换与 RPC）；`RouteHeartbeatBuffer` 与 `LoginLeaseHeartbeatBuffer` 均采用 Murmur3 确定性抖动并按 500 条分片批量刷写 Redis，集群默认配置 4 线程 `spring.task.scheduling.pool.size` 避免单线程互相阻塞

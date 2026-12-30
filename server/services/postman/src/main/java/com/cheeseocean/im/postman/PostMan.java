@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postman;
 
+import com.cheeseocean.im.common.core.startup.BusinessRuntimeMode;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubbo;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -25,6 +26,7 @@ public class PostMan {
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postman",
                 "spring.banner.location", "classpath:banner-postman.txt"));
+        application.addInitializers(context -> BusinessRuntimeMode.service(context.getEnvironment()));
         application.run(args);
     }
 }

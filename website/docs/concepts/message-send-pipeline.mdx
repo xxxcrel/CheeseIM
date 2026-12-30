@@ -20,7 +20,7 @@ description: 网关与服务端发送入口、确定性身份、权限检查、�
 
 | 调用入口 | 所属模块 | 工厂与调度模式 | `MessageHistoryRepository` | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `GatewayMessageSender` | `postoffice` | `MessageSendPipeline.forGateway(...)` + `sendMessageAsync`（全链路异步） | 固定不注入（零 DB 依赖，`all-in-one` 与独立部署一致） | 客户端长连接 `CHAT_SEND` 唯一上行入口 |
+| `GatewayMessageSender` | `postoffice` | `MessageSendPipeline.forGateway(...)` + `sendMessageAsync`（全链路异步） | 固定不注入（零 DB 依赖，`standalone` 与独立部署一致） | 客户端长连接 `CHAT_SEND` 唯一上行入口 |
 | `MessageSenderImpl` | `postmaster` | `MessageSendPipeline.forDurableRecovery(...)` + `sendMessage`（同步阻塞等待） | 注入历史仓储 | `postdesk` S2S 代发、`NotificationSender` 系统通知 |
 
 ## 2. 核心编排流程

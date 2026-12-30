@@ -2,7 +2,7 @@ spring:
   config:
     import:
       - classpath:base/common.yml
-      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/dubbo-standard.yml
       - classpath:modules/postman.yml
       - classpath:profiles/cluster.yml
       - optional:classpath:profiles/local.yml

@@ -186,9 +186,11 @@ sequenceDiagram
 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-自动拉起 PostgreSQL、Redis 与 `bootstrap-all`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史可见** 全链路。设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可在退出后保留中间件供交互调试。
+自动拉起 PostgreSQL、Redis 与 `posthub`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史可见** 全链路。设置 `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` 可在退出后保留中间件供交互调试。
 
 ### 2. 本地启动服务端与客户端
+
+在仓库根目录运行 `./start.py standalone` 启动 posthub，或用 `./start.py standard` 启动六个独立服务。`./start.py cluster` 额外激活集群配置。升级前检查[模式迁移表](docs/DEPLOYMENT.md#旧版本升级与回滚)。
 
 以 **PostgreSQL** + Redis 为主运行配置（先导入 `distro/postgres/schema-{business,history}.sql`）：
 
@@ -198,14 +200,14 @@ psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sq
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
 
-# 终端 1：启动 all-in-one 服务端
+# 终端 1：启动 standalone 服务端
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
 export CHEESEIM_SERVER_API_SECRET='cheeseim-dev-server-secret-change-in-production-32bytes'
 export CHEESEIM_STORAGE_TYPE=postgres
 export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
 export CHEESEIM_POSTGRES_USERNAME=postgres
 export CHEESEIM_POSTGRES_PASSWORD=postgres
-cd server && ./gradlew :bootstrap-all:bootRun
+cd server && ./gradlew :posthub:bootRun
 
 # 终端 2：启动 CheeseBox TUI（默认 Quick Dev 模式直连）
 cd apps/CheeseBox && go run ./cmd/cheesebox

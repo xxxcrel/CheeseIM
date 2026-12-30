@@ -15,7 +15,7 @@ public class OpsAgentProperties {
     /** 是否启用 ops-agent 管理端点与身份装配 */
     private boolean enabled = true;
 
-    /** 是否向 Consul 注册 cheeseim-node 存活目录（all-in-one 模式自动跳过） */
+    /** 是否向 Consul 注册 cheeseim-node 存活目录（standalone 模式自动跳过） */
     private boolean consulRegisterEnabled = false;
 
     /** Consul Agent HTTP 地址 */

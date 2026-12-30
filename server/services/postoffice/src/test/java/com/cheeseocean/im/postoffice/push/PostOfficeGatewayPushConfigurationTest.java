@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * 验证本地直推处理器与 {@link GatewayPushServer} Spring 注入均强制绑定 {@link AsyncOnlineDispatcher}，
- * 避免在 {@code bootstrap-all} 中被仅暴露 {@code OnlineDispatcher} 父接口的 Dubbo 同步代理吞掉异步分支。
+ * 避免在 {@code posthub} 中被仅暴露 {@code OnlineDispatcher} 父接口的 Dubbo 同步代理吞掉异步分支。
  *
  * @author xxxcrel
  */

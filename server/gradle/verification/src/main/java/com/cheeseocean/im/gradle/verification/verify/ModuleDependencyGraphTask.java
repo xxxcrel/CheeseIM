@@ -38,7 +38,7 @@ public abstract class ModuleDependencyGraphTask extends DefaultTask {
     );
 
     private static final Set<String> RUNTIME_PROJECTS = Set.of(
-            "bootstrap-all",
+            "posthub",
             "ops-cli",
             "ops-center"
     );

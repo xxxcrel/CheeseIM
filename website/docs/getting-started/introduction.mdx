@@ -37,7 +37,7 @@ CheeseIM 针对上述问题提供了完整的端到端参考实现。
 ## 核心设计特点
 
 - **邮局域六服务协作**：接入（`postoffice`）、定序落库与群扩散及在线/离线派发（`postmaster`）、离线推送适配（`postman`）、名录账簿（`postbook`）、包裹仓（`postdepot`）与前台柜台（`postdesk`）。
-- **一套代码两种部署形态**：`all-in-one`（`bootstrap-all` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`cluster`（独立六服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
+- **一套代码三种运行模式**：`standalone`（`posthub` + Chronicle + Dubbo `injvm`）适合本地单 JVM 联调，`standard` 用于六进程联调，`cluster`（独立六服务 + Kafka + Dubbo 远程 + Redis Cluster/Sentinel）面向分布式集群部署。
 - **统一二进制 Protobuf 线协议**：TCP 与 WebSocket（Binary Frame）共享同一份 `message_protocol.proto` 定义。
 - **PostgreSQL 存储**　`storage-jdbc` 实现仓储，`storage-postgres` 负责方言和装配。业务库与历史库可以独立部署。
 

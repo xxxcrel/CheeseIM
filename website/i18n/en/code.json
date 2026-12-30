@@ -68,7 +68,7 @@
   "home.quick.s1.desc": { "message": "Learn the 6 postal services, canonical conversation IDs (s:/g:/n:/ng:), and ACK semantics." },
   "home.quick.s2.step": { "message": "Step 02" },
   "home.quick.s2.title": { "message": "Start the Server" },
-  "home.quick.s2.desc": { "message": "Run bootstrap-all in single-JVM mode or the one-line E2E script." },
+  "home.quick.s2.desc": { "message": "Run posthub in single-JVM mode or the one-line E2E script." },
   "home.quick.s3.step": { "message": "Step 03" },
   "home.quick.s3.title": { "message": "Issue an IM Token" },
   "home.quick.s3.desc": { "message": "Call /api/server/tokens from your backend to mint a stateless HS256 IM Token." },

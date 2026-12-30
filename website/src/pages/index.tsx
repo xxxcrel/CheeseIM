@@ -24,7 +24,7 @@ const QUICK_STEPS = [
     titleId: 'home.quick.s2.title',
     title: '启动服务端',
     descId: 'home.quick.s2.desc',
-    desc: '运行 bootstrap-all 单 JVM 联调模式或一键 E2E 脚本拉起依赖。',
+    desc: '运行 posthub 单 JVM 联调模式或一键 E2E 脚本拉起依赖。',
     to: '/docs/getting-started/quick-start',
   },
   {

@@ -17,7 +17,7 @@ import (
 func main() {
 	var (
 		runID                = flag.String("run-id", fmt.Sprintf("tcp-%d", time.Now().Unix()), "唯一压测批次 ID（同时作为 clientMsgId 前缀）")
-		modeLabel            = flag.String("mode", "all-in-one", "模式标签（如 all-in-one / microservices）")
+		modeLabel            = flag.String("mode", "standalone", "模式标签（如 standalone / standard / cluster）")
 		scenario                 = flag.String("scenario", ScenarioDirect, "压测场景：direct（单聊/热点）| normal-group（普通群）| super-group（超级群）| reconnect-storm（断线重连风暴）| mixed（T8 混合负载）")
 		addrsRaw             = flag.String("addrs", "127.0.0.1:5148", "逗号分隔的 TCP 网关地址列表")
 		localIPsRaw          = flag.String("local-ips", "", "逗号分隔的本地源 IP 列表（用于 5w/10w 突破单 IP 端口限制）")

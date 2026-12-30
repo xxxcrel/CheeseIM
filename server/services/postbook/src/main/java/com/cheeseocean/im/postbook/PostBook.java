@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postbook;
 
+import com.cheeseocean.im.common.core.startup.BusinessRuntimeMode;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubbo;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -20,6 +21,7 @@ public class PostBook {
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postbook",
                 "spring.banner.location", "classpath:banner-postbook.txt"));
+        application.addInitializers(context -> BusinessRuntimeMode.service(context.getEnvironment()));
         application.run(args);
     }
 }

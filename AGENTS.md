@@ -54,7 +54,7 @@ Client ──TCP/WS──> postoffice ──ingress(async)──> postmaster ─
 7. **禁止 AI 式解释文字**：文档（README、HTML、架构图）与代码注释只陈述架构与设计本身，禁止自我解释、免责声明、读图教学、样板重复注释或用注释替代 commit message。
 8. **不要尝试单测里硬连真实 DB/Redis**：用嵌入式（H2 / 嵌入式存储）或 mock，CI 不可依赖外部中间件。
 9. **会话 seq 只走 `ConversationSeqAllocator`**。由历史存储本地事务按会话升序锁行后，经无状态 `ConversationSeqAllocator` 依据已提交上界批量分号并随消息历史、映射、附件同事务原子提交。禁止普通 `INCRBY`、并存两条分配路径、独立 Redis 号段预分配或提前对外暴露未提交的号。
-10. **不要新增 `localhost` 等单机存储地址到集群 profile**：本地联调为 `all-in-one`，集群 profile 为 `profiles/cluster.yml`，中间件地址统一走环境变量。
+10. **不要新增 `localhost` 等单机存储地址到集群 profile**：本地联调为 `standalone`，集群 profile 为 `profiles/cluster.yml`，中间件地址统一走环境变量。
 
 ## 4. 跨语言约定
 
@@ -136,7 +136,7 @@ cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
 
 # 端到端联调
 # 1. 启动 PostgreSQL（导入 distro/postgres/schema-{business,history}.sql）+ Redis
-# 2. CHEESEIM_STORAGE_TYPE=postgres CHEESEIM_POSTGRES_URL=... cd server && ./gradlew :bootstrap-all:bootRun
+# 2. CHEESEIM_STORAGE_TYPE=postgres CHEESEIM_POSTGRES_URL=... cd server && ./gradlew :posthub:bootRun
 # 3. 两个 CheeseBox 客户端登录不同用户验证
 ```
 

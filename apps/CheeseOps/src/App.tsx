@@ -672,7 +672,7 @@ export function App() {
               </div>
               {!queueLag?.kafkaAvailable ? (
                 <div className="text-xs text-[#8b949e]">
-                  当前非 Kafka 队列后端（Chronicle all-in-one 模式），Kafka Lag 仅在集群 Kafka 模式可用。
+                  当前非 Kafka 队列后端（Chronicle），Kafka Lag 仅在 Kafka 模式可用。
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

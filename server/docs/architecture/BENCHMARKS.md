@@ -32,10 +32,10 @@
 | 档位 | 部署形态 | 环境与拓扑（Linux Epoll） | 负载模型（单聊 / 混合） | 吞吐与守恒 | AUTH / ACK / E2E P99 | 资源与极限备注 |
 | --- | --- | --- | --- | --- | --- | --- |
 | **5w TCP** | `bootstrap-all` | Linux 6.18 WSL2（20C/21GiB），单 JVM（JDK 25，`-Xms4g -Xmx6g -XX:MaxDirectMemorySize=2g`）+ Chronicle 8p + PG 17.4（池 64）+ Redis 7.4.2（Lettuce 池 32），4 源 IP | `L1_5w` 纯连接心跳(3m) + `L2_5w` 单聊阶梯(`1k→2k→3k→5k→1k`) + `L4_5w` 5k 超级群(`100/s`) + `L5_5w` 1w 重连(`5k/s`) + `C_5w` TCP-only 混合(`2k/s×5m`) | `L1_5w` **PASS**（50k/50k，0 断连）；`L2_5w` `2k/s`（119,520）与 `3k/s`（179,040）档均 **PASS**，全量 100% 在线送达（775,800/775,800，`0` `offline_fallback`），`5k/s` 越线，PG **PASS**；`L4_5w` **PASS**（5,999/5,999，50/50 拉取）；`C_5w` 100% 送达（3,753,957/3,753,957，`0` `offline_fallback`），PG **PASS**（597,778） | `L1` AUTH **`13.0ms`**；`L2` `2k/s` ACK **`36ms`** / E2E **`70ms`**、`3k/s` ACK **`51ms`** / E2E **`103ms`**（`5k/s` `1,835/1,900ms`）；`L4` ACK **`2.7ms`** / 拉取 **`65.2ms`**；`L5` 重连 AUTH **`1.7ms`**；`C_5w` ACK `255ms` / E2E **`410ms`** | `L1_5w` JVM RSS `2.45 GiB`，`C_5w` 峰值 RSS `5.79 GiB`，Redis 峰值 `83.4 MB` 零淘汰；5w 断连清理排空 `2.1s`；单机单聊稳态通过档提至 `3k/s`，`delivery` 队列饱和与断连清理耗尽 Lettuce 池均已闭环（全阶段 `0` `offline_fallback`）；`L5` HTTP 同步触发 `postdesk` 限流（`420/1,000` `429`）；`C_5w` 未含 WS/离线 Mock/控制面 |
-| **5w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 记录单实例 Redis/PG/直推/单机 RSS 瓶颈 |
+| **5w TCP** | `standard` | Linux x86_64，6 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 记录单实例 Redis/PG/直推/单机 RSS 瓶颈 |
 | **5w TCP** | `cluster` | 多机 Linux Epoll，独立压测机 + 多副本集群 + PgBouncer + Redis Cluster + 3-Broker Kafka | 待测（纯连接心跳 + 单聊阶梯 + 复杂混合） | 待实测 | 待实测 | 作为集群多档扩容起点基线 |
 | **10w TCP** | `bootstrap-all` | 同上（8 源 IP `127.0.0.1–8`，`max-connections=100,000`，同机同驻压测端与中间件） | `L1_10w` 纯连接心跳(3m) + `L2_10w` 单聊阶梯(`1k→2k→3k→5k`) + `C_10w` TCP-only 混合(`3k/s×3m`) | `L1_10w` **PASS**（100k/100k，599,988 心跳 0 断连）；`L2_10w` `2k/s`（118,900）与 `3k/s`（178,290）均 100% 在线送达且零反压，全量 589,583/589,583（`0` `offline_fallback`），PG **PASS**；`C_10w` 已受理 100% 在线送达（1,565,530/1,565,530，`0` `offline_fallback`），PG **PASS**（358,555） | `L1` AUTH **`11.0ms`**；`L2` `2k/s` ACK `205ms` / E2E **`325ms`**、`3k/s` ACK `390ms` / E2E **`470ms`**（`5k/s` `13,550/13,650ms`）；`C_10w` AUTH **`8.8ms`** / ACK `27,600ms` / E2E `27,750ms` / SG 拉取 `144.2ms` | 达单节点 `100,000` 物理上限；`L1_10w` JVM RSS `2.51 GiB`，`C_10w` 峰值 RSS `5.45 GiB`，`MemAvailable ≥ 4.0 GiB`，Redis 峰值 `191.7 MB` 零淘汰；全阶段 `0` `offline_fallback`，10w 超载下的下一天花板为网关业务队列 `1902` 反压（`L2_10w` `58,597` 次、`C_10w` `237,597` 次）；单机结果不外推至 `cluster` |
-| **10w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM（服务端与压测端拆机）+ 单节点中间件 | 待测（单实例连接上限探测 + 稳态单聊/混合） | 待实测 | 待实测 | 达单 `postoffice` 节点上限，注明单线程 Redis / 单库 PG 瓶颈 |
+| **10w TCP** | `standard` | Linux x86_64，6 独立单实例 JVM（服务端与压测端拆机）+ 单节点中间件 | 待测（单实例连接上限探测 + 稳态单聊/混合） | 待实测 | 待实测 | 达单 `postoffice` 节点上限，注明单线程 Redis / 单库 PG 瓶颈 |
 | **10w TCP** | `cluster` | 多机 Linux Epoll，独立压测集群 + 多副本集群 | 待测（稳态单聊 + 群扩散 + 复杂混合） | 待实测 | 待实测 | 记录单节点容量与集群横向扩展效率 |
 
 ---
@@ -46,8 +46,8 @@
 
 | 部署形态 | 内部通信与中间件 | 适用阶梯档位 | 理论连接上限 | 核心瓶颈与停测注明要求 |
 | --- | --- | --- | ---: | --- |
-| **`bootstrap-all`**（`all-in-one`） | 单 JVM 装配 6 服务、Chronicle Queue（默认 8 分区）、Dubbo `injvm`、单 PG（默认池 32）+ 单 Redis | **5w → 10w**（20w+ 不适用） | **10w**（单网关默认上限） | 1. 单 `LocalConnectionRegistry` 默认上限 `100,000`，单 JVM 共享堆/堆外内存与 GC 停顿域；<br>2. Chronicle 绑定单机本地盘且 8 分区无法水平扩容，无跨节点 `DirectPush` 与 Kafka 重平衡路径；<br>3. 单会话写入与投递受单分区串行化及单连接 Lettuce 约束。<br>**注明规则**：压测到任一极限（连接上限、延迟越线、GC 停顿或队列积压）时停止升档，显式记录实测极限连接数、极限吞吐与首个超线组件。 |
-| **`standalone`**（拆分单实例） | 6 独立 JVM 各 1 实例、Consul 单节点、远程 Dubbo、跨进程 Netty `DirectPush`（`:5149`）、单 Broker Kafka（`RF=1`）、单 PG+ 单 Redis | **5w → 10w**（20w+ 转 `cluster`） | **10w**（单 `postoffice` 上限） | 1. **单网关天花板**：单 `postoffice` 受 `max-connections=100,000`、单 JVM 内存与心跳批刷（60s / `20,000` 批）约束；<br>2. **单线程 Redis 瓶颈**：无 Redis Cluster 分片，路由批查（`findByUsers`）、`uc:s` 更新、单聊送达与群前台已读全部汇集单线程 Redis 与共享 Lettuce 连接，高扇出群与混合已读场景下最先饱和；<br>3. **单实例 PG 与连接池**：无 PgBouncer/分片，多进程共享单库 `max_connections`、WAL 与热点行锁；<br>4. **单节点 Kafka / Consul 与单进程消费**：单 Broker 吞吐、单 `postmaster -> postoffice` 直推吞吐与单 IP Consul `http_max_conns_per_client` 限流；同机部署时 7 JVM 底噪与压测端争抢 CPU/内存。 |
+| **`posthub`**（`standalone`） | 单 JVM 装配 6 服务、Chronicle Queue（默认 8 分区）、Dubbo `injvm`、单 PG（默认池 32）+ 单 Redis | **5w → 10w**（20w+ 不适用） | **10w**（单网关默认上限） | 1. 单 `LocalConnectionRegistry` 默认上限 `100,000`，单 JVM 共享堆/堆外内存与 GC 停顿域；<br>2. Chronicle 绑定单机本地盘且 8 分区无法水平扩容，无跨节点 `DirectPush` 与 Kafka 重平衡路径；<br>3. 单会话写入与投递受单分区串行化及单连接 Lettuce 约束。<br>**注明规则**：压测到任一极限（连接上限、延迟越线、GC 停顿或队列积压）时停止升档，显式记录实测极限连接数、极限吞吐与首个超线组件。 |
+| **`standard`**（拆分单实例） | 6 独立 JVM 各 1 实例、Consul 单节点、远程 Dubbo、跨进程 Netty `DirectPush`（`:5149`）、单 Broker Kafka（`RF=1`）、单 PG+ 单 Redis | **5w → 10w**（20w+ 转 `cluster`） | **10w**（单 `postoffice` 上限） | 1. **单网关天花板**：单 `postoffice` 受 `max-connections=100,000`、单 JVM 内存与心跳批刷（60s / `20,000` 批）约束；<br>2. **单线程 Redis 瓶颈**：无 Redis Cluster 分片，路由批查（`findByUsers`）、`uc:s` 更新、单聊送达与群前台已读全部汇集单线程 Redis 与共享 Lettuce 连接，高扇出群与混合已读场景下最先饱和；<br>3. **单实例 PG 与连接池**：无 PgBouncer/分片，多进程共享单库 `max_connections`、WAL 与热点行锁；<br>4. **单节点 Kafka / Consul 与单进程消费**：单 Broker 吞吐、单 `postmaster -> postoffice` 直推吞吐与单 IP Consul `http_max_conns_per_client` 限流；同机部署时 7 JVM 底噪与压测端争抢 CPU/内存。 |
 | **`cluster`**（生产多副本集群） | 多机 Linux Epoll、多副本无状态服务 + `postoffice` StatefulSet（单节点建议 `5w–8w` 稳态预算）、3+ Broker Kafka（`RF=3`，`64/128` 分区）、Redis Cluster（多主分片、零 `CROSSSLOT`）、PostgreSQL + PgBouncer + 业务/历史拆库 + 32 路分区或 Citus | **5w → 10w → 20w → 30w → 50w** | **按节点水平扩展**（本计划验证至 **50w**） | 重点观测 20w→50w 扩容拐点：Redis Cluster 单槽热点与跨节点路由查询、PostgreSQL 历史表 WAL/分区锁争用（30w–50w 切 Citus 或多历史分片）、Kafka 热点会话分区偏斜、`postoffice` 跨节点重连风暴与 `postdesk` 增量同步放大。 |
 
 ---
@@ -56,7 +56,7 @@
 
 详细环境准入、资源采样、中止线、核账命令与分场景参数见 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
 
-| 阶梯档位 | `bootstrap-all` | `standalone` | `cluster` | 核心验证维度 |
+| 阶梯档位 | `posthub` | `standard` | `cluster` | 核心验证维度 |
 | --- | --- | --- | --- | --- |
 | **5w 连接** | 执行（单机基线） | 执行（单实例基线） | 执行（集群起步基线） | 纯连接心跳、单聊稳态/阶梯、普通群无送达写扩散+前台已读、超级群读扩散、复杂业务混合（C-5w） |
 | **10w 连接** | 执行至极限并注明上限 | 执行至瓶颈并记录瓶颈分解 | 执行（双网关起） | 10w 建连与心跳内存模型、单聊/群扇出稳态、单实例极限边界定位、复杂业务混合（C-10w） |

@@ -34,9 +34,9 @@ class NodeIdentityProviderTest {
     @Test
     void generatesUniqueRandomSuffixOnSameHostWhenUnconfigured() {
         NodeIdentityProvider first = new NodeIdentityProvider(
-                null, "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
+                null, "cheese-im-postbook", "default", "1.0.0", "sha1", "standard", "standard");
         NodeIdentityProvider second = new NodeIdentityProvider(
-                "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standalone", "standalone");
+                "", "cheese-im-postbook", "default", "1.0.0", "sha1", "standard", "standard");
         assertNotNull(first.getNodeId());
         assertFalse(first.getNodeId().isBlank());
         assertTrue(first.getNodeId().matches("[a-z0-9-]+-[a-z0-9]{6}"));

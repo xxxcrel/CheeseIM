@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postdesk;
 
+import com.cheeseocean.im.common.core.startup.BusinessRuntimeMode;
 import org.apache.dubbo.config.spring.context.annotation.EnableDubboConfig;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -22,8 +23,8 @@ public class PostDesk {
         SpringApplication application = new SpringApplication(PostDesk.class);
         application.setDefaultProperties(Map.of(
                 "spring.config.name", "application-postdesk",
-                "spring.banner.location", "classpath:banner-postdesk.txt",
-                "cheeseim.runtime.mode", "cluster"));
+                "spring.banner.location", "classpath:banner-postdesk.txt"));
+        application.addInitializers(context -> BusinessRuntimeMode.service(context.getEnvironment()));
         application.run(args);
     }
 }

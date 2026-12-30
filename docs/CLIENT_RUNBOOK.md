@@ -28,7 +28,7 @@
 
 ```bash
 cd server
-./gradlew :bootstrap-all:bootRun
+./gradlew :posthub:bootRun
 ```
 
 ### Go SDK
@@ -54,7 +54,7 @@ cd apps/CheeseDesk && wails3 dev -config ./build/config.yml -port 9245
 
 ### Automated dual-client E2E
 
-安装 Docker、Docker Compose 与 Go 1.26.0 后，可用一条命令启动 PostgreSQL、Redis、all-in-one，并执行双用户真实链路测试：
+安装 Docker、Docker Compose 与 Go 1.26.0 后，可用一条命令启动 PostgreSQL、Redis、standalone，并执行双用户真实链路测试：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
@@ -79,7 +79,7 @@ go run ./cmd/dev-assertion -user user-1
 ## Manual Smoke Test
 
 1. 启动 PostgreSQL（导入 `distro/postgres/schema-{business,history}.sql`）与 Redis。
-2. 启动 `server:bootstrap-all`（设置 `CHEESEIM_STORAGE_TYPE=postgres` 及对应连接串）。
+2. 启动 `server:posthub`（设置 `CHEESEIM_STORAGE_TYPE=postgres` 及对应连接串）。
 3. 打开两个客户端实例（CheeseBox / CheeseWeb / CheeseDesk 任意组合）。
 4. 使用两个不同用户登录。
 5. 通过好友/会话入口发送消息。
@@ -90,7 +90,7 @@ go run ./cmd/dev-assertion -user user-1
 
 - Go SDK：HTTP 控制面、TCP 长连接认证、消息发送、typing/revoke/read/delivery/force-logout 命令、broker ACK、会话增量同步、水位快照与消息 mutation 同步。
 - CheeseBox / CheeseDesk / CheeseWeb：三端实时互通、好友与群聊管理、送达/已读回执与撤回、强制下线回登录页与本地状态收敛。
-- Server：all-in-one 本地联调、Protobuf TCP/WS 长连接协议、会话同步 HTTP API 与 PostgreSQL 存储实现。
+- Server：standalone 本地联调、Protobuf TCP/WS 长连接协议、会话同步 HTTP API 与 PostgreSQL 存储实现。
 
 ## Current Limitations
 

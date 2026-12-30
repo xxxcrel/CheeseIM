@@ -343,7 +343,7 @@ public class VerificationPlugin implements Plugin<Project> {
         moduleRootPackages.put("infra/object-storage-local", "com.cheeseocean.im.objectstorage.local");
         moduleRootPackages.put("infra/object-storage-s3", "com.cheeseocean.im.objectstorage.s3");
         moduleRootPackages.put("infra/ops-agent", "com.cheeseocean.im.infra.ops");
-        moduleRootPackages.put("runtime/bootstrap-all", "com.cheeseocean.im.bootstrap.all");
+        moduleRootPackages.put("runtime/posthub", "com.cheeseocean.im.posthub");
         moduleRootPackages.put("runtime/ops-cli", "com.cheeseocean.im.ops");
         moduleRootPackages.put("runtime/ops-center", "com.cheeseocean.im.opscenter");
         moduleRootPackages.put("services/postdesk", "com.cheeseocean.im.postdesk");

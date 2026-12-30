@@ -6,7 +6,7 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 # 监控指标、压测基线与测试计划 <StatusBadge status="implemented" />
 
 <Intro>
-本页汇总 CheeseIM 的 Prometheus/Micrometer 核心观测指标、Linux Epoll 5w / 10w 压测基线，以及覆盖 `bootstrap-all`、`standalone` 与 `cluster` 三种部署形态的 5w → 10w → 20w → 30w → 50w 阶梯与复杂业务混合测试计划。
+本页汇总 CheeseIM 的 Prometheus/Micrometer 核心观测指标、Linux Epoll 5w / 10w 压测基线，以及覆盖 `posthub`、`standard` 与 `cluster` 三种部署形态的 5w → 10w → 20w → 30w → 50w 阶梯与复杂业务混合测试计划。
 </Intro>
 
 <Pitfall title="口径说明">
@@ -46,26 +46,26 @@ description: Micrometer 低基数指标目录、Linux Epoll 5w/10w 压测基线�
 
 | 档位 | 部署形态 | 环境与拓扑（Linux Epoll） | 吞吐与守恒 | AUTH / ACK / E2E P99 | 资源与极限备注 |
 | --- | --- | --- | --- | --- | --- |
-| **5w TCP** | `bootstrap-all` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待实测 | 待实测 | 达单 JVM 内存/GC 或队列上限须注明极限值 |
-| **5w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待实测 | 待实测 | 记录单实例 Redis / PG / 直推 / 内存瓶颈 |
+| **5w TCP** | `posthub` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待实测 | 待实测 | 达单 JVM 内存/GC 或队列上限须注明极限值 |
+| **5w TCP** | `standard` | Linux x86_64，6 独立单实例 JVM + 单节点 Kafka / PG / Redis / Consul | 待实测 | 待实测 | 记录单实例 Redis / PG / 直推 / 内存瓶颈 |
 | **5w TCP** | `cluster` | 多机 Linux Epoll + 独立压测机 + PgBouncer + Redis Cluster + 3-Broker Kafka | 待实测 | 待实测 | 集群多档扩容起点基线 |
-| **10w TCP** | `bootstrap-all` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待实测 | 待实测 | 达单节点 `max-connections=100,000` 上限，注明极限吞吐与首个超线项 |
-| **10w TCP** | `standalone` | Linux x86_64，6 独立单实例 JVM（压测拆机）+ 单节点中间件 | 待实测 | 待实测 | 达单 `postoffice` 节点上限，量化单线程 Redis / 单库 PG 瓶颈 |
+| **10w TCP** | `posthub` | Linux x86_64，单 JVM + Chronicle 8p + PG + Redis | 待实测 | 待实测 | 达单节点 `max-connections=100,000` 上限，注明极限吞吐与首个超线项 |
+| **10w TCP** | `standard` | Linux x86_64，6 独立单实例 JVM（压测拆机）+ 单节点中间件 | 待实测 | 待实测 | 达单 `postoffice` 节点上限，量化单线程 Redis / 单库 PG 瓶颈 |
 | **10w TCP** | `cluster` | 多机 Linux Epoll + 独立压测集群 | 待实测 | 待实测 | 记录单节点容量与横向扩展效率 |
 
 ## 三部署形态能力边界与瓶颈说明
 
 | 部署形态 | 适用阶梯档位 | 连接天花板 | 架构边界与瓶颈说明 |
 | --- | --- | ---: | --- |
-| **`bootstrap-all`**（`all-in-one`） | **5w → 10w**（20w+ 不适用） | **10w** | 单 JVM 承载 6 服务 + Chronicle 8p 本地队列 + Dubbo `injvm` + 单 PG/Redis；受 `max-connections=100,000`、共享 GC 停顿域、本地磁盘分区不可扩容及单机内核资源限制。**触及任一极限时停止升档并显式注明极限连接数、极限吞吐与首超线组件**。 |
-| **`standalone`**（拆分单实例） | **5w → 10w**（20w+ 转 `cluster`） | **10w** | 6 独立进程各 1 实例 + 单节点 Kafka / PG / Redis / Consul。核心瓶颈依次为：① 单 `postoffice` `100,000` 连接与心跳批刷上限；② 单线程 Redis 与共享 Lettuce 连接在高扇出群投递/群前台已读下最先饱和；③ 单库 PG 连接池与热点行锁/WAL；④ 单 Broker Kafka、单进程直推与单 IP Consul 限流；⑤ 同机多 JVM 底噪。 |
+| **`posthub`**（`standalone`） | **5w → 10w**（20w+ 不适用） | **10w** | 单 JVM 承载 6 服务 + Chronicle 8p 本地队列 + Dubbo `injvm` + 单 PG/Redis；受 `max-connections=100,000`、共享 GC 停顿域、本地磁盘分区不可扩容及单机内核资源限制。**触及任一极限时停止升档并显式注明极限连接数、极限吞吐与首超线组件**。 |
+| **`standard`**（拆分单实例） | **5w → 10w**（20w+ 转 `cluster`） | **10w** | 6 独立进程各 1 实例 + 单节点 Kafka / PG / Redis / Consul。核心瓶颈依次为：① 单 `postoffice` `100,000` 连接与心跳批刷上限；② 单线程 Redis 与共享 Lettuce 连接在高扇出群投递/群前台已读下最先饱和；③ 单库 PG 连接池与热点行锁/WAL；④ 单 Broker Kafka、单进程直推与单 IP Consul 限流；⑤ 同机多 JVM 底噪。 |
 | **`cluster`**（多副本集群） | **5w → 10w → 20w → 30w → 50w** | **按节点水平扩展**（计划验证至 **50w**） | 多机 Linux Epoll、`postoffice` StatefulSet（推荐 `5w–8w/节点`）、3+ Broker Kafka（`64/128` 分区）、Redis Cluster（多主分片）、PostgreSQL + PgBouncer + 32 路分区或 Citus。重点观测 20w→50w 的扩容线性度、大底表读写、重连风暴与故障切换。 |
 
 ## Linux 阶梯测试计划（5w → 10w → 20w → 30w → 50w）与复杂业务混合覆盖 <StatusBadge status="planned" />
 
 完整执行单与参数模板见 `server/perf/CAPACITY_PLAN.md`。
 
-| 阶梯档位 | `bootstrap-all` | `standalone` | `cluster` | 复杂业务混合目标（`C-5w` ~ `C-50w`） |
+| 阶梯档位 | `posthub` | `standard` | `cluster` | 复杂业务混合目标（`C-5w` ~ `C-50w`） |
 | --- | --- | --- | --- | --- |
 | **5w** | 执行 | 执行 | 执行 | 上行 `1.5k–2.5k msg/s` · 总投递 `~1.5w–2.5w/s` · 离线推送 `~2k–4k/s` |
 | **10w** | 执行至极限并注明 | 执行至瓶颈并量化 | 执行 | 上行 `3k–5k msg/s` · 总投递 `~3w–5w/s` · 离线推送 `~4k–8k/s` |

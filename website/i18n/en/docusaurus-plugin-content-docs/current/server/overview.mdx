@@ -69,7 +69,7 @@ description: Overview of CheeseIM's six services, shared contracts, infrastructu
 
 - **[Infrastructure Layer (`infra-queue` / `infra-state`)](/docs/server/infrastructure)**: Kafka / Chronicle queue runtime, fine-grained poison-message isolation, zero-`CROSSSLOT` Redis Cluster batch execution, and single-flight caching.
 - **[Storage Layer (`storage-*` / `object-storage-*`)](/docs/server/storage)**: `storage-jdbc` + `storage-postgres` (PostgreSQL primary implementation), with `object-storage-s3` / `object-storage-local` adapters.
-- **[Runtime & Operations Entrypoints (`bootstrap-all` / `ops-cli`)](/docs/server/runtime)**: Single-JVM all-in-one local integration runner and Kafka `.DLT` inspection/redrive CLI tool.
+- **[Runtime & Operations Entrypoints (`posthub` / `ops-cli`)](/docs/server/runtime)**: Single-JVM standalone local integration runner and Kafka `.DLT` inspection/redrive CLI tool.
 
 ## Common Build & Verification Commands
 

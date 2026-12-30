@@ -47,7 +47,7 @@ import java.util.UUID;
 import java.util.stream.Stream;
 
 /**
- * 本地文件系统对象存储适配器，仅用于 {@code all-in-one} 本地联调与自动化契约测试。
+ * 本地文件系统对象存储适配器，仅用于 {@code standalone} 本地联调与自动化契约测试。
  *
  * <p>目录结构：
  * <ul>

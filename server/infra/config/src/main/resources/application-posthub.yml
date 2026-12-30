@@ -15,10 +15,10 @@ spring:
       - classpath:modules/postman.yml
       - optional:classpath:profiles/local.yml
 ---
-# 单 JVM all-in-one 进程配置（覆盖进程级标识、端口、探针、Chronicle 队列与本地开发默认密钥）
+# 单 JVM standalone 进程配置（覆盖进程级标识、端口、探针、Chronicle 队列与本地开发默认密钥）
 spring:
   application:
-    name: cheese-im-all-in-one
+    name: cheese-im-posthub
   autoconfigure:
     exclude:
       # 管理端口统一由 ops-agent 内嵌 NettyOpsManagementServer 承载，避免为 19079 额外拉起第二个 Tomcat。
@@ -38,7 +38,7 @@ management:
 
 cheeseim:
   runtime:
-    mode: all-in-one
+    mode: standalone
   storage:
     enabled-domains: business,history
   object-storage:
@@ -71,7 +71,7 @@ cheeseim:
 
 dubbo:
   application:
-    name: cheese-im-all-in-one
+    name: cheese-im-posthub
   registry:
     address: N/A
     register: false

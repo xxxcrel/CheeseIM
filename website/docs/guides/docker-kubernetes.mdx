@@ -11,7 +11,7 @@ CheeseIM 提供统一的六服务生产镜像入口 `server/Dockerfile` 与完�
 
 ## 构建服务镜像
 
-`server/Dockerfile` 以仓库 `server/` 为构建上下文，仅允许打包六个生产服务（`postdesk`、`postbook`、`postdepot`、`postoffice`、`postman`、`postmaster`），显式拒绝打包 `bootstrap-all` 与 `ops-cli`：
+`server/Dockerfile` 以仓库 `server/` 为构建上下文，仅允许打包六个生产服务（`postdesk`、`postbook`、`postdepot`、`postoffice`、`postman`、`postmaster`），显式拒绝打包 `posthub` 与 `ops-cli`：
 
 ```bash
 docker build \

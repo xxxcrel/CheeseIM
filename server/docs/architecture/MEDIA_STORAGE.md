@@ -112,7 +112,7 @@ postdesk    → compile: common-api, common-core | runtimeOnly: infra-state（�
 postdepot  → compile: common-api, common-core | runtimeOnly: infra-state, object-storage-s3, object-storage-local, storage-postgres
 object-storage-s3    → common-api, common-core（封装 AWS SDK v2，禁止向外暴露 SDK 类型）
 object-storage-local → common-api, common-core
-bootstrap-all → 增加 postdepot 与 object-storage-* 的传递 runtimeOnly 装配
+posthub → 增加 postdepot 与 object-storage-* 的传递 runtimeOnly 装配
 ```
 
 | 模块 | 职责 | 禁止事项 |
@@ -188,7 +188,7 @@ public record ObjectStorageCapabilities(
 | 模块 | `providerId` | 用途与实现要点 |
 | --- | --- | --- |
 | `infra/object-storage-s3` | `s3` | 基于 AWS SDK v2 S3 Client，统一适配 Ceph RGW、MinIO、AWS S3、OSS/COS S3 兼容网关；支持 `path-style-access`、Presigned PUT/GET、Multipart、Range GET 与健康探测 |
-| `infra/object-storage-local` | `local` | 仅用于 `all-in-one` 本地联调与自动化 TCK；基于本地目录存储，通过短期签名令牌配合 `postdesk` 仅限 local profile 的 `/api/im/media/local-transfer/{token}` 端点模拟客户端直传/直下，保证客户端协议一致 |
+| `infra/object-storage-local` | `local` | 仅用于 `standalone` 本地联调与自动化 TCK；基于本地目录存储，通过短期签名令牌配合 `postdesk` 仅限 local profile 的 `/api/im/media/local-transfer/{token}` 端点模拟客户端直传/直下，保证客户端协议一致 |
 
 ---
 

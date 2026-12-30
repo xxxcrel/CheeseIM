@@ -13,7 +13,7 @@ set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
     echo "Usage: $0 <module> [output-dir]" >&2
-    echo "Supported modules: postdesk postbook postdepot postoffice postman postmaster bootstrap-all" >&2
+    echo "Supported modules: postdesk postbook postdepot postoffice postman postmaster posthub" >&2
     exit 64
 fi
 
@@ -26,7 +26,7 @@ case "${MODULE}" in
     postdesk|postbook|postdepot|postoffice|postman|postmaster)
         MODULE_DIR="${SERVER_DIR}/services/${MODULE}"
         ;;
-    bootstrap-all)
+    posthub)
         MODULE_DIR="${SERVER_DIR}/runtime/${MODULE}"
         ;;
     *)

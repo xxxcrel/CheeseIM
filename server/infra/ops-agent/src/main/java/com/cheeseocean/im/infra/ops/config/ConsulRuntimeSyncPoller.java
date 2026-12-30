@@ -75,7 +75,7 @@ public class ConsulRuntimeSyncPoller {
     public void start() {
         OpsModuleEnum module = identityProvider.getIdentity().module();
         if (!properties.isConsulRegisterEnabled()
-                || module == OpsModuleEnum.ALL_IN_ONE
+                || module == OpsModuleEnum.POSTHUB
                 || properties.getConsulUrl() == null
                 || properties.getConsulUrl().isBlank()) {
             return;

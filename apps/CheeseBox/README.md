@@ -5,7 +5,7 @@ CheeseBox is the Bubble Tea terminal client for CheeseIM, built on top of `sdks/
 ## Capabilities
 
 - **Authentication**:
-  - **Quick Dev mode** (default): sync a dev user and request an IM Token via `POST /api/server/tokens` (defaults to the `all-in-one` dev secret; overridable via `CHEESEIM_SERVER_API_SECRET` or `F3` / `Ctrl+O` Connection Settings).
+  - **Quick Dev mode** (default): sync a dev user and request an IM Token via `POST /api/server/tokens` (defaults to the `standalone` dev secret; overridable via `CHEESEIM_SERVER_API_SECRET` or `F3` / `Ctrl+O` Connection Settings).
   - **IM Token mode** (`F2` / `Ctrl+E` on login): paste a stateless HS256 IM Token issued by your business backend, or enter a `userId` with `CHEESEIM_TOKEN_SECRET` set to mint a local dev token.
 - **Realtime Messaging & Sync** (via `sdks/go/engine`):
   - TCP Binary Protobuf messaging with `sending (⋯) → broker_accepted (✓) → delivered (✓✓) → read (✓✓ colored)` high-watermark status.

@@ -3,7 +3,7 @@ spring:
     import:
       - classpath:base/common.yml
       - classpath:base/storage.yml
-      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/dubbo-standard.yml
       - classpath:modules/postbook.yml
       - classpath:profiles/cluster.yml
       - optional:classpath:profiles/local.yml

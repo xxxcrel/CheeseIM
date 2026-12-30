@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit;
  * Kafka 消费组分区 Lag 与 DLT 尾位点只读聚合服务。
  *
  * <p>仅在 {@code cheeseim.queue.type=kafka} 且配置了 bootstrap servers 时创建单例 {@link AdminClient}；
- * {@code all-in-one} Chronicle 模式下直接返回 {@code kafkaAvailable=false}。</p>
+ * {@code standalone} Chronicle 模式下直接返回 {@code kafkaAvailable=false}。</p>
  *
  * @author xxxcrel
  */

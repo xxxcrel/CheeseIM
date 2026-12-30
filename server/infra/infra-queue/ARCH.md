@@ -35,7 +35,7 @@
 - 确定性坏记录与反序列化坏字节仅在 `<topic>.DLT` 同分区发布获得 broker ACK 确认（`VerifiedDeadLetterPublishingRecoverer`，关闭 `verifyPartition` 防止分区降级为 `null`，并校验目标 topic/partition 与原记录身份头）后才提交并越过；
 - `INGRESS` 批消费容器装配 `IngressBatchErrorHandler`（`isAckAfterHandle=false`）：无索引系统异常、映射异常、DLT 发布失败及可重试单条耗尽均执行有界重试，耗尽后逐分区安全回拨仍合法持有的受影响分区并调用 `container.pausePartition(tp)` 执行分区级暂停（不连坐同容器健康分区），通过 `ImMetrics.ingressPartitionPaused` 上报低基数暂停计数与分区水位并抛出携带 `topic`、`group`、`partition` 与恢复位点的 `IngressBatchConsumptionPausedException`（`QueueListenerControl.list` 可见且支持 `resume` 恢复）；重平衡撤销/重分配分区时立即终止旧批次重试且绝不提交或回拨已失去所有权的分区，仍持有分区回拨失败时停止受影响子容器强制重载位点；重试休眠结束时精确恢复非外部暂停的当前已分配分区（含重平衡新分配分区），不破坏控制面暂停或运维单分区暂停；其余 topic 批监听与单条监听保留原有 `DefaultErrorHandler` 恢复策略；
 - cluster 环境的 topic 分区、副本、minISR、retention 必须通过启动校验；业务 Pod 是否拥有 DDL 权限由配置独立控制；
-- Chronicle 支持按 `cheeseim.queue.chronicle.partitions` 本地分片路由（同 key 固定分片保序、跨分片按 `concurrency` 并行消费）与写入事件唤醒，消费失败按渐进退避（`min(base * attempt, base * 4)`，`common.yml` 默认 `max-attempts=5`）重试后进入 DLT，确保退避总跨度覆盖下游直推熔断恢复窗口；仅用于 all-in-one/本地单机，不是多副本生产后端。
+- Chronicle 支持按 `cheeseim.queue.chronicle.partitions` 本地分片路由（同 key 固定分片保序、跨分片按 `concurrency` 并行消费）与写入事件唤醒，消费失败按渐进退避（`min(base * attempt, base * 4)`，`common.yml` 默认 `max-attempts=5`）重试后进入 DLT，确保退避总跨度覆盖下游直推熔断恢复窗口；仅用于 standalone/本地单机，不是多副本生产后端。
 
 ## 4. 依赖方向
 
@@ -54,5 +54,5 @@ feature ──compile──> common-core queue port
 - [ ] 新增后端必须实现相同的 ACK、重试、DLT、key 顺序和 batch 语义；
 - [ ] 不得在 feature 直接注入 `KafkaTemplate` 或 Chronicle API；
 - [ ] 调整 topic 契约需同步 `distro/create-im-topics.sh`、cluster 配置、DLT runbook 和容量模型；
-- [ ] 自动配置变更需验证 Chronicle/Kafka 两种 context 以及 all-in-one 单 Bean 装配；
+- [ ] 自动配置变更需验证 Chronicle/Kafka 两种 context 以及 standalone 单 Bean 装配；
 - [ ] 大幅调整 consumer 并发前需确认 partition 数、下游 PostgreSQL/Redis 容量与 rebalance 时间。

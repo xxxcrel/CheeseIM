@@ -25,7 +25,7 @@ import java.util.Locale;
 import java.util.stream.Collectors;
 
 /**
- * 进程就绪后输出克制、低噪启动摘要：独立模块输出本模块端点与核心装配，{@code all-in-one} 仅输出单份汇总视图。
+ * 进程就绪后输出克制、低噪启动摘要：独立模块输出本模块端点与核心装配，{@code standalone} 仅输出单份汇总视图。
  *
  * @author xxxcrel
  */
@@ -80,17 +80,17 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
         String appName = resolveApplicationName();
         boolean isOpsCenter = OPS_CENTER_APP_NAME.equalsIgnoreCase(appName);
         OpsModuleEnum module = isOpsCenter ? null : OpsModuleEnum.fromApplicationName(appName);
-        boolean isAllInOne = module == OpsModuleEnum.ALL_IN_ONE
-                || "all-in-one".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"));
+        boolean isPosthub = module == OpsModuleEnum.POSTHUB
+                || "standalone".equalsIgnoreCase(environment.getProperty("cheeseim.runtime.mode"));
 
         List<StartupSummaryItem> items = new ArrayList<>();
-        items.add(new StartupSummaryItem("Application", formatApplicationIdentity(appName, isAllInOne)));
+        items.add(new StartupSummaryItem("Application", formatApplicationIdentity(appName, isPosthub)));
         items.add(new StartupSummaryItem("Mode", formatRuntimeMode()));
 
         addIfHasText(items, "HTTP", resolveHttpEndpoint());
         addIfHasText(items, "Management", resolveManagementEndpoint());
 
-        if (isAllInOne || module == OpsModuleEnum.POSTOFFICE) {
+        if (isPosthub || module == OpsModuleEnum.POSTOFFICE) {
             addGatewayEndpoints(items);
         }
 
@@ -102,8 +102,8 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
         addIfHasText(items, "ObjectStore", resolveObjectStorageSummary());
         addIfHasText(items, "Queue", resolveQueueSummary());
 
-        if (!isAllInOne) {
-            appendStandaloneModuleItems(items, appName, module);
+        if (!isPosthub) {
+            appendStandardModuleItems(items, appName, module);
         }
 
         contributors.stream()
@@ -112,21 +112,21 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
                 .filter(list -> list != null && !list.isEmpty())
                 .forEach(items::addAll);
 
-        return renderBox(resolveTitle(isOpsCenter, isAllInOne, module), items);
+        return renderBox(resolveTitle(isOpsCenter, isPosthub, module), items);
     }
 
-    private String resolveTitle(boolean isOpsCenter, boolean isAllInOne, OpsModuleEnum module) {
+    private String resolveTitle(boolean isOpsCenter, boolean isPosthub, OpsModuleEnum module) {
         if (isOpsCenter) {
             return "CheeseOps Startup Summary";
         }
-        if (isAllInOne || module == null) {
+        if (isPosthub || module == null) {
             return "CheeseIM Startup Summary";
         }
         return "CheeseIM Startup Summary (" + module.getModuleKey() + ")";
     }
 
-    private String formatApplicationIdentity(String appName, boolean isAllInOne) {
-        if (isAllInOne || nodeIdentityProvider == null) {
+    private String formatApplicationIdentity(String appName, boolean isPosthub) {
+        if (isPosthub || nodeIdentityProvider == null) {
             return appName;
         }
         NodeIdentityProvider provider = nodeIdentityProvider.getIfAvailable();
@@ -137,7 +137,7 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
     }
 
     private String formatRuntimeMode() {
-        String mode = environment.getProperty("cheeseim.runtime.mode", "standalone");
+        String mode = environment.getProperty("cheeseim.runtime.mode", "standard");
         String profiles = resolveProfiles();
         return mode + " (profile: " + profiles + ")";
     }
@@ -284,7 +284,7 @@ public class StartupSummaryRunner implements ApplicationListener<ApplicationRead
         return backend + " (topics: " + topics + ")";
     }
 
-    private void appendStandaloneModuleItems(
+    private void appendStandardModuleItems(
             List<StartupSummaryItem> items,
             String appName,
             OpsModuleEnum module) {

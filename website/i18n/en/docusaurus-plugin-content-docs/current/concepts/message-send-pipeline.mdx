@@ -20,7 +20,7 @@ description: Gateway and server sends, deterministic identity, permission checks
 
 | Entry point | Module | Factory & scheduling mode | `MessageHistoryRepository` | Use case |
 | --- | --- | --- | --- | --- |
-| `GatewayMessageSender` | `postoffice` | `MessageSendPipeline.forGateway(...)` + `sendMessageAsync` (fully asynchronous) | Never injected (no DB dependency; same behavior in `all-in-one` and standalone deployments) | The sole uplink entry point for client long-lived connection `CHAT_SEND` |
+| `GatewayMessageSender` | `postoffice` | `MessageSendPipeline.forGateway(...)` + `sendMessageAsync` (fully asynchronous) | Never injected (no DB dependency; same behavior in `standalone` and standalone deployments) | The sole uplink entry point for client long-lived connection `CHAT_SEND` |
 | `MessageSenderImpl` | `postmaster` | `MessageSendPipeline.forDurableRecovery(...)` + `sendMessage` (synchronously waits) | Injects the history repository | `postdesk` S2S sending and `NotificationSender` system notifications |
 
 ## 2. Core Orchestration Flow

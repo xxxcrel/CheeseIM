@@ -2,7 +2,7 @@ spring:
   config:
     import:
       - classpath:base/common.yml
-      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/dubbo-standard.yml
       - classpath:shared/auth-token.yml
       - classpath:shared/attachment-token.yml
       - classpath:shared/direct-push-client.yml

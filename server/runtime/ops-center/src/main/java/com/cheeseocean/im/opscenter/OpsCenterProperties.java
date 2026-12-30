@@ -36,7 +36,7 @@ public class OpsCenterProperties {
     /** 请求业务节点 /ops/** 端点的超时毫秒数 */
     private long agentTimeoutMs = 2000L;
 
-    /** all-in-one 或无 Consul 环境下的静态目标节点清单 */
+    /** standalone 或无 Consul 环境下的静态目标节点清单 */
     private List<StaticNode> staticNodes = new ArrayList<>();
 
     @Data

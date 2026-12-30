@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpsAgentServicePortsTest {
 
     @Test
-    void collectsAllInOneListeningPortsWithLogicalModules() {
+    void collectsPosthubListeningPortsWithLogicalModules() {
         MockEnvironment env = new MockEnvironment()
                 .withProperty("server.port", "18079")
                 .withProperty("cheeseim.postoffice.websocket.enabled", "true")
@@ -37,7 +37,7 @@ class OpsAgentServicePortsTest {
     }
 
     @Test
-    void collectsStandalonePostOfficeCustomPortsIncludingDubbo() {
+    void collectsStandardPostOfficeCustomPortsIncludingDubbo() {
         MockEnvironment env = new MockEnvironment()
                 .withProperty("server.port", "-1")
                 .withProperty("cheeseim.postoffice.websocket.port", "6147")

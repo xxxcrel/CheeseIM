@@ -12,7 +12,7 @@ CheeseIM 的产品化 Web 客户端（React 19 + TypeScript + Vite 8 + Tailwind 
 
 ## 本地开发
 
-1. 启动 CheeseIM 服务端（PostgreSQL + Redis + `bootstrap-all`）：
+1. 启动 CheeseIM 服务端（PostgreSQL + Redis + `posthub`）：
    - HTTP API 默认监听 `127.0.0.1:18079`
    - WebSocket 网关默认监听 `127.0.0.1:5147/ws`
 2. 启动 CheeseWeb：

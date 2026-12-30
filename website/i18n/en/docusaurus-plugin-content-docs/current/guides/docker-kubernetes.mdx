@@ -11,7 +11,7 @@ CheeseIM provides a unified production image entrypoint (`server/Dockerfile`) fo
 
 ## Building Service Images
 
-`server/Dockerfile` uses the repository's `server/` directory as its build context and only permits packaging the six production services (`postdesk`, `postbook`, `postdepot`, `postoffice`, `postman`, and `postmaster`), explicitly rejecting `bootstrap-all` and `ops-cli`:
+`server/Dockerfile` uses the repository's `server/` directory as its build context and only permits packaging the six production services (`postdesk`, `postbook`, `postdepot`, `postoffice`, `postman`, and `postmaster`), explicitly rejecting `posthub` and `ops-cli`:
 
 ```bash
 docker build \

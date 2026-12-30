@@ -17,7 +17,7 @@ public enum OpsModuleEnum {
     // 5 为原在线投递模块编号，继续保留。
     POSTBOOK(6, "postbook", "cheese-im-postbook", 19085, "名录账簿（用户/群/会话）"),
     POSTDEPOT(7, "postdepot", "cheese-im-postdepot", 19086, "包裹仓（富媒体存储）"),
-    ALL_IN_ONE(8, "all", "cheese-im-all-in-one", 19079, "单机联调全量进程");
+    POSTHUB(8, "all", "cheese-im-posthub", 19079, "单机联调全量进程");
 
     private final int code;
     private final String moduleKey;
@@ -64,7 +64,7 @@ public enum OpsModuleEnum {
 
     public static OpsModuleEnum fromModuleKey(String moduleKey) {
         if (moduleKey == null || moduleKey.isBlank()) {
-            return ALL_IN_ONE;
+            return POSTHUB;
         }
         String normalized = moduleKey.trim().toLowerCase();
         for (OpsModuleEnum value : values()) {
@@ -77,7 +77,7 @@ public enum OpsModuleEnum {
 
     public static OpsModuleEnum fromApplicationName(String applicationName) {
         if (applicationName == null || applicationName.isBlank()) {
-            return ALL_IN_ONE;
+            return POSTHUB;
         }
         String normalized = applicationName.trim().toLowerCase();
         for (OpsModuleEnum value : values()) {
@@ -85,6 +85,6 @@ public enum OpsModuleEnum {
                 return value;
             }
         }
-        return ALL_IN_ONE;
+        return POSTHUB;
     }
 }

@@ -92,11 +92,11 @@ class ConfigLayeringTest {
     }
 
     @Test
-    void allInOneShouldResolveCleanlyWithoutCrossModulePollution() {
-        ConfigurableEnvironment env = loadEnvironment("application-all", List.of(), Map.of());
+    void posthubShouldResolveCleanlyWithoutCrossModulePollution() {
+        ConfigurableEnvironment env = loadEnvironment("application-posthub", List.of(), Map.of());
 
-        assertThat(env.getProperty("spring.application.name")).isEqualTo("cheese-im-all-in-one");
-        assertThat(env.getProperty("cheeseim.runtime.mode")).isEqualTo("all-in-one");
+        assertThat(env.getProperty("spring.application.name")).isEqualTo("cheese-im-posthub");
+        assertThat(env.getProperty("cheeseim.runtime.mode")).isEqualTo("standalone");
         assertThat(env.getProperty("server.port")).isEqualTo("18079");
         assertThat(env.getProperty("management.server.port")).isEqualTo("19079");
         assertThat(env.getProperty("management.endpoint.health.group.readiness.include"))
@@ -132,7 +132,7 @@ class ConfigLayeringTest {
             "postmaster, -1,    19081, 'business,history','readinessState,storage,redis',true,  none",
             "postman,    -1,    19082, none,             'readinessState,redis',         true,  none"
     })
-    void standaloneServicesShouldResolveExpectedProcessMetadata(
+    void standardServicesShouldResolveExpectedProcessMetadata(
             String service,
             String expectedPort,
             String expectedManagementPort,
@@ -144,7 +144,10 @@ class ConfigLayeringTest {
 
         assertThat(env.getProperty("spring.application.name")).isEqualTo("cheese-im-" + service);
         assertThat(env.getProperty("dubbo.application.name")).isEqualTo("cheese-im-" + service);
-        assertThat(env.getProperty("cheeseim.runtime.mode")).isEqualTo("standalone");
+        assertThat(env.getProperty("cheeseim.runtime.mode")).isEqualTo("standard");
+        assertThat(env.getProperty("dubbo.protocol.name")).isEqualTo("dubbo");
+        assertThat(env.getProperty("dubbo.consumer.injvm")).isEqualTo("false");
+        assertThat(env.getProperty("cheeseim.queue.type")).isNull();
         assertThat(env.getProperty("server.port")).isEqualTo(expectedPort);
         assertThat(env.getProperty("management.server.port")).isEqualTo(expectedManagementPort);
         if (!expectedWebType.isEmpty()) {
@@ -186,6 +189,7 @@ class ConfigLayeringTest {
 
         ConfigurableEnvironment postman = loadEnvironment("application-postman", List.of("cluster"), clusterEnv);
         assertThat(postman.getProperty("cheeseim.runtime.mode")).isEqualTo("cluster");
+        assertThat(postman.getProperty("dubbo.protocol.name")).isEqualTo("dubbo");
         assertThat(postman.getProperty("cheeseim.queue.type")).isEqualTo("kafka");
         assertThat(postman.getProperty("cheeseim.queue.consumer.max-attempts")).isEqualTo("6");
         assertThat(postman.getProperty("cheeseim.queue.consumer.retry-interval-millis")).isEqualTo("4000");
@@ -236,7 +240,7 @@ class ConfigLayeringTest {
     @Test
     void logbackSpringShouldRenderColorizedCompactConsoleAndSilenceChronicleNoise(@TempDir Path tempDir) {
         ConfigurableEnvironment env = loadEnvironment(
-                "application-all",
+                "application-posthub",
                 List.of(),
                 Map.of("LOG_HOME", tempDir.toString())
         );

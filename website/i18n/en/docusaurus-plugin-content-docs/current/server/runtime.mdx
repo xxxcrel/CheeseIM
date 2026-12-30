@@ -1,23 +1,23 @@
 ---
-title: Runtime & Operations Entrypoints (bootstrap-all / ops-center / ops-cli)
-description: Single-JVM all-in-one runner bootstrap-all, intranet operations control plane ops-center, and Kafka dead-letter queue CLI ops-cli.
+title: Runtime & Operations Entrypoints (posthub / ops-center / ops-cli)
+description: Single-JVM standalone runner posthub, intranet operations control plane ops-center, and Kafka dead-letter queue CLI ops-cli.
 ---
 
 # Runtime & Operations Entrypoints <StatusBadge status="validated" />
 
 <Intro>
-Beyond the six postal-domain production microservices, `server/runtime/` provides three dedicated entrypoint modules: `bootstrap-all` for zero-config single-JVM local integration, `ops-center` for the isolated intranet operations control plane (paired with `ops-agent` and [CheeseOps](/docs/applications/cheese-ops)), and `ops-cli` for controlled inspection and single-record redrive of production Kafka `.DLT` dead-letter queues.
+Beyond the six postal-domain production microservices, `server/runtime/` provides three dedicated entrypoint modules: `posthub` for zero-config single-JVM local integration, `ops-center` for the isolated intranet operations control plane (paired with `ops-agent` and [CheeseOps](/docs/applications/cheese-ops)), and `ops-cli` for controlled inspection and single-record redrive of production Kafka `.DLT` dead-letter queues.
 </Intro>
 
-## `bootstrap-all` (Single-JVM Integration Runner)
+## `posthub` (Single-JVM Integration Runner)
 
-- **Role**: Strictly for local development and end-to-end regression testing; **prohibited** from being published as a long-running production container image (`server/Dockerfile` explicitly refuses to package `bootstrap-all` and `ops-cli`).
-- **Default wiring**: Loads `application-all.yml`, explicitly enabling `cheeseim.runtime.mode=all-in-one`, Chronicle Queue, and Dubbo `injvm`.
+- **Role**: Strictly for local development and end-to-end regression testing; **prohibited** from being published as a long-running production container image (`server/Dockerfile` explicitly refuses to package `posthub` and `ops-cli`).
+- **Default wiring**: Loads `application-posthub.yml`, explicitly enabling `cheeseim.runtime.mode=standalone`, Chronicle Queue, and Dubbo `injvm`.
 - **Startup command**:
 
 ```bash
 cd server
-./gradlew :bootstrap-all:bootRun
+./gradlew :posthub:bootRun
 ```
 
 ## `ops-center` (Intranet Operations Control Plane)

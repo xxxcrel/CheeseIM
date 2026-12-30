@@ -7,13 +7,13 @@
 
 ## 1. 测试目标、部署形态与执行总表
 
-覆盖 `bootstrap-all`、`standalone` 与 `cluster` 三种运行形态，各形态按其架构边界执行，到达上限即停测并记录瓶颈：
+覆盖 `posthub`、`standard` 与 `cluster` 三种运行形态，各形态按其架构边界执行，到达上限即停测并记录瓶颈：
 
 | 阶段 | 档位 | 覆盖形态 | 核心目标与交付 | 状态 |
 | --- | --- | --- | --- | --- |
-| **S0 准入与工具验证** | 冒烟（200–2k 连） | `bootstrap-all` / `standalone` | 压测器单测、PG 核账反例、群零送达校验、离线末条恢复回归 | 待执行 |
-| **S1 5w 阶梯基线** | **50,000** 连接 | `bootstrap-all`、`standalone`、`cluster` | 建立 Linux 5w 三形态同口径基线（纯连接、单聊阶梯、群扩散、复杂混合 C-5w） | 待执行 |
-| **S2 10w 阶梯与单机摸顶** | **100,000** 连接 | `bootstrap-all`（上限探测）、`standalone`（瓶颈探测）、`cluster` | 测出 `bootstrap-all` 与 `standalone` 在 10w 档的极限与首要瓶颈并注明；建立 `cluster` 10w 基线（含 C-10w） | 待执行 |
+| **S0 准入与工具验证** | 冒烟（200–2k 连） | `posthub` / `standard` | 压测器单测、PG 核账反例、群零送达校验、离线末条恢复回归 | 待执行 |
+| **S1 5w 阶梯基线** | **50,000** 连接 | `posthub`、`standard`、`cluster` | 建立 Linux 5w 三形态同口径基线（纯连接、单聊阶梯、群扩散、复杂混合 C-5w） | 待执行 |
+| **S2 10w 阶梯与单机摸顶** | **100,000** 连接 | `posthub`（上限探测）、`standard`（瓶颈探测）、`cluster` | 测出 `posthub` 与 `standard` 在 10w 档的极限与首要瓶颈并注明；建立 `cluster` 10w 基线（含 C-10w） | 待执行 |
 | **S3 20w 集群扩容** | **200,000** 连接 | 仅 `cluster` | 多网关路由均衡、30min 长稳、单节点故障切换与复杂混合 C-20w | 待执行 |
 | **S4 30w 集群扩容** | **300,000** 连接 | 仅 `cluster` | 高在线 + 高扇出并发、重连风暴（2w–3w conn/s）、2,000 万+ 历史存量读写混合与复杂混合 C-30w | 待执行 |
 | **S5 50w 集群峰值** | **500,000** 连接 | 仅 `cluster` | 50w 峰值连接、5w/s 重连风暴、6h+ 长稳、多类故障注入与复杂混合 C-50w，评估扩容线性度 | 待执行 |
@@ -24,7 +24,7 @@
 
 ## 2. 三部署形态边界、上限注明规范与瓶颈模型
 
-### 2.1 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`）
+### 2.1 `posthub`（`cheeseim.runtime.mode=standalone`）
 
 - **形态构成**：单 JVM 装配全部 6 服务，内部采用 Chronicle Queue（默认 `8` 分区，本地磁盘映射）、Dubbo `injvm` 与本地 `OnlineDeliveryDispatcher` 零网络直推；外部仅依赖单实例 PostgreSQL（默认 Hikari `32`）与单实例 Redis。
 - **适用档位**：**5w → 10w**（20w / 30w / 50w 不适用）。
@@ -32,13 +32,13 @@
   1. **单网关连接天花板（10w）**：`LocalConnectionRegistry` 默认上限 `100,000` 连接（含未认证连接）；单 JVM 同时承载 6 服务业务对象、Netty DirectBuffer 与 Chronicle 内存映射，内存按约 `19–22 KB/连接` 估算且共享同一 GC 停顿域。
   2. **本地队列与无水平扩展**：Chronicle Queue 绑定单机本地存储且默认 8 分区，无法跨机分担负载；单会话严格顺序语义在单分区内形成吞吐上限，且无法覆盖跨节点 `DirectPush`、Consul 服务发现与 Kafka 重平衡路径。
   3. **单实例依赖与单机内核边界**：同机 loopback 双端同时消耗 CPU、`tcp_mem` 与网卡软中断；单实例 Redis 与单连接池 PG 在高扇出或高已读占比下与单 JVM 争抢宿主机核心。
-- **达到极限值时的强制注明项**：当 `bootstrap-all` 在 5w 或 10w 档任一子用例触及极限（连接数达 `100,000`、ACK/E2E P99 超线、Young/Full GC 停顿超线、Chronicle 积压无法在停发前消化或宿主机触及资源中止线）时，**必须立即停止升档，并在报告与 `BENCHMARKS.md` 中显式注明**：
+- **达到极限值时的强制注明项**：当 `posthub` 在 5w 或 10w 档任一子用例触及极限（连接数达 `100,000`、ACK/E2E P99 超线、Young/Full GC 停顿超线、Chronicle 积压无法在停发前消化或宿主机触及资源中止线）时，**必须立即停止升档，并在报告与 `BENCHMARKS.md` 中显式注明**：
   - 实际稳定通过的最大连接数与最大持续吞吐（`msg/s` 与 `delivery/s`）；
   - 首个越线指标（例如 E2E P99、队列积压斜率、JVM RSS/GC、Redis ops/s 或 PG 锁等待）；
   - 定位到的首要瓶颈组件与线程快照证据；
-  - 明确声明“`bootstrap-all` 已达单进程形态极限，不继续推至 20w/30w/50w，高阶档位由 `cluster` 承接”。
+  - 明确声明“`posthub` 已达单进程形态极限，不继续推至 20w/30w/50w，高阶档位由 `cluster` 承接”。
 
-### 2.2 `standalone`（`cheeseim.runtime.mode=standalone`）
+### 2.2 `standard`（`cheeseim.runtime.mode=standard`）
 
 - **形态构成**：6 个独立 JVM 进程（`postdesk`/`postbook`/`postdepot`/`postoffice`/`postmaster`/`postman`）各启动 **1 个实例**，经 Consul 单节点注册发现、远程 Dubbo RPC、跨进程 Netty `DirectPush`（`:5149`）与单 Broker Kafka（`RF=1`，12–32 分区）协作；连接单实例 PostgreSQL（记录各进程实际连接池上限）与单实例 Redis。
 - **适用档位**：**5w → 10w**（10w 建议服务端与压测机物理分离；20w / 30w / 50w 超出单实例边界，转入 `cluster`）。
@@ -52,7 +52,7 @@
 | **4. 单节点 Kafka / Consul 与单进程直推** | 单 Broker `RF=1` 磁盘刷盘与分区并行度受限；单 `postmaster` 消费线程与跨进程 `DirectPush` 单点吞吐封顶；多进程共用单 IP 访问 Consul 易触发连接限流 | 持续高吞吐（`>5k msg/s` 或高扇出）、多服务高频路由/发现 | Kafka Partition Lag、`route_and_direct_push` 均耗/P99、Consul `429` 计数 |
 | **5. 多 JVM 同机底噪（仅同机压测时）** | 6 独立 JVM 基础 RSS + 4 中间件 + 压测器共享单机内存与 CPU 调度，在 5w–10w 档提前挤压可用内存 | 单机同驻 5w/10w 长稳 | `MemAvailable < 3 GiB`、Swap 增长、整机上下文切换与尾延迟毛刺 |
 
-- **停测与结论规范**：`standalone` 报告必须给出单实例形态下**连接上限、纯单聊稳态上限、普通群扇出上限、混合业务稳态上限**四个数值，并标明各自首个瓶颈属于上表第几项；不强行在单实例形态下硬冲 20w+。
+- **停测与结论规范**：`standard` 报告必须给出单实例形态下**连接上限、纯单聊稳态上限、普通群扇出上限、混合业务稳态上限**四个数值，并标明各自首个瓶颈属于上表第几项；不强行在单实例形态下硬冲 20w+。
 
 ### 2.3 `cluster`（`cheeseim.runtime.mode=cluster`）
 
@@ -107,12 +107,12 @@
 
 ### 4.2 各阶梯档位复杂混合目标参数表
 
-> 上行速率与扇出为初始校准基线；`bootstrap-all` 与 `standalone` 按第 2 节边界在到达极限时记录实际稳态吞吐并停止升档。
+> 上行速率与扇出为初始校准基线；`posthub` 与 `standard` 按第 2 节边界在到达极限时记录实际稳态吞吐并停止升档。
 
 | 场景编号 | 并发连接 | 适用形态 | 目标总上行 | 预期总投递（`delivery/s`，含多端与普通群扇出） | 离线推送目标（`push/s`） | 混合控制面 QPS（同步/拉取/撤回/群管/媒体） | 稳态时长 |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | --- |
-| **C-5w** | **50,000** | `bootstrap-all`、`standalone`、`cluster` | `1,500–2,500 msg/s` | `~15,000–25,000 /s` | `~2,000–4,000 /s` | `~1,000–2,000 req/s` | 初筛 5min；正式 30min |
-| **C-10w** | **100,000** | `bootstrap-all`（摸顶）、`standalone`（摸顶）、`cluster` | `3,000–5,000 msg/s` | `~30,000–50,000 /s` | `~4,000–8,000 /s` | `~2,000–4,000 req/s` | 初筛 5min；正式 30min |
+| **C-5w** | **50,000** | `posthub`、`standard`、`cluster` | `1,500–2,500 msg/s` | `~15,000–25,000 /s` | `~2,000–4,000 /s` | `~1,000–2,000 req/s` | 初筛 5min；正式 30min |
+| **C-10w** | **100,000** | `posthub`（摸顶）、`standard`（摸顶）、`cluster` | `3,000–5,000 msg/s` | `~30,000–50,000 /s` | `~4,000–8,000 /s` | `~2,000–4,000 req/s` | 初筛 5min；正式 30min |
 | **C-20w** | **200,000** | `cluster` | `5,000–8,000 msg/s` | `~50,000–80,000 /s` | `~8,000–15,000 /s` | `~4,000–6,000 req/s` | 正式 30min；长稳 2h |
 | **C-30w** | **300,000** | `cluster` | `8,000–12,000 msg/s` | `~80,000–120,000 /s` | `~12,000–20,000 /s` | `~6,000–10,000 req/s` | 正式 30min；长稳 6h |
 | **C-50w** | **500,000** | `cluster` | `12,000–20,000 msg/s` | `~120,000–200,000 /s` | `~20,000–35,000 /s` | `~10,000–15,000 req/s` | 正式 1h；长稳 6h–24h |
@@ -135,8 +135,8 @@
 
 1. **Linux 内核与端口**：所有正式基线均在 Linux Epoll 下执行；压测前调优 `ulimit -n`（至少大于目标连接数 + 4096 冗余）、`net.core.somaxconn`、`net.ipv4.ip_local_port_range`、`net.ipv4.tcp_tw_reuse` 与 `tcp_mem`。5w 及以上连接使用多源 IP（`--local-ips`）或多压测机，避免单 IP 临时端口耗尽。
 2. **数据隔离**：每轮使用独立 PostgreSQL 库（导入 `distro/postgres/schema-business.sql` 与 `schema-history.sql`；20w+ 启用 `schema-history-partitioned.sql` 或 `citus-sharding.sql`）、独立 Redis 命名空间/空实例、独立 Kafka/Chronicle 数据目录与唯一 `--user-prefix` / `--run-id`。
-3. **版本与环境留痕**：每轮报告必须记录 Git Commit、工作区是否干净、部署形态（`bootstrap-all` / `standalone` / `cluster`）、OS/内核版本、CPU/内存/网卡规格、JDK 版本与 JVM 参数、PG/Redis/Kafka/Consul 版本与拓扑、连接池与分区数、完整命令行与停止原因。
-4. **物理分离要求**：`bootstrap-all` 允许同机运行（结果标注“单机同驻”）；`standalone` 在 10w 档与 `cluster` 在全部档位必须将压测机与服务端/中间件物理分离并校时（记录 NTP 误差）。
+3. **版本与环境留痕**：每轮报告必须记录 Git Commit、工作区是否干净、部署形态（`posthub` / `standard` / `cluster`）、OS/内核版本、CPU/内存/网卡规格、JDK 版本与 JVM 参数、PG/Redis/Kafka/Consul 版本与拓扑、连接池与分区数、完整命令行与停止原因。
+4. **物理分离要求**：`posthub` 允许同机运行（结果标注“单机同驻”）；`standard` 在 10w 档与 `cluster` 在全部档位必须将压测机与服务端/中间件物理分离并校时（记录 NTP 误差）。
 
 ### 5.2 监控采样与资源中止线
 
@@ -170,14 +170,14 @@ export TMPDIR="$out/tmp"
 (cd server/perf/tcp-loadgen && go test -count=1 ./... && go build -o "$out/load" .)
 
 # 2. 示例：5w 纯连接心跳（4 源 IP）
-"$out/load" --run-id "l1-5w" --user-prefix "l15w" --mode standalone \
+"$out/load" --run-id "l1-5w" --user-prefix "l15w" --mode standard \
   --addrs "127.0.0.1:5148" --local-ips "127.0.0.1,127.0.0.2,127.0.0.3,127.0.0.4" \
   --connections 50000 --ramp 35s --rate 0 --hold 5m --drain 10s \
   --heartbeat 30s --progress-interval 15s \
   --summary-out "$out/l1-5w.json" 2>&1 | tee "$out/l1-5w.log"
 
 # 3. 示例：5w 单聊阶梯（含单聊 250ms 合并送达，群零送达）
-"$out/load" --run-id "l2-5w" --user-prefix "l25w" --mode standalone \
+"$out/load" --run-id "l2-5w" --user-prefix "l25w" --mode standard \
   --addrs "127.0.0.1:5148" --local-ips "127.0.0.1,127.0.0.2,127.0.0.3,127.0.0.4" \
   --connections 50000 --ramp 35s --drain 20s --heartbeat 30s \
   --send-delivery-ack=true --delivery-ack-interval 250ms --send-read-ack=false \

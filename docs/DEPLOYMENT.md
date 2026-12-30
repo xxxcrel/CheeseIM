@@ -4,47 +4,61 @@
 
 ## 1. 运行模式
 
-运行模式只使用一个配置键：`cheeseim.runtime.mode`。`base/common.yml` 的默认值为 `standalone`，启动入口或 profile 可以覆盖它。
+运行模式只使用一个配置键：`cheeseim.runtime.mode`。`base/common.yml` 的默认值为 `standard`，启动入口或 profile 可以覆盖它。
 
 | 模式 | 启动入口 | 队列与 Dubbo | 必需中间件 | 适用场景 |
 | --- | --- | --- | --- | --- |
-| `all-in-one` | `./gradlew :bootstrap-all:bootRun` | Chronicle + injvm | Redis、PostgreSQL | 本地联调 |
-| `standalone` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | PostgreSQL（或扩展引擎）、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
+| `standalone` | `./gradlew :posthub:bootRun` | Chronicle + injvm | Redis、PostgreSQL | 本地联调 |
+| `standard` | 各模块的 `main` 方法 | 本地默认值 + Consul/Dubbo 远程 | PostgreSQL（或扩展引擎）、Redis、Consul；Kafka 按队列配置 | 拆分模块本地联调 |
 | `cluster` | 独立模块加 `cluster` profile | Kafka + Dubbo 远程 | PostgreSQL + PgBouncer（或扩展引擎集群）、Redis Sentinel/Cluster、Kafka、Consul | 集群部署 |
 
-`application-all.yml` 显式设置 `all-in-one`；`profiles/cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
+`application-posthub.yml` 显式设置 `standalone`；`profiles/cluster.yml` 显式设置 `cluster`。不要新增 `app.runtime.*`、`app.modules.*` 或按配置导入顺序推断运行模式。
 
 ### 快捷启动
 
-在仓库根目录使用 Python 3.9+ 和 JDK 25。交互终端安装了 fzf 时，`./start.py` 先选择模式，再用 Tab 多选客户端，Enter 确认。无 fzf 时默认启动 `all-in-one` 和 `ops-center`。
+在仓库根目录使用 Python 3.9+ 和 JDK 25。交互终端安装了 fzf 时，`./start.py` 先选择模式，再用 Tab 多选客户端，Enter 确认。无 fzf 时默认启动 `standalone` 和 `ops-center`。
 
 ```bash
 ./start.py
-./start.py all-in-one --web
+./start.py standalone --web
 ./start.py standard --box --desk
 ./start.py cluster --env-file ~/.config/cheeseim/cluster.env
-./start.py all-in-one --skip-build --no-ops
+./start.py standalone --skip-build --no-ops
 ```
 
 - 所有模式默认启动 `ops-center`（HTTP 18090，管理端口 19090）。首次使用需为运维账号准备 [运维表](../distro/postgres/schema-ops.sql)。`--dry-run` 仅打印计划，`--skip-build` 复用服务端 bootJar。
-- `standard` 对应 `standalone`，启动六个独立服务，默认连接 Consul 8500、Kafka 9092。`cluster` 在当前机器各启动一个业务实例，按第 3 节配置外部依赖，通过 `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_NODES` 选择 Redis profile。脚本不负责部署中间件。
-- `all-in-one` 和 `standard` 读 `~/.config/cheeseim/local.env`，`cluster` 只读 `~/.config/cheeseim/cluster.env`。可用 `--env-file` 替换文件。每行一个 `KEY=VALUE`，不加 shell 引号，已导出的环境变量优先。凭据文件权限建议设为 `600`。
+- `standard` 启动六个独立服务，默认连接 Consul 8500、Kafka 9092。`cluster` 在当前机器各启动一个业务实例，按第 3 节配置外部依赖，通过 `REDIS_CLUSTER_NODES` 或 `REDIS_SENTINEL_NODES` 选择 Redis profile。脚本不负责部署中间件。
+- `standalone` 和 `standard` 读 `~/.config/cheeseim/local.env`，`cluster` 只读 `~/.config/cheeseim/cluster.env`。可用 `--env-file` 替换文件。每行一个 `KEY=VALUE`，不加 shell 引号，已导出的环境变量优先。凭据文件权限建议设为 `600`。
 - 本地 PostgreSQL 默认使用 `jdbc:postgresql://127.0.0.1:5432/cheese_im` 和用户 `cheeseim`。配置 `CHEESEIM_POSTGRES_PASSWORD`、`SPRING_DATA_REDIS_PASSWORD`，S3 兼容存储还需 `CHEESEIM_OBJECT_STORAGE_ENDPOINT`、`CHEESEIM_OBJECT_STORAGE_ACCESS_KEY`、`CHEESEIM_OBJECT_STORAGE_SECRET_KEY` 和已建好的 `CHEESEIM_OBJECT_STORAGE_BUCKET`（默认 `cheeseim-media`）。
 - `--web` 启动 CheeseWeb（默认 5173），`--desk` 从源码构建并启动 CheeseDesk，`--box` 在当前终端运行 CheeseBox。Web 和桌面端需要 Node.js/npm，桌面端和 TUI 需要 Go 及对应平台构建工具。
 - 服务日志位于 `logs/launcher/`。Ctrl-C 或退出 CheeseBox 会停止本次启动的进程，保留外部中间件。
 
-## 2. 本地 all-in-one
+### 旧版本升级与回滚
 
-`application-all.yml` 已内置仅限本地联调的默认密钥，也可按需通过环境变量覆盖后启动：
+| 旧 CLI | 旧 runtime.mode | 新 CLI 与 runtime.mode | 业务入口 |
+| --- | --- | --- | --- |
+| all-in-one | all-in-one | standalone | posthub |
+| standard（曾接受 standalone 别名） | standalone | standard | 六服务 |
+| cluster | cluster | cluster | 六服务，激活 cluster profile |
+
+1. 保存旧版本、环境文件、启动参数和服务定义。停旧进程前先排空本地队列。旧拆分部署须同时检查启动脚本、JVM 参数、`CHEESEIM_RUNTIME_MODE` 和外置 YAML，改为 `standard` 或移除显式覆盖。旧 CLI 别名 `standalone` 现在会启动单 JVM。
+2. 停旧进程，配套替换二进制、配置与脚本。聚合入口由 `bootstrap-all` 改为 `posthub`，外置 `application-all.yml` 改为 `application-posthub.yml`，远程 Dubbo 导入改为 `shared/dubbo-standard.yml`。重新构建 JAR 和 AOT 缓存。先核对 dry-run 进程清单，再启动并检查模式、探针、队列和注册信息。
+3. 回滚时先停止新进程，恢复旧制品、启动命令和同版配置，再按旧矩阵启动。不要用新模式值启动旧制品。
+
+直接运行独立服务且未配置队列时，自动装配默认选择 Chronicle。`./start.py standard` 默认设置 Kafka，可用 `CHEESEIM_QUEUE_TYPE` 覆盖。cluster 必须同时激活对应 profile，单独指定模式不会加载集群配置。
+
+## 2. 本地 standalone
+
+`application-posthub.yml` 已内置仅限本地联调的默认密钥，也可按需通过环境变量覆盖后启动：
 
 ```bash
 export CHEESEIM_TOKEN_SECRET='replace-with-a-secret-of-at-least-32-characters'
 export CHEESEIM_SERVER_API_SECRET='replace-with-a-s2s-secret-of-at-least-32-characters'
 cd server
-./gradlew :bootstrap-all:bootRun
+./gradlew :posthub:bootRun
 ```
 
-默认暴露 HTTP `18079`、WebSocket `5147`（`/ws`）、TCP `5148` 与内网直推 `5149`，管理端口 `19079` 承载 Actuator 与 `/ops/**` 运维接口。Dubbo 使用 injvm，不开放网络端口。离线推送维护任务由 `cheeseim.push.scheduled-tasks.enabled` 显式控制，all-in-one 默认启用。
+默认暴露 HTTP `18079`、WebSocket `5147`（`/ws`）、TCP `5148` 与内网直推 `5149`，管理端口 `19079` 承载 Actuator 与 `/ops/**` 运维接口。Dubbo 使用 injvm，不开放网络端口。离线推送维护任务由 `cheeseim.push.scheduled-tasks.enabled` 显式控制，standalone 默认启用。
 
 ### 2.1 运维控制面（`ops-center` + `CheeseOps`）
 
@@ -115,7 +129,7 @@ replica reassignment 或 `kafka-configs` migration，不能由业务 Pod 自动�
 ## 5. 服务镜像
 
 `server/Dockerfile` 是六个生产服务的统一镜像入口，只允许
-`postdesk/postbook/postdepot/postoffice/postman/postmaster`，明确拒绝把 all-in-one 或 ops-cli
+`postdesk/postbook/postdepot/postoffice/postman/postmaster`，明确拒绝把 posthub 或 ops-cli
 误发布为常驻业务服务。
 
 离线推送使用镜像 `cheeseim/postman` 和 Secret `cheeseim-postman-secrets`。管理端口、消费总尝试次数和重试间隔分别由
@@ -146,7 +160,7 @@ Spring Boot fat jar 在构建阶段拆成 dependency/loader/application 层，�
 
 | 模块 | HTTP/长连接端口 | Dubbo 端口 |
 | --- | --- | --- |
-| all-in-one | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
+| standalone | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
 | postdesk | HTTP 18079 / management 19079 | consumer only |
 | postbook | HTTP 18085 / management 19085 | 20885 |
 | postdepot | HTTP 18086 / management 19086 | 20886 |

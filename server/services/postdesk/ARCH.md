@@ -9,7 +9,7 @@
 `ApiServerConsumerConfiguration` 集中提供 common-api 契约的唯一 `ReferenceBean`（含 `UserSecurityService`、`GroupMembershipCommandService`、`MessageSender`、`KickoffCommandService` 等），
 Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `check=false`，
 全部契约统一设置 `retries=0`（防止重连风暴下超时 3x 放大打满 Tomcat 线程），高扇出只读契约额外配置 `actives=100` 并发上限。
-引用标记 Primary，使 all-in-one 中 HTTP 入口也消费同一配置代理；injvm/远程选择由部署配置决定。
+引用标记 Primary，使 standalone 中 HTTP 入口也消费同一配置代理；injvm/远程选择由部署配置决定。
 `ApiServerConsumerContextTest` 启动真实 consumer-only Spring/Dubbo MVC context，
 检查依赖代理、引用唯一性、无 provider 和写重试配置；注册中心/预连接关闭，Redis IO 使用 mock。
 

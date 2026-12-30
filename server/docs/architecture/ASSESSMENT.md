@@ -10,6 +10,8 @@
 
 ## 一、六服务拓扑与职责边界
 
+`standalone` 由 `posthub` 在单 JVM 内装配六服务，使用 Chronicle 和 Dubbo injvm。`standard` 与 `cluster` 复用六个独立入口，使用远程 Dubbo 和 Consul。后者激活 cluster profile，副本数由部署决定。ops-center 与 ops-cli 独立运行。
+
 ```mermaid
 flowchart LR
     Client["Client (TCP/WS/HTTP)"] -->|HTTP JSON| API["postdesk\n前台柜台 / 鉴权 / 限流"]
@@ -124,7 +126,7 @@ flowchart LR
 | Redis Cluster | 约 12–18 GB 活跃内存（`uc:s:<userId>:<conversationId>` 单 HASH 仅含 `r`/`d` + `conv:pubState`/路由；单消息零临时 `idem:*` 键） | 建议 32–64 GB 级 Redis Cluster（全仓零 `CROSSSLOT`） |
 | 数据库与代理 | 日增 5,000 万条消息 / 月增 15 亿行 | PostgreSQL 前置 PgBouncer Transaction Pooling + 32 路分区或 Citus（见 [STORAGE.md](STORAGE.md)） |
 
-**实测边界**：Linux Epoll 环境下的 **5w / 10w** `bootstrap-all` 单机基线已登记，**5w → 10w → 20w → 30w → 50w** `standalone` / `cluster` 阶梯及完整复杂业务混合场景待实测，详见 [BENCHMARKS.md](BENCHMARKS.md) 与 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
+**实测边界**：Linux Epoll 环境下的 **5w / 10w** `bootstrap-all` 单机基线已登记，**5w → 10w → 20w → 30w → 50w** `standard` / `cluster` 阶梯及完整复杂业务混合场景待实测，详见 [BENCHMARKS.md](BENCHMARKS.md) 与 [CAPACITY_PLAN.md](../../perf/CAPACITY_PLAN.md)。
 
 ### 热路径资源预算基线
 

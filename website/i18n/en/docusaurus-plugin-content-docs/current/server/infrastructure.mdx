@@ -15,8 +15,8 @@ description: Queue adapter runtime (Kafka / Chronicle), poison-message isolation
 
 | Engine | Runtime Mode | Use Case & Characteristics |
 | --- | --- | --- |
-| **Chronicle Queue** | `all-in-one` | Zero external broker dependencies with local memory-mapped persistent logs; ideal for local integration and standalone testing |
-| **Apache Kafka** | `cluster` / `standalone` | Production-grade high-throughput distributed queue using `CooperativeStickyAssignor` to minimize rebalance pauses, with idempotent Producer + `acks=all` + `lz4` compression enabled by default |
+| **Chronicle Queue** | `standalone` | Zero external broker dependencies with local memory-mapped persistent logs; ideal for local integration and standard testing |
+| **Apache Kafka** | `cluster` / `standard` | Production-grade high-throughput distributed queue using `CooperativeStickyAssignor` to minimize rebalance pauses, with idempotent Producer + `acks=all` + `lz4` compression enabled by default |
 
 ### Key Resilience Mechanisms
 

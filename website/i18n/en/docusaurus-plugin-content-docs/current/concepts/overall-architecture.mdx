@@ -41,7 +41,7 @@ flowchart LR
 
 ## Queues, routes, and durable state
 
-- Cluster deployments use Kafka for `INGRESS`, `GROUP_FANOUT`, and `OFFLINE_PUSH`; local all-in-one uses Chronicle. Queues decouple work and are not the durable source of truth for message history.
+- Cluster deployments use Kafka for `INGRESS`, `GROUP_FANOUT`, and `OFFLINE_PUSH`; local standalone uses Chronicle. Queues decouple work and are not the durable source of truth for message history.
 - `postmaster` reads online routes directly from Redis and sends framed pushes by gateway. Connection-level delivery deduplication is maintained in bounded process-local state in `postoffice`.
 - Normal groups use paged write fanout, while super groups use read fanout with `SEQ_NUDGE` hints.
 - Read paths compute unread from conversation publication watermark and `readSeq`.
@@ -50,6 +50,6 @@ flowchart LR
 
 ## Deployment and storage
 
-The six services can run independently or be assembled in one JVM by `bootstrap-all`. PostgreSQL is the production relational store; business and history databases can be configured separately. Media bytes live in S3-compatible or local object storage, and large files are not proxied through the HTTP API.
+The six services can run independently or be assembled in one JVM by `posthub`. PostgreSQL is the production relational store; business and history databases can be configured separately. Media bytes live in S3-compatible or local object storage, and large files are not proxied through the HTTP API.
 
 Related pages: [Server Overview](/docs/server/overview) · [Message Lifecycle](/docs/concepts/message-lifecycle) · [Storage Architecture](/docs/concepts/storage-architecture)

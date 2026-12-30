@@ -11,8 +11,8 @@ SUITE="${2:-T0}"
 TCP_ADDR="${TCP_ADDR:-127.0.0.1:5148}"
 LOCAL_IPS="${LOCAL_IPS:-}"
 
-if [[ "${MODE}" != "all-in-one" && "${MODE}" != "microservices" ]]; then
-  echo "用法: $0 <all-in-one|microservices> <T0|T1|T2|T3|all>" >&2
+if [[ "${MODE}" != "standalone" && "${MODE}" != "cluster" ]]; then
+  echo "用法: $0 <standalone|cluster> <T0|T1|T2|T3|all>" >&2
   exit 2
 fi
 
@@ -28,9 +28,9 @@ snapshot_prometheus() {
   local out_dir="$1"
   local phase="$2"
   mkdir -p "${out_dir}"
-  if [[ "${MODE}" == "all-in-one" ]]; then
+  if [[ "${MODE}" == "standalone" ]]; then
     curl -fsS --max-time 5 "http://127.0.0.1:19079/actuator/prometheus" \
-      > "${out_dir}/prom-${phase}-all-in-one.txt" 2>/dev/null || true
+      > "${out_dir}/prom-${phase}-standalone.txt" 2>/dev/null || true
   else
     local spec svc port
     for spec in "postoffice:19080" "postmaster:19081" "postman:19082" "postbook:19085" "postdepot:19086" "postdesk:19079"; do

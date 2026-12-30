@@ -1,7 +1,7 @@
 # 全局基线配置（所有进程共享的运行时、优雅停机、Redis、Actuator 与 Dubbo 公共约定）
 cheeseim:
   runtime:
-    mode: standalone
+    mode: standard
   queue:
     consumer:
       # max-attempts 包含首次调用；需确保总退避跨度大于直推熔断恢复窗口，避免瞬态抖动直接落入 DLT。

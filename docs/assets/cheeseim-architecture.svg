@@ -140,7 +140,7 @@
 
   <!-- 左侧底部：部署形态 -->
   <rect class="client-sub" x="40" y="632" width="180" height="46" rx="8"/>
-  <text class="mode-tag mono" x="52" y="651">all-in-one</text>
+  <text class="mode-tag mono" x="52" y="651">standalone</text>
   <text class="small" x="52" y="668">单 JVM · Chronicle · injvm</text>
 
   <rect class="client-sub" x="40" y="688" width="180" height="46" rx="8"/>

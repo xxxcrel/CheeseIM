@@ -1,4 +1,4 @@
-# 无状态 HS256 IM Token 配置切片（仅由 postdesk、postoffice 与 all-in-one 导入，绑定 ImTokenProperties）
+# 无状态 HS256 IM Token 配置切片（仅由 postdesk、postoffice 与 standalone 导入，绑定 ImTokenProperties）
 cheeseim:
   auth:
     token:

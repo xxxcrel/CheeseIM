@@ -23,7 +23,7 @@
 
 | 编号 | 维度 | 决策 |
 | --- | --- | --- |
-| D1 | 注册与配置下发 | 复用现有 Consul（`cheeseim-node` 存活目录 + KV 动态配置）；`all-in-one` 模式无 Consul 时支持本地直连降级 |
+| D1 | 注册与配置下发 | 复用现有 Consul（`cheeseim-node` 存活目录 + KV 动态配置）；`standalone` 模式无 Consul 时支持本地直连降级 |
 | D2 | 安全与权限基线 | 内网/回环网络边界防护，不设账号登录、TOTP、审批流与 HMAC 签名；Controller 层保留 `@RequiresCapability` 切面（默认全放行）并透传 `X-Ops-Operator` 记录审计 |
 | D3 | 运维持久化 | 仅支持 `CHEESEIM_STORAGE_TYPE=postgres`，复用业务同库 `DataSource` 下的独立 `cheeseim_ops` schema（4 张表），采用 Spring `JdbcClient` 手写标准 SQL，不走 jOOQ 代码生成 |
 | D4 | DLT 内核复用 | 直接复用已位于 `common-core` 的 `DltOperations` 与 `infra-queue` 的 `KafkaDltOperations`（不新建 `:ops-kernel` 模块）；`im_dlt_redrive_audit` 保留在业务存储中，维持 `ops-cli` 多存储应急独立性 |
@@ -55,7 +55,7 @@ flowchart TB
     ORCH --> KAFKA["Kafka AdminClient + DltOperations"]
     API --> PROM["Prometheus HTTP API"]
 
-    subgraph NODE["7 类业务服务 / bootstrap-all (127.0.0.1:19079..19086)"]
+    subgraph NODE["7 类业务服务 / posthub (127.0.0.1:19079..19086)"]
         AGENT["ops-agent (/ops/**)"]
         LC["LifecycleController"]
         QLC["QueueListenerControl"]
@@ -78,7 +78,7 @@ flowchart TB
 
 ---
 
-## 三、模块划分、分层对齐与 `all-in-one` 能力矩阵
+## 三、模块划分、分层对齐与 `standalone` 能力矩阵
 
 ### 3.1 模块矩阵与契约集中
 
@@ -88,7 +88,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | `common-core`（扩展） | `server/common/common-core` | `com.cheeseocean.im.common.core` | 下沉 `NodeIdentityProvider`；扩展 `Subscription` 与 `QueueListenerControl`；定义 `DrainParticipant`、`DiagnosticsProvider`、`@RuntimeTunable` / `RuntimeConfigRegistry`、`MessageContentFilter` port（复用既有 `DltOperations`） |
 | `ops-api` | `server/common/ops-api` | `com.cheeseocean.im.common.ops` | 仅定义 `ops-agent` 与 `ops-center` 之间的 HTTP wire DTO 与请求头常量 |
-| `ops-agent` | `server/infra/ops-agent` | `com.cheeseocean.im.infra.ops` | 业务节点内嵌代理：管理子上下文 `/ops/**` 控制器、`LifecycleController`、Consul 静态目录注册与 KV 监听；被 6 个服务与 `bootstrap-all` 以 `runtimeOnly` 引入 |
+| `ops-agent` | `server/infra/ops-agent` | `com.cheeseocean.im.infra.ops` | 业务节点内嵌代理：管理子上下文 `/ops/**` 控制器、`LifecycleController`、Consul 静态目录注册与 KV 监听；被 6 个服务与 `posthub` 以 `runtimeOnly` 引入 |
 | `ops-center` | `server/runtime/ops-center` | `com.cheeseocean.im.opscenter` | 单实例运维控制面后端（`JdbcClient` 访问 `cheeseim_ops`，委托 `DltOperations` 执行 DLT 查询/单条重放） |
 | `CheeseOps` | `apps/CheeseOps` | `@cheeseim/ops`（前端私有包） | React 19 + TypeScript + Vite 运维控制台前端，复用 `apps/shared/cheese-ui` |
 
@@ -100,7 +100,7 @@ ops-agent    → compile: common-api, common-core, ops-api
 ops-cli      → 保持不变（compile: common-api, common-core, config | runtimeOnly: infra-queue, storage-postgres）
 ops-center   → compile: common-api, common-core, ops-api, config | runtimeOnly: infra-queue, storage-postgres
 6 个业务服务  → compile: common-api, common-core（不变） | runtimeOnly: 追加 ops-agent
-bootstrap-all→ runtimeOnly: 追加 ops-agent
+posthub→ runtimeOnly: 追加 ops-agent
 ```
 
 - `server/build.gradle` 门禁同步更新：
@@ -108,11 +108,11 @@ bootstrap-all→ runtimeOnly: 追加 ops-agent
   - `moduleRootPackages` 登记 `'common/ops-api': 'com.cheeseocean.im.common.ops'`、`'infra/ops-agent': 'com.cheeseocean.im.infra.ops'`、`'runtime/ops-center': 'com.cheeseocean.im.opscenter'`（与既有 `'runtime/ops-cli': 'com.cheeseocean.im.ops'` 互不构成父子包冲突）；
   - `CommonLoggers` 新增 `OPS` logger 并在 `logback-spring.xml` 配置独立文件分流。
 
-### 3.3 部署形态能力矩阵（兼容 `all-in-one` 主开发路径）
+### 3.3 部署形态能力矩阵（兼容 `standalone` 主开发路径）
 
-| 运维能力 | `all-in-one`（单 JVM + Chronicle + injvm） | `standalone` / `cluster`（多进程 + Consul + Kafka） |
+| 运维能力 | `standalone`（单 JVM + Chronicle + injvm） | `standard` / `cluster`（多进程 + Consul + Kafka） |
 | --- | --- | --- |
-| 节点发现 | `ops-center` 通过静态配置直连本地 `all-in-one` 管理端口（不连 Consul） | 从 Consul `cheeseim-node` 目录动态发现 7 类服务实例 |
+| 节点发现 | `ops-center` 通过静态配置直连本地 `standalone` 管理端口（不连 Consul） | 从 Consul `cheeseim-node` 目录动态发现 7 类服务实例 |
 | `/ops/node`、诊断、状态驱逐、日志调级 | 完整支持 | 完整支持 |
 | 动态配置与过滤规则 | `ops-center` 直推 `PUT /ops/runtime-config/local` 内存生效（重启回退 yaml） | 写 PG 版本表 + Consul KV，节点 Blocking Query 收敛 |
 | 队列消费 `pause` / `resume` / `inFlight` | 支持（`ChronicleQueueAdapter` worker 暂停拉取并统计在途数） | 支持（Spring Kafka Container `pause/resume` + Static Membership） |
@@ -125,7 +125,7 @@ bootstrap-all→ runtimeOnly: 追加 ops-agent
 
 ### 4.1 节点身份与 `OpsModuleEnum` 显式映射
 
-各服务实际 `spring.application.name` 形如 `cheese-im-postoffice`、`cheese-im-all-in-one`，禁止直接将其截取或原样充当模块标识。在 `common-api/enums` 新增 `OpsModuleEnum`（含 `code` / `moduleKey` / `applicationName` / `defaultManagementPort` / `desc` 及 `fromCode`、`fromApplicationName`）：
+各服务实际 `spring.application.name` 形如 `cheese-im-postoffice`、`cheese-im-posthub`，禁止直接将其截取或原样充当模块标识。在 `common-api/enums` 新增 `OpsModuleEnum`（含 `code` / `moduleKey` / `applicationName` / `defaultManagementPort` / `desc` 及 `fromCode`、`fromApplicationName`）：
 
 | 枚举项 | `code` | `moduleKey` | `spring.application.name` | 默认管理端口 |
 | --- | --- | --- | --- | --- |
@@ -135,7 +135,7 @@ bootstrap-all→ runtimeOnly: 追加 ops-agent
 | `POSTMAN` | 4 | `postman` | `cheese-im-postman` | `19082` |
 | `POSTBOOK` | 6 | `postbook` | `cheese-im-postbook` | `19085` |
 | `POSTDEPOT` | 7 | `postdepot` | `cheese-im-postdepot` | `19086` |
-| `ALL_IN_ONE` | 8 | `all` | `cheese-im-all-in-one` | `19079`（单机开发） |
+| `POSTHUB` | 8 | `all` | `cheese-im-posthub` | `19079`（单机开发） |
 
 > 注：端口 `19084` 未分配，文档与脚本严格按上表枚举端口映射，不写连续区间循环。
 
@@ -181,8 +181,8 @@ stateDiagram-v2
 | `GET` | `/ops/queue/listeners` | `queue.view` | 列出本进程全部 `@QueueListener` 的 `listenerId`、topic、后端类型、`paused`、`inFlight` |
 | `PUT` | `/ops/queue/listeners/{id}/state` | `queue.pause` | 幂等设置指定 listener 状态：`{"paused": true}` 或 `{"paused": false}` |
 | `GET` | `/ops/runtime-config` | `runtime.view` | 返回本节点 `@RuntimeTunable` schema 元数据、当前生效快照、版本号与最近一次校验错误 |
-| `PUT` | `/ops/runtime-config/local` | `runtime.publish` | 仅 `all-in-one` 无 Consul 模式启用：直接推送并校验应用配置/过滤快照 |
-| `GET` | `/ops/connections/summary` | `node.view` | 仅 `postoffice` / `all-in-one` 实现：返回本节点在线连接数、本节点去重用户数及按平台/传输协议（TCP/WS）聚合分布 |
+| `PUT` | `/ops/runtime-config/local` | `runtime.publish` | 仅 `standalone` 无 Consul 模式启用：直接推送并校验应用配置/过滤快照 |
+| `GET` | `/ops/connections/summary` | `node.view` | 仅 `postoffice` / `standalone` 实现：返回本节点在线连接数、本节点去重用户数及按平台/传输协议（TCP/WS）聚合分布 |
 | `GET` | `/ops/diagnostics/{subject}` | `diag.view` | 执行本节点只读 `DiagnosticsProvider`（`users/{id}`、`conversations/{id}`、`messages/{id}`） |
 | `POST` | `/ops/state/evict` | `state.repair` | 幂等精准失效单用户/单群/单会话 `CacheRegion` |
 | `PUT` | `/ops/log-level` | `runtime.log` | 幂等设置指定 logger 临时级别，强制携带 `ttlSeconds`（`60..3600`），节点本地定时自动回滚 |
@@ -222,7 +222,7 @@ public interface Subscription {
   2. `pause()` / `resume()` 委托 `ConcurrentMessageListenerContainer.pause()` / `resume()`（后台继续 `poll(0)` 维持心跳，不触发重平衡）；注意 `max.poll.interval.ms`（默认 `300s`）必须显著大于单批最长耗时预算（`30s`）。
   3. **开启 Static Membership**：当运行于非随机固定 `nodeId` 时，自动注入 `ConsumerConfig.GROUP_INSTANCE_ID_CONFIG = nodeId`，配合既有 `CooperativeStickyAssignor`，节点快速重启在 `session.timeout.ms` 内不触发整组分区重平衡。
 - **Chronicle 实现要点（`ChronicleQueueAdapter`）**：
-  worker 线程在读取下一条 `DocumentContext` 前检查 `AtomicBoolean paused`，暂停时 `LockSupport.parkNanos(50ms)`，执行 `handler` 期间递增 `inFlight`，使 `all-in-one` 联调环境具备一致的消费暂停与排空行为。
+  worker 线程在读取下一条 `DocumentContext` 前检查 `AtomicBoolean paused`，暂停时 `LockSupport.parkNanos(50ms)`，执行 `handler` 期间递增 `inFlight`，使 `standalone` 联调环境具备一致的消费暂停与排空行为。
 
 ### 5.2 `LifecycleController` 显式停机编排顺序
 
@@ -579,7 +579,7 @@ CREATE TABLE IF NOT EXISTS cheeseim_ops.ops_filter_rule_version (
 
 | 阶段 | 交付范围 | 验收硬指标 |
 | --- | --- | --- |
-| **P0 底座与只读总览** | `OpsModuleEnum`；`NodeIdentityProvider` 下沉（带随机熵防冲突）；`ops-api` 与 `ops-agent`（`/ops/node`、带 TTL 动态日志级别、Consul `liveness` 静态注册、`all-in-one` 直连兼容）；`ops-center`（回环绑定、`schema-ops.sql` 审计表与版本表、复用 `DltOperations` 列表查询）；`apps/CheeseOps` 节点与连接总览壳；CI 增加 Java/Go/TS Proto 生成物同步校验 | 7 类服务与 `all-in-one` 在节点列表可见；同机起多个同类实例 `nodeId` 不冲突；Redis 短暂断连不触发 Consul 注销；`ops-center` 停机对业务零影响；`./gradlew check` 全绿 |
+| **P0 底座与只读总览** | `OpsModuleEnum`；`NodeIdentityProvider` 下沉（带随机熵防冲突）；`ops-api` 与 `ops-agent`（`/ops/node`、带 TTL 动态日志级别、Consul `liveness` 静态注册、`standalone` 直连兼容）；`ops-center`（回环绑定、`schema-ops.sql` 审计表与版本表、复用 `DltOperations` 列表查询）；`apps/CheeseOps` 节点与连接总览壳；CI 增加 Java/Go/TS Proto 生成物同步校验 | 7 类服务与 `standalone` 在节点列表可见；同机起多个同类实例 `nodeId` 不冲突；Redis 短暂断连不触发 Consul 注销；`ops-center` 停机对业务零影响；`./gradlew check` 全绿 |
 | **P1 生命周期与无损排空** | 扩展 `Subscription`（`pause`/`resume`/`inFlight`/`awaitInFlight`）与 `QueueListenerControl`（Kafka + Chronicle 双实现、Kafka Static Membership）；`LifecycleController`（`phase = MAX_VALUE - 50` 内部显式 8 步编排）；`SERVER_GOAWAY(38)`（`deadline_in_ms`）、同设备重连静默替换、排空期 `:5149` 返回 `REJECTED` 触发重查路由及五端重连实现 | Spring Context 停机顺序集成测试通过；暂停 listener 不触发 Kafka Rebalance；连接压测下触发排空，`≥ 95%` 连接在窗口内平滑迁移且消息零丢失、客户端零误清 Token |
 | **P2 动态配置与内容过滤** | `@RuntimeTunable` 注解与反射 Schema 导出（接入多端登录/互踢下线策略、撤回窗口、富媒体限额、离线推送通道与舱壁、两级限流、应急降级等六组核心配置）；PG `PUBLISHING -> PUBLISHED / FAILED` 三态发布与启动对账；`MessageSendPipeline` AC 自动机 + RE2J（`≤ 200` 条）过滤引擎（`BLOCK` 释放 inbox、`MARK` 有界异步流）；单 Consul KV（`≤ 256KB`）规则下发 | 先写审计再执行 100% 覆盖；多端互踢策略与限流等配置变更 `60s` 内全节点收敛且支持一键回滚；`ops-center` 崩溃重启后自动完成未决版本对账；1 万条关键词下 1KB 文本匹配 `P99 < 200µs` 且同步路径零远程 I/O |
 | **P3 链路观测、诊断与状态修复** | 消息编排、事务与投递分段 `nanoTime`/时间戳 Micrometer Histogram 埋点；`:5149` 直推帧透传 `gatewayRecvAtMs` 计算 `e2e_online_approx`；Prometheus Recording/Alert Rules 与 Grafana 业务/链路大盘；Kafka Lag + `inFlight` + Writer `oldest_age` 同屏视图；Web 单条受控 DLT redrive；6 服务只读 `DiagnosticsProvider`、按需单消息轨迹、单实体缓存失效；复用 Go SDK 拨测脚本 | 注入单跳慢故障（PG 慢写 / 单网关阻塞 / 队列暂停）后可在分段耗时面板准确定位到具体 `stage`；单用户/会话/消息诊断零明文泄漏；清空热状态后历史上界不回退 |

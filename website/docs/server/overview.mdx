@@ -69,7 +69,7 @@ description: CheeseIM Java 服务端六个服务、共享契约、基础设施�
 
 - **[基础设施层（infra-queue / infra-state）](/docs/server/infrastructure)**：Kafka / Chronicle 队列运行时、毒消息精准隔离、Redis Cluster 零 `CROSSSLOT` 批执行与单飞缓存。
 - **[存储层（storage-* / object-storage-*）](/docs/server/storage)**：`storage-jdbc` + `storage-postgres`（PostgreSQL 主实现）以及 `object-storage-s3` / `object-storage-local` 对象存储适配器。
-- **[运行与运维入口（bootstrap-all / ops-cli）](/docs/server/runtime)**：单 JVM 全量联调入口与 Kafka `.DLT` 运维查询/重放工具。
+- **[运行与运维入口（posthub / ops-cli）](/docs/server/runtime)**：单 JVM 全量联调入口与 Kafka `.DLT` 运维查询/重放工具。
 
 ## 常用构建与验证命令
 

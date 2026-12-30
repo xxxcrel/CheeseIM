@@ -1,4 +1,4 @@
-# postdesk 领域参数（不含进程级端口/应用名/探针，可安全并入 all-in-one）
+# postdesk 领域参数（不含进程级端口/应用名/探针，可安全并入 standalone）
 server:
   tomcat:
     threads:

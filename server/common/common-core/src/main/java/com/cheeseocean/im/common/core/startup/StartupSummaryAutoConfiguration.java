@@ -12,7 +12,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 
 /**
- * 进程启动摘要自动装配，统一覆盖单模块部署与 {@code all-in-one} 聚合启动场景。
+ * 进程启动摘要自动装配，统一覆盖单模块部署与 {@code standalone} 聚合启动场景。
  *
  * @author xxxcrel
  */

@@ -1,4 +1,4 @@
-# Linux TCP 压测套件手册（`bootstrap-all` / `standalone` / `cluster`）
+# Linux TCP 压测套件手册（`posthub` / `standard` / `cluster`）
 
 > 目标：在 Linux Epoll 环境下基于零外部依赖 Go TCP 压测器（`server/perf/tcp-loadgen/`）执行长连接（`:5148`）建连、心跳、单聊送达、普通群写扩散（零群送达 + 前台已读）、超级群读扩散与混合负载压测，配合 PostgreSQL 双向守恒核账。
 
@@ -9,10 +9,10 @@
 - `server/perf/tcp-loadgen/` — 零外部依赖 Go TCP 压测器（严格对齐 `TcpEnvelopeCodecSupport` 32 字节帧头、16B `requestId`、Protobuf wire 与 `ImTokenService` HS256 离线签发，内置同机 E2E 延迟统计）。
 - `server/perf/tcp-1w/common.env` — 双模式共享环境变量与 JDK 25 自动探测。
 - `server/perf/tcp-1w/01-wsl-tune.sh` — Linux 内核 `sysctl` 调优与环境体检脚本。
-- `server/perf/tcp-1w/02-start-all-in-one.sh` — 模式 A（`bootstrap-all`）构建/启停脚本。
+- `server/perf/tcp-1w/02-start-standalone.sh` — 模式 A（`posthub`）构建/启停脚本。
 - `server/perf/tcp-1w/03-start-microservices.sh` — 模式 B（6 微服务）构建/顺序启停脚本。
 - `server/perf/tcp-1w/04-run-suite.sh` — 一键执行 `T0/T1/T2/T3`，自动抓取 Prometheus 快照、系统资源采样与落库守恒核对。
-- `server/perf/tcp-1w/05-run-all-in-one-benchmark.sh` — 面向 `bootstrap-all` 的端到端压测编排脚本（直连已运行或按需拉起的 PostgreSQL / Redis，创建隔离库并执行 `s0` 回归、`5w` 基线、`10w` 单机摸顶，自动计算 Redis 命令预算、抓 `jstack` 与生成 Markdown 报告；机器专属路径与凭据可放于 Git 忽略的 `server/perf/tcp-1w/local.env`）。
+- `server/perf/tcp-1w/05-run-standalone-benchmark.sh` — 面向 `posthub` 的端到端压测编排脚本（直连已运行或按需拉起的 PostgreSQL / Redis，创建隔离库并执行 `s0` 回归、`5w` 基线、`10w` 单机摸顶，自动计算 Redis 命令预算、抓 `jstack` 与生成 Markdown 报告；机器专属路径与凭据可放于 Git 忽略的 `server/perf/tcp-1w/local.env`）。
 
 ## 2. 压测前准备
 
@@ -51,19 +51,19 @@ cd server/perf/tcp-loadgen && go test -v ./...
 
 ## 3. 执行对比压测
 
-### 模式 A：`bootstrap-all`（单 JVM）
+### 模式 A：`posthub`（单 JVM）
 
 ```bash
 ulimit -n 65536
-bash server/perf/tcp-1w/02-start-all-in-one.sh start
+bash server/perf/tcp-1w/02-start-standalone.sh start
 
 # 依次跑 T0(20连冒烟) -> T1(1w心跳) -> T2(1w+500msg/s) -> T3(1w阶梯500..2000msg/s)
-bash server/perf/tcp-1w/04-run-suite.sh all-in-one T0
-bash server/perf/tcp-1w/04-run-suite.sh all-in-one T1
-bash server/perf/tcp-1w/04-run-suite.sh all-in-one T2
-bash server/perf/tcp-1w/04-run-suite.sh all-in-one T3
+bash server/perf/tcp-1w/04-run-suite.sh standalone T0
+bash server/perf/tcp-1w/04-run-suite.sh standalone T1
+bash server/perf/tcp-1w/04-run-suite.sh standalone T2
+bash server/perf/tcp-1w/04-run-suite.sh standalone T3
 
-bash server/perf/tcp-1w/02-start-all-in-one.sh stop
+bash server/perf/tcp-1w/02-start-standalone.sh stop
 ```
 
 ### 模式 B：微服务（6 独立 JVM）
@@ -75,10 +75,10 @@ ulimit -n 65536
 bash server/perf/tcp-1w/03-start-microservices.sh start
 bash server/perf/tcp-1w/03-start-microservices.sh status
 
-bash server/perf/tcp-1w/04-run-suite.sh microservices T0
-bash server/perf/tcp-1w/04-run-suite.sh microservices T1
-bash server/perf/tcp-1w/04-run-suite.sh microservices T2
-bash server/perf/tcp-1w/04-run-suite.sh microservices T3
+bash server/perf/tcp-1w/04-run-suite.sh cluster T0
+bash server/perf/tcp-1w/04-run-suite.sh cluster T1
+bash server/perf/tcp-1w/04-run-suite.sh cluster T2
+bash server/perf/tcp-1w/04-run-suite.sh cluster T3
 
 bash server/perf/tcp-1w/03-start-microservices.sh stop
 ```
@@ -94,4 +94,4 @@ bash server/perf/tcp-1w/03-start-microservices.sh stop
 - `sys-sample.log` — 每 5s 的 `ss -s`、内存与进程 CPU/RSS 曲线。
 - `storage-conservation.txt` 记录持久消息核账。`verify-postgres.sh` 用 `psql` 与 `jq` 对照历史、消息映射及用户会话同步点。单聊核对 `delivered_seq` 聚合进度，群聊核对正送达水位行数为零及已读边界。逐设备实收需对照压测器收件记录。
 
-扩展至 5w / 10w 时，通过 `--local-ips`（或 `LOCAL_IPS="127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5"`）启用多源 IP 绑定；20w / 30w / 50w 集群阶梯需采用多压测机分布式拉起并按 [CAPACITY_PLAN.md](../CAPACITY_PLAN.md) 合并稳态核账，禁止在 `bootstrap-all` 或 `standalone` 形态强压超过 10w 单网关上限。
+扩展至 5w / 10w 时，通过 `--local-ips`（或 `LOCAL_IPS="127.0.0.2,127.0.0.3,127.0.0.4,127.0.0.5"`）启用多源 IP 绑定；20w / 30w / 50w 集群阶梯需采用多压测机分布式拉起并按 [CAPACITY_PLAN.md](../CAPACITY_PLAN.md) 合并稳态核账，禁止在 `posthub` 或 `standard` 形态强压超过 10w 单网关上限。

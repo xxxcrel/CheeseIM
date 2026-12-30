@@ -4,7 +4,7 @@ spring:
       - classpath:base/common.yml
       - classpath:base/storage.yml
       - classpath:base/object-storage.yml
-      - classpath:shared/dubbo-standalone.yml
+      - classpath:shared/dubbo-standard.yml
       - classpath:shared/attachment-token.yml
       - classpath:modules/postdepot.yml
       - classpath:profiles/cluster.yml

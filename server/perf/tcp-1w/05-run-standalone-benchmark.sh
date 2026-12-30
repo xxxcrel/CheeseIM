@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CheeseIM bootstrap-all (all-in-one) 完整压测编排脚本。
+# CheeseIM posthub (standalone) 完整压测编排脚本。
 # 对齐 server/docs/architecture/BENCHMARKS.md 与 server/perf/CAPACITY_PLAN.md：
 #   - s0  : 冒烟 + 预热 + 热路径 Redis 命令预算 + §20.3–20.5 同口径回归 (S0/G4_r10/G4_r30/G5_15/G5_20/G5_rampdown/G7_2k/R1)
 #   - 5w  : S1 5w 连接基线 (L1_5w / L2_5w / L3_5w / L4_5w / L5_5w / C_5w)
@@ -7,13 +7,13 @@
 #   - all : 顺序执行 s0 -> 5w -> 10w 并汇总 Markdown 报告。
 #
 # 用法：
-#   bash server/perf/tcp-1w/05-run-all-in-one-benchmark.sh <s0|5w|10w|all> [case_filter]
+#   bash server/perf/tcp-1w/05-run-standalone-benchmark.sh <s0|5w|10w|all> [case_filter]
 # 可选环境变量（机器专属覆盖可放在 git-ignored 的 server/perf/tcp-1w/local.env，或由 BENCH_LOCAL_ENV 指定）：
 #   BENCH_LOCAL_ENV=...               自定义本机覆盖文件（默认加载同目录 local.env）
 #   BENCH_DB_NAME=cheese_im_bench_xxx 隔离测试库名（默认按时间戳自动新建）
 #   BENCH_AUTO_MW=false               是否自动拉起本机 PG/Redis（默认 false，直连已启动实例；
 #                                     为 true 时需通过环境/local.env 提供 PG_BIN_DIR/PG_DATA_DIR/PG_LOG_FILE/REDIS_BIN_DIR）
-#   BENCH_STOP_ON_EXIT=true           结束后是否停止 bootstrap-all（默认 true）
+#   BENCH_STOP_ON_EXIT=true           结束后是否停止 posthub（默认 true）
 #   BENCH_MEM_ABORT_MB=3072           宿主机 MemAvailable 强制中止线（MiB）
 #   BENCH_OUT_DIR=...                 自定义产物目录
 set -euo pipefail
@@ -24,8 +24,8 @@ if [[ -f "${BENCH_LOCAL_ENV:-${SCRIPT_DIR}/local.env}" ]]; then
   # shellcheck disable=SC1090
   source "${BENCH_LOCAL_ENV:-${SCRIPT_DIR}/local.env}"
 fi
-export CHEESEIM_ALL_IN_ONE_POSTGRES_MAX_POOL_SIZE="${CHEESEIM_ALL_IN_ONE_POSTGRES_MAX_POOL_SIZE:-64}"
-export CHEESEIM_ALL_IN_ONE_POSTGRES_MIN_IDLE="${CHEESEIM_ALL_IN_ONE_POSTGRES_MIN_IDLE:-16}"
+export CHEESEIM_POSTHUB_POSTGRES_MAX_POOL_SIZE="${CHEESEIM_POSTHUB_POSTGRES_MAX_POOL_SIZE:-64}"
+export CHEESEIM_POSTHUB_POSTGRES_MIN_IDLE="${CHEESEIM_POSTHUB_POSTGRES_MIN_IDLE:-16}"
 export CHEESEIM_POSTOFFICE_MAX_CONNECTIONS="${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS:-100000}"
 export CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND="${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND:-20000}"
 export CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST="${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST:-20000}"
@@ -46,7 +46,7 @@ ulimit -n 262144 2>/dev/null || ulimit -n 131072 2>/dev/null || ulimit -n 65536 
 GIT_SHA="$(git -C "${REPO_ROOT}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 GIT_DIRTY="$(git -C "${REPO_ROOT}" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
 TS="$(date +%Y%m%d-%H%M%S)"
-OUT_ROOT="${BENCH_OUT_DIR:-${SERVER_DIR}/perf/artifacts/all-in-one-${GIT_SHA}-${TS}}"
+OUT_ROOT="${BENCH_OUT_DIR:-${SERVER_DIR}/perf/artifacts/standalone-${GIT_SHA}-${TS}}"
 mkdir -p "${OUT_ROOT}/tmp"
 export TMPDIR="${OUT_ROOT}/tmp"
 
@@ -79,8 +79,8 @@ export CHEESEIM_STORAGE_TYPE="postgres"
 export CHEESEIM_BUSINESS_STORAGE_TYPE="postgres"
 export CHEESEIM_HISTORY_STORAGE_TYPE="postgres"
 export CHEESEIM_POSTGRES_URL="jdbc:postgresql://${PG_HOST}:${PG_PORT}/${BENCH_DB_NAME}"
-export ALL_IN_ONE_HEAP="${ALL_IN_ONE_HEAP:--Xms4g -Xmx6g}"
-export ALL_IN_ONE_DIRECT="${ALL_IN_ONE_DIRECT:--XX:MaxDirectMemorySize=2g}"
+export POSTHUB_HEAP="${POSTHUB_HEAP:--Xms4g -Xmx6g}"
+export POSTHUB_DIRECT="${POSTHUB_DIRECT:--XX:MaxDirectMemorySize=2g}"
 export CHEESEIM_API_BASE="${API_BASE}"
 
 port_open() {
@@ -221,26 +221,26 @@ build_artifacts() {
   (cd "${LOADGEN_DIR}" && go test -count=1 ./... && go build -o "${LOADGEN_BIN}" .)
 
   local jar
-  if ! jar="$(find_boot_jar "runtime/bootstrap-all")" || [[ "${BENCH_REBUILD_JAR:-false}" == "true" ]]; then
-    echo "=== 构建 bootstrap-all bootJar ==="
+  if ! jar="$(find_boot_jar "runtime/posthub")" || [[ "${BENCH_REBUILD_JAR:-false}" == "true" ]]; then
+    echo "=== 构建 posthub bootJar ==="
     local java_bin java_home
     java_bin="$(resolve_java25)"
     java_home="$(cd "$(dirname "${java_bin}")/.." && pwd)"
-    (cd "${SERVER_DIR}" && JAVA_HOME="${java_home}" ./gradlew :bootstrap-all:bootJar)
+    (cd "${SERVER_DIR}" && JAVA_HOME="${java_home}" ./gradlew :posthub:bootJar)
   fi
 }
 
 restart_bootstrap_all() {
-  echo "=== 重启 bootstrap-all (DB=${BENCH_DB_NAME}, heap=${ALL_IN_ONE_HEAP}, maxConns=${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS}) ==="
-  bash "${SCRIPT_DIR}/02-start-all-in-one.sh" stop || true
-  rm -rf "${RUNTIME_DIR}/all-in-one/chronicle-queue"
+  echo "=== 重启 posthub (DB=${BENCH_DB_NAME}, heap=${POSTHUB_HEAP}, maxConns=${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS}) ==="
+  bash "${SCRIPT_DIR}/02-start-standalone.sh" stop || true
+  rm -rf "${RUNTIME_DIR}/standalone/chronicle-queue"
   redis-cli -h "${SPRING_DATA_REDIS_HOST}" -p "${SPRING_DATA_REDIS_PORT}" FLUSHDB >/dev/null
   redis-cli -h "${SPRING_DATA_REDIS_HOST}" -p "${SPRING_DATA_REDIS_PORT}" CONFIG RESETSTAT >/dev/null
-  bash "${SCRIPT_DIR}/02-start-all-in-one.sh" start
+  bash "${SCRIPT_DIR}/02-start-standalone.sh" start
 }
 
 get_bootstrap_pid() {
-  local pid_file="${RUNTIME_DIR}/all-in-one/bootstrap-all.pid"
+  local pid_file="${RUNTIME_DIR}/standalone/posthub.pid"
   [[ -f "${pid_file}" ]] && cat "${pid_file}" || true
 }
 
@@ -473,7 +473,7 @@ run_single_loadgen() {
   "${LOADGEN_BIN}" \
     --run-id "aio-${case_id}-${TS}" \
     --user-prefix "u${case_id//_/}" \
-    --mode "all-in-one" \
+    --mode "standalone" \
     --addrs "${TCP_ADDR}" \
     --token-secret "${CHEESEIM_TOKEN_SECRET}" \
     --token-issuer "${CHEESEIM_TOKEN_ISSUER}" \
@@ -551,7 +551,7 @@ run_parallel_normal_groups() {
     "${LOADGEN_BIN}" \
       --run-id "aio-${case_id}-g${i}-${TS}" \
       --user-prefix "u${case_id//_/}g${i}" \
-      --mode "all-in-one" \
+      --mode "standalone" \
       --scenario normal-group \
       --addrs "${TCP_ADDR}" \
       --local-ips "${LOCAL_IPS_5W}" \
@@ -726,17 +726,17 @@ run_stage_10w() {
 
 generate_report() {
   {
-    echo "# bootstrap-all (all-in-one) Linux 压测报告"
+    echo "# posthub (standalone) Linux 压测报告"
     echo ""
     echo "- **时间**：$(date -Iseconds)"
     echo "- **Git Commit**：\`${GIT_SHA}\`（dirty files: \`${GIT_DIRTY}\`）"
-    echo "- **部署形态**：\`bootstrap-all\`（单机同驻，Chronicle 默认分区，Netty 管理口 \`:${MGMT_PORT}\`，Lettuce 连接池开启）"
+    echo "- **部署形态**：\`posthub\`（单机同驻，Chronicle 默认分区，Netty 管理口 \`:${MGMT_PORT}\`，Lettuce 连接池开启）"
     echo "- **宿主机**：\`$(uname -sr)\`，\`$(nproc)\` Core，\`$(free -h | awk '/^Mem:/ {print $2}')\` RAM，\`ulimit -n=$(ulimit -n)\`"
-    echo "- **JVM**：\`$(resolve_java25)\`，\`${ALL_IN_ONE_HEAP} ${ALL_IN_ONE_DIRECT} -XX:+UseG1GC -XX:MaxGCPauseMillis=50\`"
+    echo "- **JVM**：\`$(resolve_java25)\`，\`${POSTHUB_HEAP} ${POSTHUB_DIRECT} -XX:+UseG1GC -XX:MaxGCPauseMillis=50\`"
     local pg_ver redis_ver
     pg_ver="$(postgres --version 2>/dev/null || psql --version 2>/dev/null || echo 'PostgreSQL (external)')"
     redis_ver="$(redis-server --version 2>/dev/null || redis-cli -h "${SPRING_DATA_REDIS_HOST}" -p "${SPRING_DATA_REDIS_PORT}" INFO server 2>/dev/null | awk -F: '/^redis_version:/{gsub(/\r/,"",$2); print "Redis " $2}' || echo 'Redis (external)')"
-    echo "- **中间件**：\`${pg_ver}\`（隔离库 \`${BENCH_DB_NAME}\`，池 \`${CHEESEIM_ALL_IN_ONE_POSTGRES_MAX_POOL_SIZE}\`）+ \`${redis_ver}\`"
+    echo "- **中间件**：\`${pg_ver}\`（隔离库 \`${BENCH_DB_NAME}\`，池 \`${CHEESEIM_POSTHUB_POSTGRES_MAX_POOL_SIZE}\`）+ \`${redis_ver}\`"
     echo "- **产物目录**：\`${OUT_ROOT}\`"
     echo ""
     echo "| 批次 | 结论 | 建连/目标 | 受理数 | 投递/预期 | AUTH P99 (ms) | ACK P99 (ms) | E2E P99 (ms) | Redis cmds/msg | Redis cmds/deliv | Redis 摘要 | PG 核账 | 备注 |"
@@ -756,7 +756,7 @@ generate_report() {
 
 cleanup() {
   if [[ "${BENCH_STOP_ON_EXIT}" == "true" ]]; then
-    bash "${SCRIPT_DIR}/02-start-all-in-one.sh" stop || true
+    bash "${SCRIPT_DIR}/02-start-standalone.sh" stop || true
   fi
   if [[ "${STARTED_REDIS}" == "true" && -n "${REDIS_PID}" ]]; then
     kill "${REDIS_PID}" 2>/dev/null || true

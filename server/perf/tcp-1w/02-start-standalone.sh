@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动 / 停止 / 构建 bootstrap-all（模式 A：单 JVM 基准）。
+# 启动 / 停止 / 构建 posthub（模式 A：单 JVM 基准）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -7,13 +7,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/common.env"
 
 ACTION="${1:-start}"
-PID_DIR="${RUNTIME_DIR}/all-in-one"
-LOG_FILE="${PID_DIR}/bootstrap-all.log"
-PID_FILE="${PID_DIR}/bootstrap-all.pid"
+PID_DIR="${RUNTIME_DIR}/standalone"
+LOG_FILE="${PID_DIR}/posthub.log"
+PID_FILE="${PID_DIR}/posthub.pid"
 
 build_jar() {
-  echo "=== 构建 bootstrap-all bootJar ==="
-  (cd "${SERVER_DIR}" && ./gradlew :bootstrap-all:bootJar)
+  echo "=== 构建 posthub bootJar ==="
+  (cd "${SERVER_DIR}" && ./gradlew :posthub:bootJar)
 }
 
 stop_service() {
@@ -21,7 +21,7 @@ stop_service() {
     local pid
     pid="$(cat "${PID_FILE}")"
     if kill -0 "${pid}" 2>/dev/null; then
-      echo "停止 bootstrap-all (pid=${pid})..."
+      echo "停止 posthub (pid=${pid})..."
       kill "${pid}" || true
       for _ in $(seq 1 30); do
         kill -0 "${pid}" 2>/dev/null || break
@@ -31,7 +31,7 @@ stop_service() {
     fi
     rm -f "${PID_FILE}"
   else
-    echo "bootstrap-all 未运行"
+    echo "posthub 未运行"
   fi
 }
 
@@ -39,12 +39,12 @@ status_service() {
   if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
     local pid
     pid="$(cat "${PID_FILE}")"
-    echo "bootstrap-all RUNNING (pid=${pid})"
+    echo "posthub RUNNING (pid=${pid})"
     ps -p "${pid}" -o pid,pcpu,pmem,rss,vsz,etime,comm
     curl -fsS http://127.0.0.1:19079/actuator/health/readiness || true
     echo ""
   else
-    echo "bootstrap-all STOPPED"
+    echo "posthub STOPPED"
     return 1
   fi
 }
@@ -52,7 +52,7 @@ status_service() {
 start_service() {
   mkdir -p "${PID_DIR}"
   if [[ -f "${PID_FILE}" ]] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
-    echo "bootstrap-all 已在运行 (pid=$(cat "${PID_FILE}"))"
+    echo "posthub 已在运行 (pid=$(cat "${PID_FILE}"))"
     return 0
   fi
 
@@ -63,9 +63,9 @@ start_service() {
   fi
 
   local jar
-  if ! jar="$(find_boot_jar "runtime/bootstrap-all")"; then
+  if ! jar="$(find_boot_jar "runtime/posthub")"; then
     build_jar
-    jar="$(find_boot_jar "runtime/bootstrap-all")"
+    jar="$(find_boot_jar "runtime/posthub")"
   fi
 
   local java_bin
@@ -93,17 +93,17 @@ start_service() {
       --cheeseim.storage.postgres.url="${CHEESEIM_POSTGRES_URL}"
       --cheeseim.storage.postgres.username="${CHEESEIM_POSTGRES_USERNAME}"
       --cheeseim.storage.postgres.password="${CHEESEIM_POSTGRES_PASSWORD}"
-      --cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_ALL_IN_ONE_POSTGRES_MAX_POOL_SIZE}"
-      --cheeseim.storage.postgres.minimum-idle="${CHEESEIM_ALL_IN_ONE_POSTGRES_MIN_IDLE}"
+      --cheeseim.storage.postgres.maximum-pool-size="${CHEESEIM_POSTHUB_POSTGRES_MAX_POOL_SIZE}"
+      --cheeseim.storage.postgres.minimum-idle="${CHEESEIM_POSTHUB_POSTGRES_MIN_IDLE}"
       --cheeseim.storage.postgres.schema-init-enabled="${CHEESEIM_POSTGRES_SCHEMA_INIT_ENABLED}"
     )
   fi
   # PostgreSQL 连接参数通过环境变量 CHEESEIM_POSTGRES_* 注入
 
-  local jvm_heap="${ALL_IN_ONE_HEAP:--Xms2g -Xmx3g}"
-  local jvm_direct="${ALL_IN_ONE_DIRECT:--XX:MaxDirectMemorySize=1g}"
+  local jvm_heap="${POSTHUB_HEAP:--Xms2g -Xmx3g}"
+  local jvm_direct="${POSTHUB_DIRECT:--XX:MaxDirectMemorySize=1g}"
 
-  echo "=== 启动 bootstrap-all (storage=${CHEESEIM_STORAGE_TYPE}, TCP :5148, mgmt :19079) ==="
+  echo "=== 启动 posthub (storage=${CHEESEIM_STORAGE_TYPE}, TCP :5148, mgmt :19079) ==="
   echo "JAR : ${jar}"
   echo "LOG : ${LOG_FILE}"
 
@@ -137,7 +137,7 @@ start_service() {
     </dev/null > "${LOG_FILE}" 2>&1 &
 
   echo $! > "${PID_FILE}"
-  wait_for_readiness "bootstrap-all" 19079 90
+  wait_for_readiness "posthub" 19079 90
 }
 
 case "${ACTION}" in

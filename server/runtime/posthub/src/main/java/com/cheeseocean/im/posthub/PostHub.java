@@ -1,5 +1,6 @@
-package com.cheeseocean.im.bootstrap.all;
+package com.cheeseocean.im.posthub;
 
+import com.cheeseocean.im.common.core.startup.BusinessRuntimeMode;
 import com.cheeseocean.im.postbook.PostBook;
 import com.cheeseocean.im.postman.PostMan;
 import com.cheeseocean.im.postdepot.PostDepot;
@@ -17,7 +18,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import java.util.Map;
 
 /**
- * CheeseIM 单 JVM 全量集成运行入口（all-in-one 模式）。
+ * CheeseIM 单 JVM 全量集成运行入口（standalone 模式）。
  *
  * <p>扫描各业务服务时排除独立启动类与 {@link AutoConfiguration}，
  * 避免提前注册适配器导致持久存储与 Redis 自动装配的 {@code ConditionalOnBean} 误判。</p>
@@ -53,14 +54,15 @@ import java.util.Map;
         "com.cheeseocean.im.postman"
 })
 @EnableScheduling
-public class AllInOneApplication {
+public class PostHub {
 
     static void main(String[] args) {
-        SpringApplication application = new SpringApplication(AllInOneApplication.class);
+        SpringApplication application = new SpringApplication(PostHub.class);
         application.setDefaultProperties(Map.of(
-                "spring.config.name", "application-all",
+                "spring.config.name", "application-posthub",
                 "cheeseim.queue.type", "chronicle"
         ));
+        application.addInitializers(context -> BusinessRuntimeMode.posthub(context.getEnvironment()));
         application.run(args);
     }
 }

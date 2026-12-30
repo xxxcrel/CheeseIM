@@ -38,7 +38,7 @@ cheeseim:
       kafka-ui-url: ${CHEESEIM_OPS_KAFKA_UI_URL:http://127.0.0.1:8080}
       consul-ui-url: ${CHEESEIM_OPS_CONSUL_UI_URL:http://127.0.0.1:8500/ui}
       static-nodes:
-        - node-id: local-all-in-one
+        - node-id: local-posthub
           module: all
           host: 127.0.0.1
           port: 19079

@@ -1,18 +1,18 @@
 ---
 title: 快速开始
-description: 环境准备、一键双端 E2E 验证脚本，以及以 PostgreSQL + Redis 启动本地 all-in-one 服务端。
+description: 环境准备、一键双端 E2E 验证脚本，以及以 PostgreSQL + Redis 启动本地 standalone 服务端。
 ---
 
 # 快速开始 <StatusBadge status="validated" />
 
 <Intro>
-本页提供最短本地上手路径：你可以使用一键脚本在几分钟内验证完整双端消息链路，也可以手动以 PostgreSQL + Redis 启动本地 `bootstrap-all` 单 JVM 服务端。
+本页提供最短本地上手路径：你可以使用一键脚本在几分钟内验证完整双端消息链路，也可以手动以 PostgreSQL + Redis 启动本地 `posthub` 单 JVM 服务端。
 </Intro>
 
 <YouWillLearn>
 - 运行 CheeseIM 服务端与客户端的本地前置依赖
 - 如何通过一键脚本运行全链路双端 E2E 验证
-- 如何在本地以 PostgreSQL + Redis 启动 `all-in-one` 模式服务端
+- 如何在本地以 PostgreSQL + Redis 启动 `standalone` 模式服务端
 </YouWillLearn>
 
 ## 前置依赖
@@ -28,7 +28,7 @@ description: 环境准备、一键双端 E2E 验证脚本，以及以 PostgreSQL
 
 ## 方式一：一行脚本跑通双端 E2E
 
-仓库内置了端到端自动化验证脚本，可自动拉起中间件与 `bootstrap-all`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史拉取** 完整链路：
+仓库内置了端到端自动化验证脚本，可自动拉起中间件与 `posthub`，跑通 **IM Token 签发 → TCP 鉴权 → 发送与 ACK → 对端接收 → 送达/已读回执 → 撤回 → 历史拉取** 完整链路：
 
 ```bash
 ./distro/docker/run-cheesebox-e2e.sh
@@ -40,7 +40,7 @@ description: 环境准备、一键双端 E2E 验证脚本，以及以 PostgreSQL
 CHEESEIM_E2E_KEEP_MIDDLEWARE=1 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-## 方式二：PostgreSQL + Redis 启动本地 `all-in-one`
+## 方式二：PostgreSQL + Redis 启动本地 `standalone`
 
 ### 1. 初始化 PostgreSQL 表结构
 
@@ -51,9 +51,9 @@ psql -U postgres -d cheese_im -f distro/postgres/schema-business.sql
 psql -U postgres -d cheese_im -f distro/postgres/schema-history.sql
 ```
 
-### 2. 启动 `bootstrap-all`
+### 2. 启动 `posthub`
 
-`application-all.yml` 已内置仅限本地联调的默认密钥，也可以通过环境变量显式覆盖：
+`application-posthub.yml` 已内置仅限本地联调的默认密钥，也可以通过环境变量显式覆盖：
 
 ```bash
 export CHEESEIM_STORAGE_TYPE=postgres
@@ -62,10 +62,10 @@ export CHEESEIM_POSTGRES_USERNAME=postgres
 export CHEESEIM_POSTGRES_PASSWORD=postgres
 
 cd server
-./gradlew :bootstrap-all:bootRun
+./gradlew :posthub:bootRun
 ```
 
-启动完成后，`bootstrap-all` 会同时拉起 HTTP 控制面（含 `/api/server/**` S2S 管理面）、WebSocket（路径 `/ws`，仅接受 Binary Frame）与 TCP 二进制 Protobuf 长连接入口（单 JVM 模式下内网直推直接走进程内投递）。监听端口均可在 `application-all.yml` 或环境变量中按需配置。
+启动完成后，`posthub` 会同时拉起 HTTP 控制面（含 `/api/server/**` S2S 管理面）、WebSocket（路径 `/ws`，仅接受 Binary Frame）与 TCP 二进制 Protobuf 长连接入口（单 JVM 模式下内网直推直接走进程内投递）。监听端口均可在 `application-posthub.yml` 或环境变量中按需配置。
 
 ### 3. 启动两个客户端交互验证
 
@@ -85,7 +85,7 @@ npm run dev
 ```
 
 <Pitfall title="安全提醒">
-`application-all.yml` 中的默认密钥仅限本机开发联调。任何测试/生产环境都必须通过环境变量注入独立的 32 字节以上随机密钥 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`。
+`application-posthub.yml` 中的默认密钥仅限本机开发联调。任何测试/生产环境都必须通过环境变量注入独立的 32 字节以上随机密钥 `CHEESEIM_TOKEN_SECRET` 与 `CHEESEIM_SERVER_API_SECRET`。
 </Pitfall>
 
 ## 验证服务端测试套件
@@ -102,6 +102,6 @@ go test ./...
 ```
 
 <Recap>
-- 本地开发优先使用 `bootstrap-all`（`cheeseim.runtime.mode=all-in-one`），单 JVM 即可运行完整服务端逻辑。
+- 本地开发优先使用 `posthub`（`cheeseim.runtime.mode=standalone`），单 JVM 即可运行完整服务端逻辑。
 - 接下来前往 [发送第一条消息](/docs/getting-started/first-message)，使用 Go SDK 完成 Token 签发、TCP 建连与实时消息收发。
 </Recap>

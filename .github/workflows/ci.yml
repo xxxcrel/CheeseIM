@@ -71,8 +71,8 @@ jobs:
           :postmaster:test
           :postman:test
           :postdepot:test
-          :bootstrap-all:compileJava
-          :bootstrap-all:compileTestJava
+          :posthub:compileJava
+          :posthub:compileTestJava
 
   sdk-ts:
     runs-on: ubuntu-latest

@@ -28,7 +28,7 @@ type Config struct {
 	ServerAPISecret string
 }
 
-// Load 从环境变量加载配置，未配置时使用 all-in-one 本地默认参数。
+// Load 从环境变量加载配置，未配置时使用 standalone 本地默认参数。
 func Load() Config {
 	dataDir := strings.TrimSpace(os.Getenv("CHEESEDESK_DATA_DIR"))
 	if dataDir == "" {

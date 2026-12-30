@@ -76,16 +76,16 @@ function protocolBadgeClass(protocol: string): string {
 function resolveNodePortsForModule(
   node: OpsNodeView,
   moduleKey: string,
-  isAllInOne: boolean,
+  isPosthub: boolean,
 ): OpsListeningPort[] {
   const reported = node.info?.listeningPorts ?? [];
-  if (isAllInOne) {
+  if (isPosthub) {
     return reported.filter((p) => p.module === moduleKey);
   }
   return reported;
 }
 
-function buildCompactPortLine(entries: NodePortEntry[], isAllInOne: boolean): string {
+function buildCompactPortLine(entries: NodePortEntry[], isPosthub: boolean): string {
   const distinct = new Map<string, { protocol: string; ports: Set<number> }>();
   for (const entry of entries) {
     for (const p of entry.ports) {
@@ -96,7 +96,7 @@ function buildCompactPortLine(entries: NodePortEntry[], isAllInOne: boolean): st
     }
   }
   if (distinct.size === 0) {
-    return isAllInOne ? "injvm 进程内调用" : "仅队列 / 内部消费";
+    return isPosthub ? "injvm 进程内调用" : "仅队列 / 内部消费";
   }
   const parts: string[] = [];
   for (const { protocol, ports } of distinct.values()) {
@@ -120,11 +120,11 @@ export function ClusterTopologyGraph({
 }: Props) {
   const [selectedMod, setSelectedMod] = useState<string | null>(null);
 
-  const allInOneNodes = useMemo(
+  const posthubNodes = useMemo(
     () => nodes.filter((n) => n.module === "all"),
     [nodes],
   );
-  const isAllInOne = allInOneNodes.length > 0 && nodes.every((n) => n.module === "all");
+  const isPosthub = posthubNodes.length > 0 && nodes.every((n) => n.module === "all");
 
   const moduleState = useMemo(() => {
     const map: Record<
@@ -142,8 +142,8 @@ export function ClusterTopologyGraph({
     > = {};
 
     for (const spec of MODULE_SPECS) {
-      const matched = isAllInOne
-        ? allInOneNodes
+      const matched = isPosthub
+        ? posthubNodes
         : nodes.filter((n) => n.module === spec.key);
       let healthy = 0;
       let draining = 0;
@@ -162,7 +162,7 @@ export function ClusterTopologyGraph({
           host: n.managementHost,
           lifecycleState: n.reachable ? (n.info?.lifecycleState ?? "SERVING") : "不可达",
           reachable: n.reachable,
-          ports: resolveNodePortsForModule(n, spec.key, isAllInOne),
+          ports: resolveNodePortsForModule(n, spec.key, isPosthub),
         });
       }
       const modListeners = spec.listenerPrefix
@@ -173,7 +173,7 @@ export function ClusterTopologyGraph({
       map[spec.key] = {
         instances: matched,
         nodePorts,
-        portSummary: buildCompactPortLine(nodePorts, isAllInOne),
+        portSummary: buildCompactPortLine(nodePorts, isPosthub),
         healthy,
         draining,
         down,
@@ -182,7 +182,7 @@ export function ClusterTopologyGraph({
       };
     }
     return map;
-  }, [nodes, allInOneNodes, isAllInOne, listeners]);
+  }, [nodes, posthubNodes, isPosthub, listeners]);
 
   // 动态提取实际直推端口（多节点可能有多个不同端口）
   const directPushLabel = useMemo(() => {
@@ -206,18 +206,18 @@ export function ClusterTopologyGraph({
     const groups = specs
       .map((spec) => {
         const st = moduleState[spec.key];
-        const entries = (st?.nodePorts ?? []).filter((e) => e.ports.length > 0 || !isAllInOne);
+        const entries = (st?.nodePorts ?? []).filter((e) => e.ports.length > 0 || !isPosthub);
         return {
           moduleKey: spec.key,
           role: spec.role,
           entries,
         };
       })
-      .filter((g) => g.entries.some((e) => e.ports.length > 0) || (!isAllInOne && g.entries.length > 0));
+      .filter((g) => g.entries.some((e) => e.ports.length > 0) || (!isPosthub && g.entries.length > 0));
 
-    // All-in-One 模式下补充展示宿主进程 OPS 管理端口
-    if (isAllInOne && !selectedMod && allInOneNodes.length > 0) {
-      const hostEntries: NodePortEntry[] = allInOneNodes.map((n) => {
+    // standalone 模式下补充展示宿主进程 OPS 管理端口
+    if (isPosthub && !selectedMod && posthubNodes.length > 0) {
+      const hostEntries: NodePortEntry[] = posthubNodes.map((n) => {
         const reportedOps = (n.info?.listeningPorts ?? []).filter((p) => p.module === "all");
         const opsPorts =
           reportedOps.length > 0
@@ -247,7 +247,7 @@ export function ClusterTopologyGraph({
       });
     }
     return groups;
-  }, [selectedMod, moduleState, isAllInOne, allInOneNodes]);
+  }, [selectedMod, moduleState, isPosthub, posthubNodes]);
 
   const flowActive = (fromKey: string, toKey: string) => {
     const from = moduleState[fromKey];
@@ -264,8 +264,8 @@ export function ClusterTopologyGraph({
         <div>
           <div className="text-sm font-medium text-white">集群拓扑与消息数据流</div>
           <div className="text-[11px] text-[#8b949e] mt-0.5">
-            {isAllInOne
-              ? `All-in-One 单进程联调模式（${allInOneNodes[0]?.nodeId} · Chronicle / injvm），点击模块筛选节点与端口`
+            {isPosthub
+              ? `posthub · standalone 单进程联调模式（${posthubNodes[0]?.nodeId} · Chronicle / injvm），点击模块筛选节点与端口`
               : `集群分布式模式（Consul 目录发现 ${nodes.length} 个实例），点击模块筛选多节点端口明细`}
           </div>
         </div>
@@ -334,8 +334,8 @@ export function ClusterTopologyGraph({
             </marker>
           </defs>
 
-          {/* All-in-one 外框 */}
-          {isAllInOne && (
+          {/* standalone 外框 */}
+          {isPosthub && (
             <g>
               <rect
                 x="184"
@@ -357,8 +357,8 @@ export function ClusterTopologyGraph({
                 fontSize="10"
                 fontFamily="monospace"
               >
-                HOST: {allInOneNodes[0]?.nodeId} ({allInOneNodes[0]?.managementHost}:
-                {allInOneNodes[0]?.managementPort})
+                HOST: {posthubNodes[0]?.nodeId} ({posthubNodes[0]?.managementHost}:
+                {posthubNodes[0]?.managementPort})
               </text>
             </g>
           )}
@@ -581,7 +581,7 @@ export function ClusterTopologyGraph({
                   fontSize="10.5"
                   fontFamily="monospace"
                 >
-                  {isAllInOne ? "内置" : `${st?.healthy ?? 0}/${total}`}
+                  {isPosthub ? "内置" : `${st?.healthy ?? 0}/${total}`}
                 </text>
                 <text x={spec.x + 12} y={spec.y + 38} fill="#8b949e" fontSize="10">
                   {spec.role}
@@ -631,7 +631,7 @@ export function ClusterTopologyGraph({
                 </text>
 
                 {/* 多节点状态圆点阵列 */}
-                {!isAllInOne && total > 1 && (
+                {!isPosthub && total > 1 && (
                   <g>
                     {st.instances.slice(0, 6).map((inst, idx) => {
                       const dotColor = !inst.reachable

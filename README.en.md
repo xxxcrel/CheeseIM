@@ -186,9 +186,11 @@ Prerequisites: **JDK 25 · Go 1.26.0 · Docker & Docker Compose**.
 ./distro/docker/run-cheesebox-e2e.sh
 ```
 
-Starts PostgreSQL, Redis, and `bootstrap-all`, then verifies **IM Token issuance → TCP auth → send & ACK → peer receive → delivery/read receipts → revoke → persisted history**. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep middleware running after exit.
+Starts PostgreSQL, Redis, and `posthub`, then verifies **IM Token issuance → TCP auth → send & ACK → peer receive → delivery/read receipts → revoke → persisted history**. Set `CHEESEIM_E2E_KEEP_MIDDLEWARE=1` to keep middleware running after exit.
 
 ### 2. Run Server & Clients Locally
+
+Run `./start.py standalone` for posthub or `./start.py standard` for six separate services. `./start.py cluster` activates the cluster profile. Update old split-service settings from `standalone` to `standard` before upgrading. See the [deployment guide](docs/DEPLOYMENT.md).
 
 Uses **PostgreSQL** + Redis as the primary setup (apply `distro/postgres/schema-{business,history}.sql` first):
 
@@ -198,14 +200,14 @@ psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-business.sq
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-history.sql
 psql -h 127.0.0.1 -U postgres -d cheese_im -f distro/postgres/schema-ops.sql
 
-# Terminal 1: Start all-in-one server
+# Terminal 1: Start standalone server
 export CHEESEIM_TOKEN_SECRET='cheeseim-dev-token-secret-change-in-production-32bytes'
 export CHEESEIM_SERVER_API_SECRET='cheeseim-dev-server-secret-change-in-production-32bytes'
 export CHEESEIM_STORAGE_TYPE=postgres
 export CHEESEIM_POSTGRES_URL='jdbc:postgresql://127.0.0.1:5432/cheese_im'
 export CHEESEIM_POSTGRES_USERNAME=postgres
 export CHEESEIM_POSTGRES_PASSWORD=postgres
-cd server && ./gradlew :bootstrap-all:bootRun
+cd server && ./gradlew :posthub:bootRun
 
 # Terminal 2: Launch CheeseBox TUI (defaults to Quick Dev sign-in)
 cd apps/CheeseBox && go run ./cmd/cheesebox

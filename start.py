@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 SERVER = ROOT / "server"
 APPS = ROOT / "apps"
 LOGS = ROOT / "logs/launcher"
-MODES = ("all-in-one", "standard", "cluster")
+MODES = ("standalone", "standard", "cluster")
 SERVICES = {"postbook": 19085, "postdepot": 19086, "postmaster": 19081,
             "postman": 19082, "postoffice": 19080, "postdesk": 19079}
 CLIENTS = {"web": "CheeseWeb", "box": "CheeseBox", "desk": "CheeseDesk"}
@@ -36,7 +36,7 @@ def select(prompt, choices, multi=False):
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=MODES + ("standalone",))
+    parser.add_argument("mode", nargs="?", choices=MODES)
     for key, name in CLIENTS.items():
         parser.add_argument("--" + key, action="store_true", help="启动 " + name)
     parser.add_argument("--no-ops", action="store_true", help="跳过 ops-center")
@@ -46,15 +46,13 @@ def arguments():
     parser.add_argument("--env-file", type=Path, help="配置文件，每行 KEY=VALUE")
     args = parser.parse_args()
     if not args.mode:
-        args.mode = "all-in-one"
+        args.mode = "standalone"
         if sys.stdin.isatty() and shutil.which("fzf") and not args.dry_run:
             args.mode = select("运行模式 › ", MODES)[0]
             if not any(getattr(args, key) for key in CLIENTS):
                 chosen = select("附加客户端 › ", ["仅服务端", *CLIENTS.values()], True)
                 for key, name in CLIENTS.items():
                     setattr(args, key, name in chosen)
-    if args.mode == "standalone":
-        args.mode = "standard"
     return args
 
 
@@ -70,6 +68,8 @@ def settings(args):
             if not sep or not re.fullmatch(r"[A-Za-z_]\w*", key):
                 raise ValueError(f"{path} 第 {n} 行应为 KEY=VALUE")
             env.setdefault(key, value)
+    if env.get("CHEESEIM_RUNTIME_MODE", args.mode) != args.mode:
+        raise ValueError("CHEESEIM_RUNTIME_MODE 与启动模式冲突，旧拆分配置 standalone 请改为 standard")
     if args.mode != "cluster":
         env.setdefault("CHEESEIM_POSTGRES_URL", "jdbc:postgresql://127.0.0.1:5432/cheese_im")
         env.setdefault("CHEESEIM_POSTGRES_USERNAME", "cheeseim")
@@ -79,9 +79,9 @@ def settings(args):
     if args.mode == "standard":
         env.setdefault("CONSUL_SERVER_ADDR", "127.0.0.1:8500")
         env.setdefault("KAFKA_BOOTSTRAP_SERVERS", env.get("SPRING_KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092"))
-        # 与 all-in-one 共用本地开发密钥，集群不继承。
+        # 与 standalone 共用本地开发密钥，集群不继承。
         for key, value in re.findall(r'\$\{(CHEESEIM_\w+_SECRET):([^}]+)\}',
-                                     (SERVER / "infra/config/src/main/resources/application-all.yml").read_text()):
+                                     (SERVER / "infra/config/src/main/resources/application-posthub.yml").read_text()):
             env.setdefault(key, value)
         if env.get("CHEESEIM_QUEUE_TYPE", "kafka") == "kafka":
             env["SPRING_KAFKA_BOOTSTRAP_SERVERS"] = env["KAFKA_BOOTSTRAP_SERVERS"]
@@ -171,18 +171,19 @@ def service_command(java, module, mode, env, profile, use_aot=False):
         cmd = [java, "-XX:+UseCompactObjectHeaders", f"-XX:AOTCache={aot_file}", *jvm_args, "-jar", app_jar]
     else:
         cmd = [java, *jvm_args, "-jar", max(jars, key=lambda p: p.stat().st_mtime)]
-    if module != "postoffice" and module != "bootstrap-all":
+    if module != "postoffice" and module != "posthub":
         env.pop("CHEESEIM_POSTOFFICE_NODE_ID", None)
     if module == "ops-center":
         env.pop("CHEESEIM_QUEUE_TYPE", None)
-        if mode != "all-in-one":
+        if mode != "standalone":
             env.setdefault("CHEESEIM_OPS_CONSUL_ENABLED", "true")
             env.setdefault("CHEESEIM_OPS_CONSUL_URL", "http://" + env["CONSUL_SERVER_ADDR"])
-    elif mode == "cluster":
+        return cmd
+    cmd.append("--cheeseim.runtime.mode=" + mode)
+    if mode == "cluster":
         cmd.append("--spring.profiles.active=" + profile)
     elif mode == "standard":
         env.setdefault("CHEESEIM_QUEUE_TYPE", "kafka")
-        cmd.append("--cheeseim.runtime.mode=standalone")
     else:
         cmd.append("--cheeseim.queue.type=chronicle")
     return cmd
@@ -213,7 +214,7 @@ def wait_ready(processes, urls):
 
 
 def run(args):
-    modules = {"bootstrap-all": 19079} if args.mode == "all-in-one" else dict(SERVICES)
+    modules = {"posthub": 19079} if args.mode == "standalone" else dict(SERVICES)
     if not args.no_ops:
         modules["ops-center"] = 19090
     clients = [name for key, name in CLIENTS.items() if getattr(args, key)]
@@ -240,7 +241,7 @@ def run(args):
             else:
                 missing.append(name)
         if missing:
-            raise RuntimeError(f"{', '.join(missing)} 未就绪，请先启动依赖或选择 all-in-one")
+            raise RuntimeError(f"{', '.join(missing)} 未就绪，请先启动依赖或选择 standalone")
     urls = {}
     if args.web:
         web_port = int(os.getenv("CHEESEWEB_PORT", "5173"))
@@ -249,7 +250,7 @@ def run(args):
                 raise RuntimeError(f"CheeseWeb 端口 {web_port} 已占用")
     for name, default in modules.items():
         key = "OPS" if name == "ops-center" else name.upper()
-        port = default if name == "bootstrap-all" else int(env.get(f"CHEESEIM_{key}_MANAGEMENT_PORT", default))
+        port = default if name == "posthub" else int(env.get(f"CHEESEIM_{key}_MANAGEMENT_PORT", default))
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", port)) == 0:
                 raise RuntimeError(f"{name} 管理端口 {port} 已占用")
@@ -270,7 +271,7 @@ def run(args):
     try:
         for name in modules:
             config = env.copy()
-            if name != "bootstrap-all":
+            if name != "posthub":
                 for secret, allowed in (("CHEESEIM_SERVER_API_SECRET", ("postdesk",)),
                                         ("CHEESEIM_TOKEN_SECRET", ("postdesk", "postoffice")),
                                         ("CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET", ("postdepot", "postoffice"))):
@@ -278,7 +279,7 @@ def run(args):
                         config.pop(secret, None)
             launch(name, service_command(java, name, args.mode, config, profile, use_aot=args.aot), SERVER, config)
         wait_ready(processes, urls)
-        print(f"HTTP 端口 {env.get('CHEESEIM_POSTDESK_PORT', 18079) if args.mode != 'all-in-one' else 18079}"
+        print(f"HTTP 端口 {env.get('CHEESEIM_POSTDESK_PORT', 18079) if args.mode != 'standalone' else 18079}"
               " · WebSocket 5147 · TCP 5148", flush=True)
         if not args.no_ops:
             print(f"ops-center 端口 {env.get('CHEESEIM_OPS_PORT', 18090)}", flush=True)

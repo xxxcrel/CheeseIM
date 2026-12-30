@@ -61,14 +61,17 @@
 | `infra-state` | `server/infra/infra-state/ARCH.md` | `server/infra/infra-state/docs/DESIGN.md` | Redis Cluster 零 `CROSSSLOT` 批执行、键空间容量模型、single-flight 缓存与集群守卫 |
 | `storage-jdbc` | `server/infra/storage-jdbc/ARCH.md` | 见 `STORAGE.md` | 关系型存储共享内核（jOOQ DDL 代码生成、`SqlDialect` SPI、保留期调度与共享 TCK） |
 | `storage-postgres` | `server/infra/storage-postgres/ARCH.md` | 见 `STORAGE.md` | **PostgreSQL 主实现**：方言、24 表 DDL（19 业务 + 5 历史）、32 路分区/Citus 与自动装配 |
-| `bootstrap-all` | `server/runtime/bootstrap-all/ARCH.md` | — | 单 JVM 开发联调装配（Chronicle + injvm） |
+| `posthub` | `server/runtime/posthub/ARCH.md` | — | 单 JVM 开发联调装配（Chronicle + injvm） |
 | `ops-cli` | `server/runtime/ops-cli/ARCH.md` | — | 独立 Kafka DLT 查询与受控单条 redrive 工具 |
+
+业务入口校验见 `server/common/common-core/src/main/java/com/cheeseocean/im/common/core/startup/BusinessRuntimeMode.java` 与同包测试 `BusinessRuntimeModeTest`。聚合配置为 `server/infra/config/src/main/resources/application-posthub.yml`，拆分配置导入 `shared/dubbo-standard.yml`。
 
 ## 四、客户端与联调
 
 | 路径 | 说明 |
 | --- | --- |
 | `docs/CLIENT_RUNBOOK.md` | Go SDK / CheeseBox / CheeseDesk / CheeseWeb 联调与双端 E2E 手册 |
+| `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 插件首版实施方案](VSCODE_EXTENSION.md)（设计稿，含真实接入、选区分享和验收执行单） |
 | `apps/CheeseBox/README.md` | CheeseBox TUI 使用指南与命令说明 |
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
@@ -86,7 +89,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `docs/DEPLOYMENT.md` | all-in-one / standalone / cluster 部署矩阵与端口说明 |
+| `docs/DEPLOYMENT.md` | standalone / standard / cluster 部署矩阵与端口说明 |
 | `docs/OBSERVABILITY.md` | Micrometer `cheeseim_*` 指标目录与 Grafana 面板说明 |
 | `docs/DLT_RUNBOOK.md` | Kafka DLT 摘要查询、受控 redrive 与审计处置手册 |
 | `docs/DISASTER_RECOVERY.md` | PostgreSQL（主存储）/ Redis / Kafka / Consul 分级灾备与恢复边界 |

@@ -36,7 +36,7 @@ services/* · ops-cli
 | `postdepot` | `business` | 媒体对象元数据、分片上传会话与异步加工任务 |
 | `ops-cli` | `business` | DLT 重放审计（`im_dlt_redrive_audit`） |
 | `postmaster` | `business,history` | 群/会话视图与权限读路径、消息历史、会话序列（`im_conversation_sequence`）、幂等映射、附件与撤回变更 |
-| `bootstrap-all` | `business,history` | 单 JVM 全量联调装配 |
+| `posthub` | `business,history` | 单 JVM 全量联调装配 |
 
 ---
 

@@ -1,4 +1,4 @@
-package com.cheeseocean.im.bootstrap.all;
+package com.cheeseocean.im.posthub;
 
 import com.cheeseocean.im.common.core.business.repository.GroupMemberEpochRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;

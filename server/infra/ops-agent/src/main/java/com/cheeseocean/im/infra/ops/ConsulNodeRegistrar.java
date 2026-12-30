@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Consul {@code cheeseim-node} 存活目录静态注册器。
  *
- * <p>仅在启用 Consul 且非 {@code all-in-one} 模式下工作：Check 绑定 {@code /actuator/health/liveness}，
+ * <p>仅在启用 Consul 且非 {@code standalone} 模式下工作：Check 绑定 {@code /actuator/health/liveness}，
  * Meta 仅写入启动期静态身份（运行期零重注册），异常后台退避重试不阻塞业务启动。</p>
  *
  * @author xxxcrel
@@ -73,7 +73,7 @@ public class ConsulNodeRegistrar implements DisposableBean {
     @EventListener(ApplicationReadyEvent.class)
     public void onApplicationReady() {
         NodeIdentity id = identityProvider.getIdentity();
-        if (!properties.isConsulRegisterEnabled() || id.module() == OpsModuleEnum.ALL_IN_ONE) {
+        if (!properties.isConsulRegisterEnabled() || id.module() == OpsModuleEnum.POSTHUB) {
             return;
         }
         scheduleRegister(0L, 1);

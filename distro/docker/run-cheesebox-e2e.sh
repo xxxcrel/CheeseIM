@@ -39,8 +39,8 @@ docker compose -f "${COMPOSE_FILE}" up -d --wait
 
 (
   cd "${REPO_ROOT}/server"
-  ./gradlew :bootstrap-all:bootRun \
-    --args='--server.port=18079 --spring.application.name=cheese-im-all-in-one'
+  ./gradlew :posthub:bootRun \
+    --args='--server.port=18079 --spring.application.name=cheese-im-posthub'
 ) >"${SERVER_LOG}" 2>&1 &
 server_pid=$!
 

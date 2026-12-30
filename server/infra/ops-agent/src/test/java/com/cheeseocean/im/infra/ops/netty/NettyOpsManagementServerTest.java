@@ -77,7 +77,7 @@ class NettyOpsManagementServerTest {
     @Test
     void servesActuatorAndOpsEndpointsOverNettyWithoutServletContainer() throws Exception {
         NodeIdentityProvider identityProvider = new NodeIdentityProvider(
-                "po-node-1", "cheese-im-postoffice", "cluster-a", "1.0.0", "abc1234", "", "standalone");
+                "po-node-1", "cheese-im-postoffice", "cluster-a", "1.0.0", "abc1234", "", "standard");
 
         ApplicationAvailabilityBean availability = new ApplicationAvailabilityBean();
         availability.onApplicationEvent(new AvailabilityChangeEvent<>(this, LivenessState.CORRECT));

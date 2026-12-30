@@ -6,7 +6,7 @@ description: Low-cardinality Micrometer metrics catalog, Linux Epoll 50k/100k be
 # Monitoring Metrics, Benchmarks & Test Plan <StatusBadge status="implemented" />
 
 <Intro>
-This page summarizes CheeseIM's core Prometheus/Micrometer observability metrics, Linux Epoll 50k/100k benchmark baselines, and the stepped 50k → 100k → 200k → 300k → 500k capacity and complex mixed-business test plan across `bootstrap-all`, `standalone`, and `cluster` modes.
+This page summarizes CheeseIM's core Prometheus/Micrometer observability metrics, Linux Epoll 50k/100k benchmark baselines, and the stepped 50k → 100k → 200k → 300k → 500k capacity and complex mixed-business test plan across `posthub`, `standard`, and `cluster` modes.
 </Intro>
 
 <Pitfall title="Measurement Scope">
@@ -46,26 +46,26 @@ Prebuilt Prometheus recording & alert rules (`distro/prometheus/`) and the Grafa
 
 | Tier | Deployment Mode | Environment & Topology (Linux Epoll) | Throughput & Conservation | AUTH / ACK / E2E P99 | Resource & Limit Notes |
 | --- | --- | --- | --- | --- | --- |
-| **50k TCP** | `bootstrap-all` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Record limit values if single-JVM memory/GC or queue ceiling is hit |
-| **50k TCP** | `standalone` | Linux x86_64, 6 single-instance JVMs + single-node Kafka / PG / Redis / Consul | Pending | Pending | Record single-instance Redis / PG / direct-push / memory bottlenecks |
+| **50k TCP** | `posthub` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Record limit values if single-JVM memory/GC or queue ceiling is hit |
+| **50k TCP** | `standard` | Linux x86_64, 6 single-instance JVMs + single-node Kafka / PG / Redis / Consul | Pending | Pending | Record single-instance Redis / PG / direct-push / memory bottlenecks |
 | **50k TCP** | `cluster` | Multi-host Linux Epoll + dedicated loadgen + PgBouncer + Redis Cluster + 3-Broker Kafka | Pending | Pending | Multi-tier cluster scaling baseline |
-| **100k TCP** | `bootstrap-all` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Reaches single-node `max-connections=100,000` ceiling; note peak throughput and first failing metric |
-| **100k TCP** | `standalone` | Linux x86_64, 6 single-instance JVMs (separate loadgen host) + single-node middleware | Pending | Pending | Reaches single-`postoffice` ceiling; quantify single-threaded Redis / single-PG bottlenecks |
+| **100k TCP** | `posthub` | Linux x86_64, single JVM + Chronicle 8p + PG + Redis | Pending | Pending | Reaches single-node `max-connections=100,000` ceiling; note peak throughput and first failing metric |
+| **100k TCP** | `standard` | Linux x86_64, 6 single-instance JVMs (separate loadgen host) + single-node middleware | Pending | Pending | Reaches single-`postoffice` ceiling; quantify single-threaded Redis / single-PG bottlenecks |
 | **100k TCP** | `cluster` | Multi-host Linux Epoll + dedicated loadgen cluster | Pending | Pending | Record per-node capacity and horizontal scaling efficiency |
 
 ## Deployment Mode Ceilings & Bottlenecks
 
 | Mode | Applicable Tiers | Connection Ceiling | Architectural Boundaries & Bottlenecks |
 | --- | --- | ---: | --- |
-| **`bootstrap-all`** (`all-in-one`) | **50k → 100k** (200k+ not applicable) | **100k** | Single JVM embedding all six services + local Chronicle 8p + Dubbo `injvm` + single PG/Redis. Bounded by `max-connections=100,000`, shared GC pause domain, non-scalable local disk partitions, and single-host kernel limits. **Stop stepping upon hitting any ceiling and explicitly record max connections, peak steady throughput, and the first saturated component.** |
-| **`standalone`** (split single-instance) | **50k → 100k** (200k+ moves to `cluster`) | **100k** | 6 separate single-instance JVMs + single-node Kafka / PG / Redis / Consul. Primary bottlenecks: (1) single `postoffice` `100,000` connection & heartbeat-flush cap; (2) single-threaded Redis & shared Lettuce connection saturating first under high-fanout group delivery or foreground group reads; (3) single-PG connection pool, WAL, and hot row locks; (4) single-broker Kafka, single-process direct push, and single-IP Consul rate limits; (5) multi-JVM memory footprint when co-located. |
+| **`posthub`** (`standalone`) | **50k → 100k** (200k+ not applicable) | **100k** | Single JVM embedding all six services + local Chronicle 8p + Dubbo `injvm` + single PG/Redis. Bounded by `max-connections=100,000`, shared GC pause domain, non-scalable local disk partitions, and single-host kernel limits. **Stop stepping upon hitting any ceiling and explicitly record max connections, peak steady throughput, and the first saturated component.** |
+| **`standard`** (split single-instance) | **50k → 100k** (200k+ moves to `cluster`) | **100k** | 6 separate single-instance JVMs + single-node Kafka / PG / Redis / Consul. Primary bottlenecks: (1) single `postoffice` `100,000` connection & heartbeat-flush cap; (2) single-threaded Redis & shared Lettuce connection saturating first under high-fanout group delivery or foreground group reads; (3) single-PG connection pool, WAL, and hot row locks; (4) single-broker Kafka, single-process direct push, and single-IP Consul rate limits; (5) multi-JVM memory footprint when co-located. |
 | **`cluster`** (multi-replica cluster) | **50k → 100k → 200k → 300k → 500k** | **Horizontally scalable** (planned through **500k**) | Multi-host Linux Epoll, `postoffice` StatefulSet (`50k–80k/node` steady budget), 3+ Broker Kafka (`64/128` partitions), Redis Cluster (sharded multi-primary), PostgreSQL + PgBouncer + 32-way partitioning or Citus. Evaluates scaling linearity, large-dataset read/write mix, reconnect storms, and failover from 200k to 500k. |
 
 ## Stepped Linux Test Plan (50k → 100k → 200k → 300k → 500k) & Complex Mixed-Business Coverage <StatusBadge status="planned" />
 
 Full execution runbook and command templates live in `server/perf/CAPACITY_PLAN.md`.
 
-| Tier | `bootstrap-all` | `standalone` | `cluster` | Complex Mixed-Business Targets (`C-50k` ~ `C-500k`) |
+| Tier | `posthub` | `standard` | `cluster` | Complex Mixed-Business Targets (`C-50k` ~ `C-500k`) |
 | --- | --- | --- | --- | --- |
 | **50k** | Run | Run | Run | Uplink `1.5k–2.5k msg/s` · Total delivery `~15k–25k/s` · Offline push `~2k–4k/s` |
 | **100k** | Run to ceiling & document | Run to bottleneck & quantify | Run | Uplink `3k–5k msg/s` · Total delivery `~30k–50k/s` · Offline push `~4k–8k/s` |
