@@ -5,7 +5,7 @@
 ## 1. 模块边界
 
 - **入口类**：`com.cheeseocean.im.postdepot.PostDepot`（`application-postdepot.yml` / `modules/postdepot.yml`）
-- **暴露端口**：HTTP `18086`（内部）/ Management `19086` / Dubbo `20886`
+- **暴露端口**：Management `19086`（Netty）/ Dubbo `20886`（无业务 HTTP 端口）
 - **存储域**：`cheeseim.storage.enabled-domains: business`（复用主存储的 `im_media_object` 与 `im_media_upload_session` 表）
 - **对象存储装配**：编译期仅依赖 `common-api` 与 `common-core` 对象存储 SPI（`ObjectStorageProvider`），运行期经 `runtimeOnly` 装配 `object-storage-s3` / `object-storage-local`
 

@@ -121,12 +121,12 @@ class ConfigLayeringTest {
 
     @ParameterizedTest
     @CsvSource({
-            "postdesk,   18079, 19079, none,             'readinessState,redis',         false",
-            "postbook,   18085, 19085, business,         'readinessState,storage,redis', true",
-            "postdepot,  18086, 19086, business,         'readinessState,storage,redis', true",
-            "postoffice, -1,    19080, none,             'readinessState,redis',         true",
-            "postmaster, -1,    19081, 'business,history','readinessState,storage,redis',true",
-            "postman,    -1,    19082, none,             'readinessState,redis',         true"
+            "postdesk,   18079, 19079, none,             'readinessState,redis',         false, ''",
+            "postbook,   -1,    19085, business,         'readinessState,storage,redis', true,  none",
+            "postdepot,  -1,    19086, business,         'readinessState,storage,redis', true,  none",
+            "postoffice, -1,    19080, none,             'readinessState,redis',         true,  none",
+            "postmaster, -1,    19081, 'business,history','readinessState,storage,redis',true,  none",
+            "postman,    -1,    19082, none,             'readinessState,redis',         true,  none"
     })
     void standaloneServicesShouldResolveExpectedProcessMetadata(
             String service,
@@ -134,7 +134,8 @@ class ConfigLayeringTest {
             String expectedManagementPort,
             String expectedDomains,
             String expectedReadiness,
-            String expectedDubboRegister) {
+            String expectedDubboRegister,
+            String expectedWebType) {
         ConfigurableEnvironment env = loadEnvironment("application-" + service, List.of(), Map.of());
 
         assertThat(env.getProperty("spring.application.name")).isEqualTo("cheese-im-" + service);
@@ -142,6 +143,9 @@ class ConfigLayeringTest {
         assertThat(env.getProperty("cheeseim.runtime.mode")).isEqualTo("standalone");
         assertThat(env.getProperty("server.port")).isEqualTo(expectedPort);
         assertThat(env.getProperty("management.server.port")).isEqualTo(expectedManagementPort);
+        if (!expectedWebType.isEmpty()) {
+            assertThat(env.getProperty("spring.main.web-application-type")).isEqualTo(expectedWebType);
+        }
         assertThat(env.getProperty("management.endpoint.health.group.readiness.include"))
                 .isEqualTo(expectedReadiness);
         if (env.containsProperty("cheeseim.storage.enabled-domains")) {

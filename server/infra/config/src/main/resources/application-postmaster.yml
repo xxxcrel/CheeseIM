@@ -12,6 +12,8 @@ spring:
 spring:
   application:
     name: cheese-im-postmaster
+  main:
+    web-application-type: none
   banner:
     location: classpath:banner-postmaster.txt
 

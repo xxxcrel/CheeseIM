@@ -252,6 +252,7 @@ public final class StorageJdbcDataSourceFactory {
         config.setConnectionTimeout(Math.max(1_000L, properties.getConnectionTimeoutMs()));
         config.setIdleTimeout(Math.max(10_000L, properties.getIdleTimeoutMs()));
         config.setMaxLifetime(Math.max(30_000L, properties.getMaxLifetimeMs()));
+        config.setInitializationFailTimeout(properties.getInitializationFailTimeout());
         dialect.configureDataSource(config, properties);
         return new HikariDataSource(config);
     }

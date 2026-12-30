@@ -184,11 +184,11 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 | --- | --- | --- | --- | --- |
 | all-in-one | `application-all.yml` | + `modules/*` | HTTP 18079 / WS 5147 / TCP 5148 / DirectPush 5149 | injvm |
 | postdesk | `application-postdesk.yml` | `modules/postdesk.yml` | HTTP 18079 / management 19079 | consumer only |
-| postbook | `application-postbook.yml` | `modules/postbook.yml` | HTTP 18085 / management 19085 | 20885 |
-| postdepot | `application-postdepot.yml` | `modules/postdepot.yml` | HTTP 18086 / management 19086 | 20886 |
-| postoffice | `application-postoffice.yml` | `modules/postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080 | 20880 |
-| postman | `application-postman.yml` | `modules/postman.yml` | management 19082 | 20882 |
-| postmaster | `application-postmaster.yml` | `modules/postmaster.yml` | management 19081 | 20881 |
+| postbook | `application-postbook.yml` | `modules/postbook.yml` | management 19085（Netty） | 20885 |
+| postdepot | `application-postdepot.yml` | `modules/postdepot.yml` | management 19086（Netty） | 20886 |
+| postoffice | `application-postoffice.yml` | `modules/postoffice.yml` | WS 5147 / TCP 5148 / DirectPush 5149 / management 19080（Netty） | 20880 |
+| postman | `application-postman.yml` | `modules/postman.yml` | management 19082（Netty） | 20882 |
+| postmaster | `application-postmaster.yml` | `modules/postmaster.yml` | management 19081（Netty） | 20881 |
 | ops-cli | `application-ops.yml` | 独立命令进程 | – | – |
 | cluster overlay | `profiles/cluster.yml` | 与分模块 profile 叠加 | 沿用模块端口 | 沿用模块端口 |
 
@@ -204,7 +204,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
   operatorId 和 reason，并长期写入 `im_dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19082、19085 与 19086，可由
-  `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
+  `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。其中 `postdesk`（与 `bootstrap-all`）经 Servlet 管理子上下文暴露，其余五个非 Web 服务（`postbook`/`postdepot`/`postoffice`/`postmaster`/`postman`）不引入嵌入式 Tomcat，统一由 `ops-agent` 内嵌轻量 Netty 管理服务器暴露 `/ops/**` 与 `/actuator/{health,info,prometheus}`。只暴露 health/info/prometheus；liveness 不包含中间件，
   readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postman` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
 - 所有 `application-{module}.yml` 必须显式 import 带 `on-profile: cluster` 的
   `profiles/cluster.yml`；仅设置 `spring.profiles.active=cluster` 不会绕过自定义

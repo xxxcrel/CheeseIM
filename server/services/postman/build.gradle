@@ -12,7 +12,7 @@ dependencies {
     implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'com.google.protobuf:protobuf-java'
-    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework:spring-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
 
     // 极光推送依赖

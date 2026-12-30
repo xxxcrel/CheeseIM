@@ -25,7 +25,7 @@ class OpsAgentEndpointControllerPortsTest {
                 .withProperty("management.server.port", "19079");
 
         OpsAgentEndpointController controller = new OpsAgentEndpointController(
-                null, null, null, null, null, null, null, null, null, null, env);
+                new OpsAgentService(null, null, null, null, null, null, null, null, null, null, env));
 
         List<OpsListeningPortDTO> ports = controller.collectListeningPorts("all");
         assertEquals(5, ports.size());
@@ -47,7 +47,7 @@ class OpsAgentEndpointControllerPortsTest {
                 .withProperty("management.server.port", "19090");
 
         OpsAgentEndpointController controller = new OpsAgentEndpointController(
-                null, null, null, null, null, null, null, null, null, null, env);
+                new OpsAgentService(null, null, null, null, null, null, null, null, null, null, env));
 
         List<OpsListeningPortDTO> ports = controller.collectListeningPorts("postoffice");
         assertEquals(5, ports.size());

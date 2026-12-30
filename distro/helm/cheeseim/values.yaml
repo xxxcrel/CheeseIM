@@ -148,7 +148,6 @@ services:
       digest: ""
     secretName: cheeseim-postbook-secrets
     ports:
-      http: 18085
       dubbo: 20885
       management: 19085
     resources:
@@ -169,7 +168,6 @@ services:
       digest: ""
     secretName: cheeseim-postdepot-secrets
     ports:
-      http: 18086
       dubbo: 20886
       management: 19086
     resources:

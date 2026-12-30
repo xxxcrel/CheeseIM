@@ -10,6 +10,8 @@ spring:
 spring:
   application:
     name: cheese-im-postman
+  main:
+    web-application-type: none
   banner:
     location: classpath:banner-postman.txt
 

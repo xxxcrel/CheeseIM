@@ -13,7 +13,6 @@ dependencies {
     implementation 'org.apache.dubbo.extensions:dubbo-metadata-report-consul'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'io.netty:netty-all'
-    implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'jakarta.validation:jakarta.validation-api'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'

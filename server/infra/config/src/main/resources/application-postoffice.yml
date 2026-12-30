@@ -13,6 +13,8 @@ spring:
 spring:
   application:
     name: cheese-im-postoffice
+  main:
+    web-application-type: none
   banner:
     location: classpath:banner-postoffice.txt
 

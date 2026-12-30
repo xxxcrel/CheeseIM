@@ -41,6 +41,7 @@ def arguments():
         parser.add_argument("--" + key, action="store_true", help="启动 " + name)
     parser.add_argument("--no-ops", action="store_true", help="跳过 ops-center")
     parser.add_argument("--skip-build", action="store_true", help="复用已构建的服务端 JAR")
+    parser.add_argument("--aot", action="store_true", help="启用 JDK 25 AOT Cache（自动解压并训练 app.aot）")
     parser.add_argument("--dry-run", action="store_true", help="仅显示启动计划")
     parser.add_argument("--env-file", type=Path, help="配置文件，每行 KEY=VALUE")
     args = parser.parse_args()
@@ -104,8 +105,9 @@ def cluster_profile(env):
 
 def java25():
     homes = [Path(os.environ[k]) for k in ("JAVA25_HOME", "JAVA_HOME") if os.getenv(k)]
-    jdks = Path(os.getenv("GRADLE_USER_HOME", Path.home() / ".gradle")) / "jdks"
-    homes.extend(file.parent for file in jdks.glob("**/release"))
+    for root in (Path.home() / ".jdks", Path(os.getenv("GRADLE_USER_HOME", Path.home() / ".gradle")) / "jdks"):
+        if root.exists():
+            homes.extend(file.parent for file in root.glob("**/release"))
     for java in [*(h / "bin/java" for h in homes), shutil.which("java")]:
         if java and Path(java).is_file():
             result = sp.run([java, "-version"], capture_output=True, text=True)
@@ -135,7 +137,25 @@ def build(args, modules):
             sp.run(["go", "build", "-o", ROOT / "build" / name, *target], cwd=APPS / name, check=True)
 
 
-def service_command(java, module, mode, env, profile):
+def prepare_aot(java, module):
+    folder = "services" if module in SERVICES else "runtime"
+    jars = [p for p in (SERVER / folder / module / "build/libs").glob(f"{module}-*.jar")
+            if not p.name.endswith(("-plain.jar", "-sources.jar", "-javadoc.jar"))]
+    if not jars:
+        raise RuntimeError(f"{module} 缺少 bootJar，请去掉 --skip-build")
+    latest_jar = max(jars, key=lambda p: p.stat().st_mtime)
+    aot_dir = SERVER / "build/aot" / module
+    aot_file = aot_dir / "app.aot"
+    app_jar = aot_dir / "app.jar"
+    if not aot_file.exists() or not app_jar.exists() or aot_file.stat().st_mtime < latest_jar.stat().st_mtime:
+        script = SERVER / "scripts/aot-cache.sh"
+        env = os.environ.copy()
+        env["JAVA_BIN"] = str(java)
+        sp.run(["bash", str(script), module, str(aot_dir)], cwd=ROOT, env=env, check=True)
+    return app_jar, aot_file
+
+
+def service_command(java, module, mode, env, profile, use_aot=False):
     folder = "services" if module in SERVICES else "runtime"
     jars = [p for p in (SERVER / folder / module / "build/libs").glob(f"{module}-*.jar")
             if not p.name.endswith(("-plain.jar", "-sources.jar", "-javadoc.jar"))]
@@ -145,7 +165,12 @@ def service_command(java, module, mode, env, profile):
     flags = re.search(r"chronicleJvmArgs\s*=\s*\[([^\]]+)\]", (SERVER / "build.gradle").read_text())
     if not flags:
         raise RuntimeError("未找到 server/build.gradle 中的 chronicleJvmArgs")
-    cmd = [java, *re.findall(r"'([^']+)'", flags[1]), "-jar", max(jars, key=lambda p: p.stat().st_mtime)]
+    jvm_args = re.findall(r"'([^']+)'", flags[1])
+    if use_aot and module != "ops-center":
+        app_jar, aot_file = prepare_aot(java, module)
+        cmd = [java, "-XX:+UseCompactObjectHeaders", f"-XX:AOTCache={aot_file}", *jvm_args, "-jar", app_jar]
+    else:
+        cmd = [java, *jvm_args, "-jar", max(jars, key=lambda p: p.stat().st_mtime)]
     if module != "postoffice" and module != "bootstrap-all":
         env.pop("CHEESEIM_POSTOFFICE_NODE_ID", None)
     if module == "ops-center":
@@ -251,7 +276,7 @@ def run(args):
                                         ("CHEESEIM_MEDIA_ATTACHMENT_TOKEN_SECRET", ("postdepot", "postoffice"))):
                     if name not in allowed:
                         config.pop(secret, None)
-            launch(name, service_command(java, name, args.mode, config, profile), SERVER, config)
+            launch(name, service_command(java, name, args.mode, config, profile, use_aot=args.aot), SERVER, config)
         wait_ready(processes, urls)
         print(f"HTTP 端口 {env.get('CHEESEIM_POSTDESK_PORT', 18079) if args.mode != 'all-in-one' else 18079}"
               " · WebSocket 5147 · TCP 5148", flush=True)

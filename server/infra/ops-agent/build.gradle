@@ -3,11 +3,16 @@ dependencies {
     implementation project(':common-core')
     implementation project(':ops-api')
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
-    implementation 'org.springframework.boot:spring-boot-starter-web'
-    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework:spring-web'
+    implementation 'io.netty:netty-all'
+    implementation 'jakarta.validation:jakarta.validation-api'
     implementation 'com.fasterxml.jackson.core:jackson-databind'
     implementation 'com.google.re2j:re2j:1.8'
+    compileOnly 'org.springframework.boot:spring-boot-starter-web'
+    compileOnly 'io.micrometer:micrometer-registry-prometheus'
     compileOnly 'org.springframework.data:spring-data-redis'
+    testImplementation 'org.springframework.boot:spring-boot-starter-web'
+    testImplementation 'io.micrometer:micrometer-registry-prometheus'
     testImplementation 'org.springframework.data:spring-data-redis'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
 }

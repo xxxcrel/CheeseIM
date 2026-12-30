@@ -20,6 +20,8 @@ public class StorageJdbcProperties {
     /** 略低于 PgBouncer 默认 client_idle_timeout（300s），避免服务端先断空闲连接触发连接池竞态。 */
     private long idleTimeoutMs = 240_000L;
     private long maxLifetimeMs = 1_800_000L;
+    /** HikariCP 初始化失败超时（默认 1ms 与原生一致，离线 AOT 训练可设为 -1 跳过建连校验）。 */
+    private long initializationFailTimeout = 1L;
     private int queryTimeoutSeconds = 10;
     private int transactionTimeoutSeconds = 15;
     private long lockTimeoutMs = 5_000L;
@@ -219,6 +221,14 @@ public class StorageJdbcProperties {
 
     public void setSchemaInitEnabled(boolean schemaInitEnabled) {
         this.schemaInitEnabled = schemaInitEnabled;
+    }
+
+    public long getInitializationFailTimeout() {
+        return initializationFailTimeout;
+    }
+
+    public void setInitializationFailTimeout(long initializationFailTimeout) {
+        this.initializationFailTimeout = initializationFailTimeout;
     }
 
     public History getHistory() {
