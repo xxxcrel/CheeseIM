@@ -39,10 +39,3 @@ dubbo:
     name: cheese-im-postman
   protocol:
     port: 20883
----
-spring:
-  config:
-    activate:
-      on-profile: cluster
-  mongodb:
-    uri: ${POSTMAN_MONGODB_URI:${BUSINESS_MONGODB_URI:${MONGODB_URI:}}}

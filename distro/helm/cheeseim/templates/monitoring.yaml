@@ -55,7 +55,7 @@ spec:
             severity: warning
           annotations:
             summary: CheeseIM write-behind oldest age exceeds warning threshold
-            description: Check Mongo latency, writer queued/inflight depth, and pause rolling updates.
+            description: Check PostgreSQL latency, writer queued/inflight depth, and pause rolling updates.
         - alert: CheeseImWriterOldestAgeCritical
           expr: max by (writer) (cheeseim_writer_backlog_oldest_age_milliseconds{namespace="{{ .Release.Namespace }}"}) > {{ $critical }}
           for: 2m
@@ -63,12 +63,12 @@ spec:
             severity: critical
           annotations:
             summary: CheeseIM write-behind persistence RPO is at risk
-            description: Drain ingress and investigate Mongo before restarting any writer Pod.
+            description: Drain ingress and investigate PostgreSQL before restarting any writer Pod.
         - alert: CheeseImWriterPersistenceFailure
           expr: sum(increase(cheeseim_writer_operation_total{namespace="{{ .Release.Namespace }}",result=~"sync_failed|shutdown_drop"}[5m])) > 0
           labels:
             severity: critical
           annotations:
             summary: CheeseIM write-behind reported an explicit persistence failure
-            description: Preserve logs and determine the affected writer window from backlog and Mongo state.
+            description: Preserve logs and determine the affected writer window from backlog and PostgreSQL state.
 {{- end }}

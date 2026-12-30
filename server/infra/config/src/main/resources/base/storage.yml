@@ -1,4 +1,4 @@
-# 可插拔在线存储基线配置（PostgreSQL 主实现 + MySQL / MongoDB 扩展）
+# 可插拔在线存储基线配置（PostgreSQL）
 cheeseim:
   storage:
     type: ${CHEESEIM_STORAGE_TYPE:postgres}
@@ -27,22 +27,3 @@ cheeseim:
         password: ${CHEESEIM_HISTORY_POSTGRES_PASSWORD:}
         maximum-pool-size: ${CHEESEIM_HISTORY_POSTGRES_MAX_POOL_SIZE:}
         minimum-idle: ${CHEESEIM_HISTORY_POSTGRES_MIN_IDLE:}
-    mysql:
-      url: ${CHEESEIM_MYSQL_URL:}
-      username: ${CHEESEIM_MYSQL_USERNAME:}
-      password: ${CHEESEIM_MYSQL_PASSWORD:}
-      maximum-pool-size: ${CHEESEIM_MYSQL_MAX_POOL_SIZE:32}
-      minimum-idle: ${CHEESEIM_MYSQL_MIN_IDLE:4}
-      query-timeout-seconds: ${CHEESEIM_MYSQL_QUERY_TIMEOUT_SECONDS:4}
-      transaction-timeout-seconds: ${CHEESEIM_MYSQL_TX_TIMEOUT_SECONDS:5}
-      lock-timeout-ms: ${CHEESEIM_MYSQL_LOCK_TIMEOUT_MS:3000}
-      socket-timeout-seconds: ${CHEESEIM_MYSQL_SOCKET_TIMEOUT_SECONDS:15}
-      schema-init-enabled: ${CHEESEIM_MYSQL_SCHEMA_INIT_ENABLED:false}
-      history:
-        url: ${CHEESEIM_HISTORY_MYSQL_URL:}
-        username: ${CHEESEIM_HISTORY_MYSQL_USERNAME:}
-        password: ${CHEESEIM_HISTORY_MYSQL_PASSWORD:}
-        maximum-pool-size: ${CHEESEIM_HISTORY_MYSQL_MAX_POOL_SIZE:}
-        minimum-idle: ${CHEESEIM_HISTORY_MYSQL_MIN_IDLE:}
-  mongo:
-    transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:false}

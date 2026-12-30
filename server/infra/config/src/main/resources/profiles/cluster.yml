@@ -5,8 +5,6 @@ spring:
       on-profile: cluster
     import:
       - classpath:shared/kafka-topics.yml
-  mongodb:
-    uri: ${MONGODB_URI:}
   data:
     redis:
       database: 0
@@ -32,8 +30,6 @@ spring:
 cheeseim:
   runtime:
     mode: cluster
-  mongo:
-    transactions-enabled: ${CHEESEIM_MONGO_TRANSACTIONS_ENABLED:true}
   queue:
     type: ${CHEESEIM_QUEUE_TYPE:kafka}
     consumer:
@@ -94,8 +90,6 @@ cheeseim:
     postgres:
       rewrite-batched-inserts: ${POSTGRES_REWRITE_BATCHED_INSERTS:true}
       prepare-threshold: ${POSTGRES_PREPARE_THRESHOLD:0}
-    mysql:
-      rewrite-batched-inserts: ${MYSQL_REWRITE_BATCHED_INSERTS:true}
     retention:
       batch-size: ${CHEESEIM_STORAGE_RETENTION_BATCH_SIZE:1000}
       max-duration-ms: ${CHEESEIM_STORAGE_RETENTION_MAX_DURATION_MS:15000}

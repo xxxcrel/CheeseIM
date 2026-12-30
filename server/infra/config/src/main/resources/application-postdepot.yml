@@ -42,10 +42,3 @@ dubbo:
     name: cheese-im-postdepot
   protocol:
     port: 20886
----
-spring:
-  config:
-    activate:
-      on-profile: cluster
-  mongodb:
-    uri: ${MEDIA_MONGODB_URI:${MONGODB_URI:}}

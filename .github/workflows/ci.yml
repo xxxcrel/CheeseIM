@@ -65,8 +65,6 @@ jobs:
           :infra-state:test
           :storage-jdbc:test
           :storage-postgres:test
-          :storage-mysql:test
-          :storage-mongo:test
           :postoffice:test
           :postbook:test
           :postdesk:test

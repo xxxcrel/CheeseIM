@@ -38,10 +38,3 @@ dubbo:
     name: cheese-im-postmaster
   protocol:
     port: 20881
----
-spring:
-  config:
-    activate:
-      on-profile: cluster
-  mongodb:
-    uri: ${POSTMASTER_MONGODB_URI:${MONGODB_URI:}}

@@ -38,10 +38,3 @@ dubbo:
     name: cheese-im-postbook
   protocol:
     port: 20885
----
-spring:
-  config:
-    activate:
-      on-profile: cluster
-  mongodb:
-    uri: ${BUSINESS_MONGODB_URI:${MONGODB_URI:}}

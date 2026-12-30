@@ -136,10 +136,8 @@ tasks.named('check') {
 
 def businessStorageBoundarySources = files(
         fileTree('common/common-core/src') { include '**/*.java' },
-        fileTree('infra/storage-mongo/src/main/java') { include '**/*.java' },
         fileTree('infra/storage-jdbc/src/main/java') { include '**/*.java' },
         fileTree('infra/storage-postgres/src/main/java') { include '**/*.java' },
-        fileTree('infra/storage-mysql/src/main/java') { include '**/*.java' },
         fileTree('services/postdesk/src/main/java') { include '**/*.java' },
         fileTree('services/postbook/src/main/java') { include '**/*.java' },
         fileTree('services/postoffice/src/main/java') { include '**/*.java' },
@@ -361,7 +359,7 @@ tasks.register('verifyCodeConventions') {
 
 def moduleDependencyGraphViolations = []
 gradle.projectsEvaluated {
-    def adapterProjects = ['infra-queue', 'infra-state', 'storage-mongo', 'storage-jdbc', 'storage-postgres', 'storage-mysql', 'object-storage-local', 'object-storage-s3', 'ops-agent'] as Set
+    def adapterProjects = ['infra-queue', 'infra-state', 'storage-jdbc', 'storage-postgres', 'object-storage-local', 'object-storage-s3', 'ops-agent'] as Set
     def serviceProjects = ['postdesk', 'postbook', 'postdepot', 'postoffice', 'postbox', 'postmaster', 'postman'] as Set
     def runtimeProjects = ['bootstrap-all', 'ops-cli', 'ops-center'] as Set
 

@@ -11,8 +11,6 @@ spring:
     name: cheese-im-ops-cli
   main:
     web-application-type: none
-  mongodb:
-    uri: ${MONGODB_URI:}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS}
     producer:

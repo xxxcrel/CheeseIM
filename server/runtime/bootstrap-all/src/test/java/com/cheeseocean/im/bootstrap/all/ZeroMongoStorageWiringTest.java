@@ -24,16 +24,15 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 在包含全量 runtimeOnly 适配器（Mongo + PostgreSQL + MySQL）的真实类路径上，
- * 验证纯 PostgreSQL / 纯 MySQL 模式能够零 MongoDB 启动并通过统一 {@code storage} 就绪探针。
+ * 在包含 PostgreSQL runtimeOnly 适配器的真实类路径上，
+ * 验证PostgreSQL 单存储模式能够零 MongoDB 启动并通过统一 {@code storage} 就绪探针。
  *
  * @author xxxcrel
  */
 class ZeroMongoStorageWiringTest {
 
     /**
-     * 仅排除与存储无关的 Web/Redis/Kafka/Dubbo 自动装配，刻意不排除任何 Spring Boot Mongo 自动装配，
-     * 以真实触发 {@code META-INF/spring.factories} 中的 {@code StorageMongoAutoConfigurationFilter}。
+     * 仅排除与存储无关的 Web/Redis/Kafka/Dubbo 自动装配。
      */
     private static final String UNRELATED_EXCLUDES = String.join(",",
             "org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration",
@@ -121,37 +120,6 @@ class ZeroMongoStorageWiringTest {
                     Health health = indicator.health();
                     assertThat(health.getStatus()).isEqualTo(Status.UP);
                     assertThat(health.getDetails()).containsOnlyKeys("business:postgres", "history:postgres");
-                });
-    }
-
-    @Test
-    void pureMysqlShouldBootWithoutMongoAndPassStorageReadinessHealthCheck() {
-        String dbName = "zero_mongo_mysql_" + UUID.randomUUID().toString().replace("-", "");
-        new ApplicationContextRunner()
-                .withUserConfiguration(StorageAutoConfigApp.class)
-                .withBean(ObjectMapper.class, ObjectMapper::new)
-                .withPropertyValues(
-                        "spring.autoconfigure.exclude=" + UNRELATED_EXCLUDES,
-                        "management.endpoint.health.probes.enabled=true",
-                        "management.endpoint.health.group.readiness.include=readinessState,storage",
-                        "cheeseim.runtime.mode=cluster",
-                        "cheeseim.storage.type=mysql",
-                        "cheeseim.storage.mysql.url=jdbc:h2:mem:" + dbName
-                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH",
-                        "cheeseim.storage.mysql.driver-class-name=org.h2.Driver",
-                        "cheeseim.storage.mysql.username=sa",
-                        "cheeseim.storage.mysql.password=",
-                        "cheeseim.storage.mysql.schema-init-enabled=true")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertZeroMongoBeans(context);
-                    assertAllJdbcStorageBeansActive(context);
-
-                    HealthIndicator indicator = context.getBean(
-                            StorageHealthAutoConfiguration.HEALTH_INDICATOR_BEAN, HealthIndicator.class);
-                    Health health = indicator.health();
-                    assertThat(health.getStatus()).isEqualTo(Status.UP);
-                    assertThat(health.getDetails()).containsOnlyKeys("business:mysql");
                 });
     }
 

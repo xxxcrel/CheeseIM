@@ -1,16 +1,21 @@
 services:
-  mongo:
-    image: mongo:7.0
-    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cheese_im
+      POSTGRES_USER: cheeseim
+      POSTGRES_PASSWORD: ${CHEESEIM_POSTGRES_PASSWORD:-cheeseim}
     ports:
-      - "27017:27017"
+      - "5432:5432"
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      test: ["CMD-SHELL", "pg_isready -U cheeseim -d cheese_im"]
       interval: 2s
       timeout: 2s
       retries: 30
     volumes:
-      - cheeseim-e2e-mongo:/data/db
+      - cheeseim-e2e-postgres:/var/lib/postgresql/data
+      - ../postgres/schema-business.sql:/docker-entrypoint-initdb.d/01-schema-business.sql:ro
+      - ../postgres/schema-history.sql:/docker-entrypoint-initdb.d/02-schema-history.sql:ro
 
   redis:
     image: redis:7.2-alpine
@@ -23,4 +28,4 @@ services:
       retries: 30
 
 volumes:
-  cheeseim-e2e-mongo:
+  cheeseim-e2e-postgres:
