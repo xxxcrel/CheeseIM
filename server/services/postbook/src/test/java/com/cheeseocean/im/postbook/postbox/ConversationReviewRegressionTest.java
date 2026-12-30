@@ -136,10 +136,10 @@ class ConversationReviewRegressionTest {
         assertEquals(ErrorCode.SERVICE_UNAVAILABLE, ex.getErrorCode());
     }
 
-    // ── P0-02: 逻辑删除重现后增量同步不得误发 DELETE ─────────────────────────
+    // ── P0-02: 逻辑删除重现后增量同步不得误发 DELETE 或永久降级全量 ──────────────
 
     @Test
-    void incrementalSyncShouldEmitInsertForReappearedDeletedLogAndFallbackFullWhenUnreported() {
+    void incrementalSyncShouldEmitInsertForReappearedDeletedLogAndNotForceFullOnUnrelatedUpdate() {
         UserConversationRepository views = mock(UserConversationRepository.class);
         ConversationVersionLogRepository logs = mock(ConversationVersionLogRepository.class);
         ConversationPermissionServiceImpl permission = mock(ConversationPermissionServiceImpl.class);
@@ -161,7 +161,6 @@ class ConversationReviewRegressionTest {
         when(viewCache.getConversationIdsHash("u1")).thenReturn(123L);
         when(viewCache.visibleIds(eq("u1"), anyList())).thenReturn(List.of(reappeared));
         when(viewCache.authorizedCopy("u1", reappeared, v2)).thenReturn(v2);
-        when(viewCache.hasReappearedDeletedConversationNotIn(eq("u1"), eq(Set.of(reappeared)))).thenReturn(false);
 
         ConversationVersionSyncCoordinator coordinator = new ConversationVersionSyncCoordinator(
                 views, logs, permission, viewCache, () -> 2000L, 5000L);
@@ -171,19 +170,83 @@ class ConversationReviewRegressionTest {
         assertEquals(List.of(reappeared), res.getInsert().stream().map(UserConversation::getConversationId).toList());
         assertEquals(List.of(stillHidden), res.getDelete());
 
-        // 场景 2：客户端持 V=4 请求增量仅含 unrelated (V=5)，但 reappeared 未出现在 insert 中 -> 回退 full sync
+        // 场景 2：客户端持 V=4 请求增量仅含 unrelated (V=5)，不得再因无界 findByUserId 永久强制回退全量同步
         when(logs.findAfter("u1", "ep-1", 4L, 200)).thenReturn(List.of(
                 verLog("ep-1", 5L, unrelated, ConversationVersionOperation.UPDATE)));
         when(views.findByIds(eq("u1"), anyList())).thenReturn(List.of(v4));
-        when(views.findAll("u1")).thenReturn(List.of(v2, v4));
-        when(viewCache.visibleIds(eq("u1"), anyList())).thenReturn(List.of(reappeared, unrelated));
+        when(viewCache.visibleIds(eq("u1"), anyList())).thenReturn(List.of(unrelated));
         when(viewCache.authorizedCopy("u1", unrelated, v4)).thenReturn(v4);
-        when(viewCache.hasReappearedDeletedConversationNotIn(eq("u1"), eq(Set.of()))).thenReturn(true);
 
-        ConversationIncrementalSyncResult fallback = coordinator.syncConversations("u1", "ep-1", 4L, 123L);
-        assertTrue(fallback.isFull(), "存在未上报的已重现曾删会话时必须回退全量同步");
-        assertEquals(List.of(reappeared, unrelated),
-                fallback.getInsert().stream().map(UserConversation::getConversationId).toList());
+        ConversationIncrementalSyncResult inc = coordinator.syncConversations("u1", "ep-1", 4L, 123L);
+        assertFalse(inc.isFull(), "无关增量变更不得再触发永久全量同步降级");
+        assertEquals(List.of(unrelated),
+                inc.getUpdate().stream().map(UserConversation::getConversationId).toList());
+    }
+
+    @Test
+    void deleteConversationShouldFallbackToHistoryWhenPubStateColdEvenIfHotReadSeqPositive() {
+        UserConversationRepository views = mock(UserConversationRepository.class);
+        ConversationVersionLogRepository logs = mock(ConversationVersionLogRepository.class);
+        ConversationDeliveryPreferenceRepository prefs = mock(ConversationDeliveryPreferenceRepository.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        GroupRepository groups = mock(GroupRepository.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ConversationPermissionServiceImpl permission = mock(ConversationPermissionServiceImpl.class);
+        PersistenceTransactionExecutor tx = Runnable::run;
+        ConversationViewCache viewCache = mock(ConversationViewCache.class);
+        MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
+
+        String convId = "s:u1:u2";
+        when(permission.canAccess("u1", convId)).thenReturn(true);
+        when(stateStore.getConversationPublished(convId)).thenReturn(null);
+        when(stateStore.getUserReadSeq("u1", convId)).thenReturn(50L);
+        when(syncPoints.find("u1", convId)).thenReturn(Optional.empty());
+        when(history.findMaxPersistedSeq(convId, null)).thenReturn(100L);
+
+        ConversationSettingsMutationService mutation = new ConversationSettingsMutationService(
+                views, logs, prefs, syncPoints, groups, null,
+                stateStore, permission, tx, viewCache, history);
+
+        mutation.deleteConversation("u1", convId);
+        verify(syncPoints).updateDeletedSeq("u1", convId, 100L);
+    }
+
+    @Test
+    void deleteConversationShouldFallbackToHistoryForNotificationAndRejectUnauthorizedOrNonCanonical() {
+        UserConversationRepository views = mock(UserConversationRepository.class);
+        ConversationVersionLogRepository logs = mock(ConversationVersionLogRepository.class);
+        ConversationDeliveryPreferenceRepository prefs = mock(ConversationDeliveryPreferenceRepository.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        GroupRepository groups = mock(GroupRepository.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ConversationPermissionServiceImpl permission = mock(ConversationPermissionServiceImpl.class);
+        PersistenceTransactionExecutor tx = Runnable::run;
+        ConversationViewCache viewCache = mock(ConversationViewCache.class);
+        MessageHistoryQueryService history = mock(MessageHistoryQueryService.class);
+
+        ConversationSettingsMutationService mutation = new ConversationSettingsMutationService(
+                views, logs, prefs, syncPoints, groups, null,
+                stateStore, permission, tx, viewCache, history);
+
+        // n: 通知会话冷删除必须回源历史
+        String notifConv = "n:u1";
+        when(permission.canAccess("u1", notifConv)).thenReturn(true);
+        when(stateStore.getConversationPublished(notifConv)).thenReturn(null);
+        when(stateStore.getUserReadSeq("u1", notifConv)).thenReturn(3L);
+        when(syncPoints.find("u1", notifConv)).thenReturn(Optional.empty());
+        when(history.findMaxPersistedSeq(notifConv, null)).thenReturn(10L);
+
+        mutation.deleteConversation("u1", notifConv);
+        verify(syncPoints).updateDeletedSeq("u1", notifConv, 10L);
+
+        // 非规范 ID 或无权限群会话必须在读 conv:pubState 与写库前拒绝
+        assertThrows(BusinessException.class, () -> mutation.deleteConversation("u1", "bad-conv"));
+        when(permission.canAccess("u1", "g:victim")).thenReturn(false);
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> mutation.deleteConversation("u1", "g:victim"));
+        assertEquals(ErrorCode.CONVERSATION_ACCESS_DENIED, ex.getErrorCode());
+        verify(stateStore, never()).getConversationPublished("g:victim");
+        verify(syncPoints, never()).updateDeletedSeq(eq("u1"), eq("g:victim"), any(Long.class));
     }
 
     // ── P0-03: 调用侧按 50 条分片回源 ─────────────────────────────────────────
@@ -402,6 +465,63 @@ class ConversationReviewRegressionTest {
         assertEquals(6L, snapshots.get(c1).getUnreadCount());
         assertEquals(12L, snapshots.get(c2).getReadSeq());
         assertEquals(3L, snapshots.get(c2).getUnreadCount());
+    }
+
+    @Test
+    void readSnapshotsShouldMergeHotPeerReadSeqWithPersistedSyncPoint() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+
+        String convId = "s:u1:u2";
+        when(conversationService.getConversations("u1", List.of(convId))).thenReturn(List.of(
+                conv("u1", convId, ChatType.PRIVATE.getCode(), "u2")));
+        when(stateStore.getConversationPublished(convId))
+                .thenReturn(new ConversationStateStore.PublishedProgress(15L, 0L));
+        when(stateStore.getUserReadSeq("u1", convId)).thenReturn(5L);
+        when(stateStore.getUserReadSeq("u2", convId)).thenReturn(14L);
+        when(syncPoints.findByIds("u1", List.of(convId))).thenReturn(List.of(
+                syncPoint("u1", convId, 5L, 15L, 0L, -1L)));
+        when(syncPoints.findByKeys(any())).thenReturn(List.of(
+                syncPoint("u2", convId, 9L, 15L, 0L, -1L)));
+
+        ConversationVisibilityResolver resolver = ConversationVisibilityResolver.basic(stateStore, syncPoints);
+        ConversationSyncServiceImpl syncService = new ConversationSyncServiceImpl(
+                conversationService, stateStore, mock(ReadStateService.class), resolver, syncPoints,
+                ConversationSyncServiceImpl.DEFAULT_MAX_TOTAL_PULLED_BYTES);
+
+        Map<String, ConversationReadSnapshot> snapshots = syncService.getConversationReadSnapshots("u1", List.of(convId));
+        assertEquals(14L, snapshots.get(convId).getPeerReadSeq());
+    }
+
+    @Test
+    void readStateShouldSkipEmptyConversationAndShortCircuitStaleAckPersistence() {
+        ConversationService conversationService = mock(ConversationService.class);
+        ConversationStateStore stateStore = mock(ConversationStateStore.class);
+        ReadSeqPersistenceWriter persistenceWriter = mock(ReadSeqPersistenceWriter.class);
+        ReadStateAsyncEventWriter eventWriter = mock(ReadStateAsyncEventWriter.class);
+        UserConversationSyncPointRepository syncPoints = mock(UserConversationSyncPointRepository.class);
+        ConversationVisibilityResolver resolver = ConversationVisibilityResolver.basic(stateStore, syncPoints);
+        ReadStateServiceImpl readState = new ReadStateServiceImpl(
+                conversationService, stateStore, persistenceWriter, eventWriter, resolver);
+
+        // 空会话/伪造单聊 knownMaxSeq <= 0：不写 Redis r=0，不入队持久化
+        when(stateStore.getConversationPublished("s:nobody:u1")).thenReturn(null);
+        assertEquals(0L, readState.acknowledge("u1", "s:nobody:u1", 5L).getReadSeq());
+        verify(stateStore, never()).advanceReadSeqIfPresent(any(), any(), any(Long.class), any(Long.class));
+        verify(stateStore, never()).advanceReadSeqOnly(any(), any(), any(Long.class), any(Long.class), any(Long.class));
+        verify(persistenceWriter, never()).enqueue(any(), any(), any(Long.class));
+        verify(persistenceWriter, never()).enqueue(any(), any(), any(Long.class), any(Boolean.class));
+
+        // 乱序旧 ACK（requestedReadSeq < state.readSeq）：直接短路，不入队 ReadSeqPersistenceWriter
+        when(stateStore.getConversationPublished("s:u1:u2"))
+                .thenReturn(new ConversationStateStore.PublishedProgress(20L, 0L));
+        when(stateStore.advanceReadSeqIfPresent("u1", "s:u1:u2", 3L, 20L))
+                .thenReturn(new ConversationStateStore.ReadState(10L, 10, false));
+        assertFalse(readState.acknowledge("u1", "s:u1:u2", 3L).isChanged());
+        verify(persistenceWriter, never()).enqueue(any(), any(), any(Long.class));
+        verify(persistenceWriter, never()).enqueue(any(), any(), any(Long.class), any(Boolean.class));
+        verify(eventWriter, never()).enqueue(any(), any(), any(Long.class), any(), anyList());
     }
 
     private static Group group(String id, GroupTypeEnum type, GroupStatusEnum status, long membershipVersion) {

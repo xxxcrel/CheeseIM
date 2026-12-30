@@ -26,6 +26,7 @@ import com.cheeseocean.im.common.core.business.transaction.PersistenceTransactio
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
+import com.cheeseocean.im.common.core.util.ConversationIdUtil;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.slf4j.Logger;
@@ -354,13 +355,17 @@ public class ConversationSettingsMutationService {
         if (isBlank(ownerUserId) || isBlank(conversationId)) {
             return;
         }
+        if (!ConversationIdUtil.isCanonical(conversationId)
+                || !accessPermissionService.canAccess(ownerUserId, conversationId)) {
+            throw new BusinessException(ErrorCode.CONVERSATION_ACCESS_DENIED);
+        }
         BoundaryReadResult hot = readHotUserProgressSafely(ownerUserId, conversationId);
-        // Redis 冷缺失或热态读取异常时，按当前授权与群成员版本区间（含超级群）回查已落盘历史水位作为删除边界候选；
-        // 若热态与冷态均因依赖异常无法获得可信删除边界（而非正常 0 水位），拒绝虚假成功。
-        BoundaryReadResult cold = hot.progress() > 0L
+        // 仅当会话级热发布水位（publishedSeq）缺失或热态读取异常时才回查冷历史；
+        // 不能因 hotUserRead > 0 跳过历史回源，否则冷 conv:pubState + 热 readSeq 会截断删除边界导致会话复活。
+        BoundaryReadResult cold = (hot.publishedSeq() > 0L && !hot.failed())
                 ? BoundaryReadResult.OK_ZERO
                 : readColdHistoryProgressSafely(ownerUserId, conversationId);
-        if (cold.failed() && (hot.failed() || hot.progress() == 0L)) {
+        if (cold.failed() && (hot.failed() || hot.publishedSeq() == 0L)) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
         }
         long preTxProgress = Math.max(hot.progress(), cold.progress());
@@ -471,24 +476,25 @@ public class ConversationSettingsMutationService {
     }
 
     private BoundaryReadResult readHotUserProgressSafely(String ownerUserId, String conversationId) {
-        long progress = 0L;
+        long publishedSeq = 0L;
+        long hotUserRead = 0L;
         boolean failed = false;
         try {
             ConversationStateStore.PublishedProgress published =
                     conversationStateStore.getConversationPublished(conversationId);
-            if (published != null && published.seq() > progress) {
-                progress = published.seq();
+            if (published != null && published.seq() > 0L) {
+                publishedSeq = published.seq();
             }
-            Long hotUserRead = conversationStateStore.getUserReadSeq(ownerUserId, conversationId);
-            if (hotUserRead != null && hotUserRead > progress) {
-                progress = hotUserRead;
+            Long readSeq = conversationStateStore.getUserReadSeq(ownerUserId, conversationId);
+            if (readSeq != null && readSeq > 0L) {
+                hotUserRead = readSeq;
             }
         } catch (RuntimeException ex) {
             failed = true;
             log.warn("event=conversation_delete_boundary_hot_read_failed ownerUserId={} conversationId={}",
                     ownerUserId, conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
         }
-        return new BoundaryReadResult(progress, failed);
+        return new BoundaryReadResult(publishedSeq, hotUserRead, failed);
     }
 
     private BoundaryReadResult readColdHistoryProgressSafely(String ownerUserId, String conversationId) {
@@ -519,7 +525,7 @@ public class ConversationSettingsMutationService {
                 }
             }
             long maxPersisted = Math.max(0L, messageHistoryQueryService.findMaxPersistedSeq(conversationId, visibleRanges));
-            return new BoundaryReadResult(maxPersisted, false);
+            return new BoundaryReadResult(maxPersisted, 0L, false);
         } catch (RuntimeException ex) {
             log.warn("event=conversation_delete_boundary_history_read_failed ownerUserId={} conversationId={}",
                     ownerUserId, conversationId, SafeLogSanitizer.sanitizeThrowable(ex));
@@ -527,9 +533,13 @@ public class ConversationSettingsMutationService {
         }
     }
 
-    private record BoundaryReadResult(long progress, boolean failed) {
-        static final BoundaryReadResult OK_ZERO = new BoundaryReadResult(0L, false);
-        static final BoundaryReadResult FAILED = new BoundaryReadResult(0L, true);
+    private record BoundaryReadResult(long publishedSeq, long hotUserRead, boolean failed) {
+        static final BoundaryReadResult OK_ZERO = new BoundaryReadResult(0L, 0L, false);
+        static final BoundaryReadResult FAILED = new BoundaryReadResult(0L, 0L, true);
+
+        long progress() {
+            return Math.max(publishedSeq, hotUserRead);
+        }
     }
 
     private long readPersistedUserProgress(String ownerUserId, String conversationId) {
@@ -544,9 +554,7 @@ public class ConversationSettingsMutationService {
     }
 
     private static boolean isViewBackedConversation(String conversationId) {
-        return conversationId.startsWith("s:")
-                || conversationId.startsWith("g:")
-                || conversationId.startsWith("ng:");
+        return ConversationIdUtil.isCanonical(conversationId);
     }
 
     private static String extractGroupId(String conversationId) {

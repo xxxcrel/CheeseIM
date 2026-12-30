@@ -403,7 +403,15 @@ public class ConversationSyncServiceImpl implements ConversationSyncService {
             snapshot.setUnreadPendingCalibration(false);
             UserConversationSyncPoint peerSp = peerSyncPointByConv.get(conversationId);
             snapshot.setPeerDeliveredSeq(peerSp == null ? 0L : Math.max(0L, peerSp.getDeliveredSeq()));
-            snapshot.setPeerReadSeq(peerSp == null ? 0L : Math.max(0L, peerSp.getReadSeq()));
+            long peerReadSeq = peerSp == null ? 0L : Math.max(0L, peerSp.getReadSeq());
+            String peerUserId = ConversationIdUtil.peerUser(conversationId, userId);
+            if (!isBlank(peerUserId) && conversationStateStore != null) {
+                Long hotPeerRead = conversationStateStore.getUserReadSeq(peerUserId, conversationId);
+                if (hotPeerRead != null && hotPeerRead > peerReadSeq) {
+                    peerReadSeq = hotPeerRead;
+                }
+            }
+            snapshot.setPeerReadSeq(peerReadSeq);
             snapshots.put(conversationId, snapshot);
         }
         return snapshots;

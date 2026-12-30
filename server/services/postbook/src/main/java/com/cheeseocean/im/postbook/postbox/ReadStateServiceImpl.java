@@ -107,6 +107,10 @@ public class ReadStateServiceImpl implements ReadStateService {
             return null;
         }
         long knownMaxSeq = visible.publishedMaxSeq();
+        if (knownMaxSeq <= 0L) {
+            ImMetrics.readAdvance("unchanged");
+            return result(userId, conversationId, 0L, false, List.of());
+        }
         ConversationStateStore.ReadState state = advanceReadSeqWithFallback(
                 userId, conversationId, requestedReadSeq, knownMaxSeq);
         return completeAcknowledge(userId, conversationId, requestedReadSeq, state, knownMaxSeq, targets);
@@ -138,6 +142,10 @@ public class ReadStateServiceImpl implements ReadStateService {
             return null;
         }
         long knownMaxSeq = visible.publishedMaxSeq();
+        if (knownMaxSeq <= 0L) {
+            ImMetrics.readAdvance("unchanged");
+            return result(userId, conversationId, 0L, false, List.of());
+        }
         ConversationStateStore.ReadState state = advanceReadSeqWithFallback(
                 userId, conversationId, requestedReadSeq, knownMaxSeq);
         return completeAcknowledge(userId, conversationId, requestedReadSeq, state, knownMaxSeq, targets);
@@ -162,6 +170,15 @@ public class ReadStateServiceImpl implements ReadStateService {
             ConversationStateStore.ReadState state,
             long knownMaxSeq,
             List<String> targets) {
+        // 相同水位重试（requestedReadSeq >= readSeq）补发尽力在线通知并补写持久存储；
+        // 更旧的乱序 ACK 直接短路，避免重复入队写库与广播老水位通知。
+        boolean shouldCompleteEvents = state.changed()
+                || (state.readSeq() > 0 && requestedReadSeq >= state.readSeq());
+        if (!shouldCompleteEvents) {
+            ImMetrics.readAdvance("unchanged");
+            return result(userId, conversationId, state.readSeq(), false, List.of());
+        }
+
         // 重复 ACK 同样补写持久存储，避免首次推进后进程在持久化入队前退出造成永久缺口；仅追平时清零会话未读快照。
         if (state.readSeq() > 0) {
             boolean caughtUp = state.readSeq() >= knownMaxSeq && state.unread() == 0;
@@ -170,14 +187,6 @@ public class ReadStateServiceImpl implements ReadStateService {
             } else {
                 readSeqPersistenceWriter.enqueue(userId, conversationId, state.readSeq(), false);
             }
-        }
-
-        // 相同水位重试（requestedReadSeq >= readSeq）补发尽力在线通知；更旧的乱序 ACK 不补发老水位通知。
-        boolean shouldCompleteEvents = state.changed()
-                || (state.readSeq() > 0 && requestedReadSeq >= state.readSeq());
-        if (!shouldCompleteEvents) {
-            ImMetrics.readAdvance("unchanged");
-            return result(userId, conversationId, state.readSeq(), false, List.of());
         }
 
         if (readStateAsyncEventWriter != null) {

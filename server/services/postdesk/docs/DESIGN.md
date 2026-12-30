@@ -41,4 +41,4 @@ flowchart LR
 - **入参硬上限防护**：
   - `ConversationFacade.listConversations` 强制 `limit <= 500`；`/batch` 强制 `conversationIds.size() <= 200`；
   - `ServerAdminController` 强制 `syncUsers <= 500`、`createGroup` 初始成员 `<= 2,000`、`add/removeGroupMembers <= 500`。
-- **全量禁重试与并发隔离**：`ApiServerConsumerConfiguration` 对全部 13 个 Dubbo 引用显式配置 `retries = 0`，并对高扇出只读契约（`MessageHistoryQueryService`、`GroupMembershipQueryService`、`ConversationControlEventQueryService`）配置 `actives = 100`，防止重连风暴下超时 3x 自动重试打满 Tomcat 200 线程池。
+- **全量禁重试与并发隔离**：`ApiServerConsumerConfiguration` 对全部 14 个 Dubbo 引用显式配置 `retries = 0`，并对高扇出只读契约（`MessageHistoryQueryService`、`GroupMembershipQueryService`、`OnlineRouteQueryService`）配置 `actives = 100`，防止重连风暴下超时 3x 自动重试打满 Tomcat 200 线程池。

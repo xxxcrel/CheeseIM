@@ -275,6 +275,31 @@ class ConversationFacadeTest {
         verify(historyQueryService).checkPendingSendStatus("u100", "g:crew", List.of("c-1"));
     }
 
+    @Test
+    void checkPendingSendStatusShouldScopeLookupToAuthenticatedSessionUser() {
+        MessageHistoryQueryService historyQueryService = mock(MessageHistoryQueryService.class);
+        PendingSendStatusItem pendingItem = PendingSendStatusItem.pending("c-1");
+        when(historyQueryService.checkPendingSendStatus("u200", "g:crew", List.of("c-1")))
+                .thenReturn(List.of(pendingItem));
+
+        ConversationFacade facade = new ConversationFacade(
+                mock(ConversationService.class),
+                mock(ConversationSyncService.class),
+                mock(ReadStateService.class),
+                historyQueryService,
+                mock(UserInfoService.class),
+                mock(GroupMembershipQueryService.class),
+                mock(MessageMutationService.class));
+
+        PendingSendStatusRequest request = new PendingSendStatusRequest();
+        request.setClientMsgIds(List.of("c-1"));
+
+        PendingSendStatusResponse response = facade.checkPendingSendStatus(session("u200"), "g:crew", request);
+        assertEquals("PENDING", response.getItems().get(0).getStatus());
+        verify(historyQueryService).checkPendingSendStatus("u200", "g:crew", List.of("c-1"));
+        verify(historyQueryService, never()).checkPendingSendStatus("u100", "g:crew", List.of("c-1"));
+    }
+
     private static ConversationFacade createFacade(
             ConversationService conversationService,
             UserInfoService userInfoService) {

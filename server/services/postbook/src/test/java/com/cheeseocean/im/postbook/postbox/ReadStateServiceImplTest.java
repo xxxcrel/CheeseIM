@@ -144,7 +144,7 @@ class ReadStateServiceImplTest {
         assertEquals(7L, result.getReadSeq());
         assertTrue(result.getNotifyUserIds().isEmpty());
         verify(stateStore).advanceReadSeqOnly("u1", "g:crew", 6L, 7L, 10L);
-        verify(writer).enqueue("u1", "g:crew", 7L, false);
+        verifyNoInteractions(writer);
         verifyNoInteractions(dispatcher);
     }
 

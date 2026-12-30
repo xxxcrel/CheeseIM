@@ -23,8 +23,8 @@ import java.util.Map;
  *
  * <p>同一 {@code (recipientUserId, deviceId, conversationId)} 在微批窗口内仅保留最大单调
  * {@code deliveredSeq} 高水位，合并后经 {@link ControlNotificationDispatcher#dispatchBatch}
- * 尽力在线推送给发件人；权威送达水位由 Redis {@code uc:delivered:*} 与
- * {@code im_user_conversation_delivery_state} 保存，不再写入控制事件持久化 outbox，
+ * 尽力在线推送给发件人；权威送达水位由 Redis {@code uc:s:<userId>:<conversationId>} 的 {@code d} 字段与
+ * {@code im_user_conversation_sync_point.delivered_seq} 保存，不再写入控制事件持久化 outbox，
  * 离线发件人通过会话同步收敛最新送达状态。</p>
  *
  * @author xxxcrel

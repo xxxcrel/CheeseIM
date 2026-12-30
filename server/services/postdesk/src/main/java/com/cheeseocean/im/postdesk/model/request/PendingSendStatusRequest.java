@@ -1,5 +1,6 @@
 package com.cheeseocean.im.postdesk.model.request;
 
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -16,5 +17,5 @@ public class PendingSendStatusRequest {
 
     @NotEmpty(message = "clientMsgIds 不能为空")
     @Size(max = 100, message = "clientMsgIds 数量不能超过 100")
-    private List<String> clientMsgIds;
+    private List<@NotBlank(message = "clientMsgId 不能为空") String> clientMsgIds;
 }

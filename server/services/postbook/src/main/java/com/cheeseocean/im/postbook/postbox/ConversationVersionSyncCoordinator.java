@@ -139,13 +139,15 @@ final class ConversationVersionSyncCoordinator {
         long contiguousVersion = expected - 1L;
 
         if (logs.size() >= VERSION_SYNC_LIMIT && gapLog == null && contiguousVersion > version) {
-            fillIncrementalOrFallbackFull(ownerUserId, anchor, now, contiguousVersion, contiguous, result);
+            result.setVersion(contiguousVersion);
+            fillIncrementalSync(ownerUserId, contiguous, result);
             return result;
         }
 
         if (gapLog != null) {
             if (isWithinLateCommitGrace(gapLog.getCreatedAt(), now)) {
-                fillIncrementalOrFallbackFull(ownerUserId, anchor, now, contiguousVersion, contiguous, result);
+                result.setVersion(contiguousVersion);
+                fillIncrementalSync(ownerUserId, contiguous, result);
                 return result;
             }
             result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
@@ -155,7 +157,8 @@ final class ConversationVersionSyncCoordinator {
 
         if (contiguousVersion < anchor.version()) {
             if (isWithinLateCommitGrace(anchor.updatedAtMillis(), now)) {
-                fillIncrementalOrFallbackFull(ownerUserId, anchor, now, contiguousVersion, contiguous, result);
+                result.setVersion(contiguousVersion);
+                fillIncrementalSync(ownerUserId, contiguous, result);
                 return result;
             }
             result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
@@ -163,27 +166,9 @@ final class ConversationVersionSyncCoordinator {
             return result;
         }
 
-        fillIncrementalOrFallbackFull(ownerUserId, anchor, now, contiguousVersion, contiguous, result);
-        return result;
-    }
-
-    private void fillIncrementalOrFallbackFull(
-            String ownerUserId,
-            ConversationVersionAnchor anchor,
-            long now,
-            long incrementalVersion,
-            List<ConversationVersionLog> contiguous,
-            ConversationIncrementalSyncResult result) {
-        result.setVersion(incrementalVersion);
+        result.setVersion(contiguousVersion);
         fillIncrementalSync(ownerUserId, contiguous, result);
-        Set<String> insertedIds = result.getInsert().stream()
-                .filter(Objects::nonNull)
-                .map(UserConversation::getConversationId)
-                .collect(Collectors.toSet());
-        if (viewCache.hasReappearedDeletedConversationNotIn(ownerUserId, insertedIds)) {
-            result.setVersion(resolveFullSyncSafeVersion(ownerUserId, anchor, now));
-            fillFullSync(ownerUserId, result);
-        }
+        return result;
     }
 
     private ConversationVersionAnchor resolveAnchor(String ownerUserId) {

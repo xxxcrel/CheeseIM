@@ -348,6 +348,18 @@ class ConversationControllerTest {
                         .content("{\"clientMsgIds\":[]}")
                         .header("Authorization", "Bearer token"))
                 .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/im/conversations/g:crew/send-status")
+                        .contentType("application/json")
+                        .content("{\"clientMsgIds\":[\"\"]}")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/im/conversations/g:crew/send-status")
+                        .contentType("application/json")
+                        .content("{\"clientMsgIds\":[null]}")
+                        .header("Authorization", "Bearer token"))
+                .andExpect(status().isBadRequest());
     }
 
     private static MockMvc mockMvc(ConversationFacade conversationFacade) {

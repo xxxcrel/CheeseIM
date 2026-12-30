@@ -265,33 +265,6 @@ public final class ConversationViewCache {
         return filterNotDeleted(ownerUserId, List.of(conversationId)).isEmpty();
     }
 
-    /**
-     * 检查用户是否存在 {@code deleted_seq >= 0} 且当前已重现（有权限且 {@code visibleMaxSeq > deleted_seq}）
-     * 但未出现在本批增量 {@code insert} 集合中的会话。
-     */
-    boolean hasReappearedDeletedConversationNotIn(String ownerUserId, Set<String> reportedInsertIds) {
-        if (syncPointRepository == null || isBlank(ownerUserId)) {
-            return false;
-        }
-        List<UserConversationSyncPoint> syncPoints = syncPointRepository.findByUserId(ownerUserId);
-        if (syncPoints == null || syncPoints.isEmpty()) {
-            return false;
-        }
-        List<String> candidateIds = new ArrayList<>();
-        for (UserConversationSyncPoint sp : syncPoints) {
-            if (sp == null || isBlank(sp.getConversationId()) || sp.getDeletedSeq() < 0L) {
-                continue;
-            }
-            if (reportedInsertIds == null || !reportedInsertIds.contains(sp.getConversationId())) {
-                candidateIds.add(sp.getConversationId());
-            }
-        }
-        if (candidateIds.isEmpty()) {
-            return false;
-        }
-        return !visibleIds(ownerUserId, candidateIds).isEmpty();
-    }
-
     private List<String> filterNotDeleted(String ownerUserId, List<String> allowedIds) {
         if (syncPointRepository == null || isBlank(ownerUserId) || allowedIds == null || allowedIds.isEmpty()) {
             return allowedIds == null ? new ArrayList<>() : allowedIds;
