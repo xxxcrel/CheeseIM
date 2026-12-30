@@ -23,7 +23,7 @@
 | 用户同步水位 | `im_user_conversation_sync_point` 的 `read_seq` 与 `delivered_seq` | 主存储 + Redis write-behind | 主存储恢复到备份点；Redis 留空并按主存储/lazy read 重建，接受经批准的 write-behind RPO |
 | 消息变更 | `im_message_mutation` | 主存储 | 与消息历史同一时间线恢复；客户端按会话 mutation cursor 增量同步撤回状态 |
 | 普通群扇出 | `group-fanout`、成员 epoch | Kafka + PostgreSQL | 联合核对消息成员版本、成员区间和消费位点。重放从任务首个成员页开始，允许重复传输。 |
-| DLT 运维审计 | `dlt_redrive_audit` | 主存储 | 必须恢复；DLT record 本体仍在 Kafka，不以审计表/集合代替 |
+| DLT 运维审计 | `im_dlt_redrive_audit` | 主存储 | 必须恢复；DLT record 本体仍在 Kafka，不以审计表/集合代替 |
 | 在线连接与直推事实 | route、session 反向索引、login lease、`gateway:push:node:{nodeId}` | Redis + 进程连接 | **全部丢弃重建**；客户端重连并由 `postoffice` 重新注册直推端点，禁止复活旧 route/lease |
 | 离线推送设备 Token | `DeviceToken`（`postman` 零 DB，仅存于 Redis） | Redis | 留空；客户端重连后调用 `registerDeviceToken` 自然重建，重建窗口内离线推送会降级跳过 |
 | 短期幂等 | ingress/message/delivery/API/consumer inbox、push state | Redis | 默认不回灌旧快照；恢复前评估 Kafka 回放窗口和重复副作用 |

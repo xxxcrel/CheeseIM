@@ -60,7 +60,7 @@ java -jar ops-cli.jar redrive \
 执行过程：
 
 1. 精确读取 DLT offset 并校验 retained range、original-topic header 与 checksum；
-2. operationId 在业务存储（`dlt_redrive_audit`）中绑定记录身份、operator、reason，并抢占有 generation 的短租约；
+2. operationId 在业务存储（`im_dlt_redrive_audit`）中绑定记录身份、operator、reason，并抢占有 generation 的短租约；
 3. 以新的 Kafka CreateTime 复制到原 source topic，附加稳定 operationId 和 DLT identity header；
 4. 等待 broker ACK 后将审计标记为 COMPLETED。
 

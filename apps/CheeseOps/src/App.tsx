@@ -1239,10 +1239,8 @@ export function App() {
                   className="rounded bg-[#161b26] border border-[#2a3344] px-2.5 py-1.5 text-xs text-white font-mono"
                 >
                   <option value="ingress">ingress</option>
-                  <option value="history">history</option>
-                  <option value="delivery">delivery</option>
                   <option value="group-fanout">group-fanout</option>
-                  <option value="offline-push">offline-push</option>
+                  <option value="offlinepush">offlinepush</option>
                 </select>
               </div>
               <div className="flex flex-col gap-1">

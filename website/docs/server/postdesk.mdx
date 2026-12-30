@@ -235,7 +235,7 @@ flowchart TD
 `ApiServerConsumerConfiguration` 为全部 15 个 `common-api` 契约提供唯一 `@Primary` `ReferenceBean`（`check = false`）：
 
 - **全量 `retries = 0`**：所有读写契约均禁用 Dubbo 自动重试，防止下游慢抖或重连风暴期间超时触发 3 倍重试放大并打满 Tomcat `200` 工作线程。
-- **客户端 `actives` 并发舱壁**：11 个高频读取与控制面契约（`FriendRelationService`、`UserInfoService`、`ConversationService`、`ConversationSyncService`、`ReadStateService`、`ConversationControlEventQueryService`、`MessageHistoryQueryService`、`GroupMembershipQueryService`、`MediaService`、`OnlineRouteQueryService`）配置 `actives = 100`，`UserSecurityService` 配置 `actives = 50`，在调用端提前隔离慢依赖。
+- **客户端 `actives` 并发舱壁**：高频读取与控制面契约（`FriendRelationService`、`UserInfoService`、`ConversationService`、`ConversationSyncService`、`ReadStateService`、`MessageHistoryQueryService`、`GroupMembershipQueryService`、`MediaService`、`OnlineRouteQueryService`）配置 `actives = 100`，`UserSecurityService` 配置 `actives = 50`，在调用端提前隔离慢依赖。
 
 ---
 

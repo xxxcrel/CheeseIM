@@ -104,7 +104,6 @@ all-in-one 将 provider 装配在同一 JVM，不能据此推导独立服务依�
 | DTO | `UserDTO` | `UserVO` 直接当 Service 返回 |
 | Request/Response | `CreateUserRequest` / `UserResponse` | `CreateUserReq` |
 | 枚举 | `UserStatusEnum`（含 `code`/`desc`/`fromCode`） | `UserStatus` 直接散值 |
-| Mongo Document | `UserDoc` 或 `UserDocument` | `UserEntity` |
 | 转换器 | `UserConverter`（`toDomain` / `toDocument`） | 在 Service 内联转换 |
 | 异常 | `BusinessException` | raw `RuntimeException` 上抛 |
 | 方法名 | 动词开头，语义清晰 | `doIt` / `process` / `handle` / `test` |
@@ -153,7 +152,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 ## 7. 序列与状态机（重点）
 
 - 会话 seq **必须**经无状态 `ConversationSeqAllocator`（`common-core/.../store/sequence/conversation/`）在历史存储本地事务内分配：
-  - 由 `MessageHistoryRepository.commitBatch` 在同一历史事务内按会话升序锁定序列表行（关系库 `im_conversation_sequence` / Mongo `conversation_sequence`），核对身份并由 `ConversationSeqAllocator.assignBatchSeqs` 依据已提交上界批量分配，与消息历史、附件和带 `payloadFingerprint` 的幂等映射原子提交。
+  - 由 `MessageHistoryRepository.commitBatch` 在同一历史事务内按会话升序锁定序列表行（`im_conversation_sequence`），核对身份并由 `ConversationSeqAllocator.assignBatchSeqs` 依据已提交上界批量分配，与消息历史、附件和带 `payloadFingerprint` 的幂等映射原子提交。
   - 允许事务回滚或确定性冲突导致未使用空号，严禁 seq 重复、回退或提前对外暴露未提交号。
 - **禁止**用通用自增器 / `INCRBY`、独立 Redis 号段或业务库另开写入通道替代历史事务内定序。
 - 会话 seq 只有这一条分配路径；禁止新增通用或本地序列分配器。
@@ -203,7 +202,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 全局多端策略通过 `CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE` 启用。发布时必须先升级所有 postoffice
   并 drain 旧连接，再集中设为 true；混部期间禁止开启。
 - DLT 查询/redrive 只允许通过 `ops-cli`；查询不提交 offset，redrive 必须提供 operationId、checksum、
-  operatorId 和 reason，并长期写入 `dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
+  operatorId 和 reason，并长期写入 `im_dlt_redrive_audit`。详见 `docs/DLT_RUNBOOK.md`。
 - 六个独立生产进程显式拥有 Actuator/Prometheus，管理端口固定为 19079–19082、19085 与 19086，可由
   `CHEESEIM_*_MANAGEMENT_PORT` 覆盖。只暴露 health/info/prometheus；liveness 不包含中间件，
   readiness 包含 `redis` 及有状态模块的 `storage`（`postbook`/`postdepot`/`postmaster` 按生效引擎探活存储层；`postdesk`/`postoffice`/`postman` 无 DB 依赖不含 `storage` 探针）。管理端口必须只对 kubelet/Prometheus/运维网开放。
@@ -217,7 +216,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 - 协议源在 `server/common/common-api/src/main/proto/message_protocol.proto`。
 - 改完必须 `./gradlew :common-api:generateProto` 重生成；不要手改 `protocol/` 目录下生成代码。
 - 新字段用类型化 nested message，不要用 `int32` 套复杂结构。
-- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 均采用尽力在线直推，离线恢复分别由 `/read-snapshots`（`readSeq` + `peerDeliveredSeq`）与 `im_message_mutation` 覆盖（`GET /api/im/conversations/control-events` 保留空页兼容响应）；强制下线使用定向节点命令。
+- `CHAT_READ/CHAT_REVOKE/FORCE_LOGOUT` 均已有 typed payload；`CHAT_READ` 与 `CHAT_REVOKE` 均已收敛到核心服务，撤回历史必须 merge mutation overlay，禁止物理删除原消息块。`CHAT_READ`、`CHAT_DELIVERY`、`CHAT_REVOKE` 与 `MESSAGE_SEND_REJECTED` 均采用尽力在线直推，离线恢复分别由 `/read-snapshots`（`readSeq` + `peerDeliveredSeq` + `peerReadSeq`）、`im_message_mutation`（`/mutations`）与 `POST /api/im/conversations/{conversationId}/send-status` 覆盖（`GET /api/im/conversations/control-events` 保留空页兼容响应）；强制下线使用定向节点命令。
 - TCP/WS 当前均使用 typed Protobuf envelope，WS 为 Binary Frame；新代码禁止重新引入 JSON 客户端命令路径。
 
 ## 11. 测试
@@ -226,7 +225,7 @@ postdesk Controller  ──HTTP──> Facade ──Dubbo──> postbook / post
 
 - `./gradlew compileJava`：编译校验。
 - `./gradlew :{模块}:test`：单模块测试，禁止硬连真实数据库或 Redis。
-- 存储契约测试使用 H2（PostgreSQL/MySQL 模式）或 Mockito mock（Mongo 扩展模块使用嵌入式 `mongo-java-server`）。
+- 存储契约测试使用 H2（PostgreSQL 模式）或 Mockito mock。
 - 队列测试用 `ChronicleQueueAdapter` 的内存实现或 mock `QueueAdapter`。
 - 单测覆盖：会话序号批量分配、ConversationIdUtil、策略引擎、Converter；这些是纯逻辑无 IO 的重点。
 

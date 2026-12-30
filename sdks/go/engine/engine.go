@@ -533,6 +533,7 @@ func (e *Engine) DeleteConversation(ctx context.Context, conversationID string) 
 	}
 	e.mu.Lock()
 	delete(e.typing, conversationID)
+	delete(e.mutationCursors, conversationID)
 	if e.activeConvID == conversationID {
 		e.activeConvID = ""
 	}
@@ -1039,12 +1040,28 @@ func (e *Engine) getMutationCursor(st Store, conversationID string) sdktypes.Mes
 	return e.mutationCursors[conversationID]
 }
 
+func isMutationCursorAfter(next, prev sdktypes.MessageMutationSyncCursor) bool {
+	if next.AfterCreatedAt > prev.AfterCreatedAt {
+		return true
+	}
+	if next.AfterCreatedAt < prev.AfterCreatedAt {
+		return false
+	}
+	return next.AfterMutationID != "" && next.AfterMutationID > prev.AfterMutationID
+}
+
 func (e *Engine) setMutationCursor(st Store, conversationID string, cursor sdktypes.MessageMutationSyncCursor) {
 	if mcs, ok := st.(MutationCursorStore); ok {
-		_ = mcs.SetMutationCursor(conversationID, cursor)
+		if prev, err := mcs.GetMutationCursor(conversationID); err != nil || isMutationCursorAfter(cursor, prev) {
+			_ = mcs.SetMutationCursor(conversationID, cursor)
+		}
 	}
 	e.mu.Lock()
-	e.mutationCursors[conversationID] = cursor
+	if e.store == st {
+		if prev, ok := e.mutationCursors[conversationID]; !ok || isMutationCursorAfter(cursor, prev) {
+			e.mutationCursors[conversationID] = cursor
+		}
+	}
 	e.mu.Unlock()
 }
 
@@ -1076,6 +1093,9 @@ func (e *Engine) syncConversationMutations(ctx context.Context, st Store, conver
 		page, err := mc.SyncConversationMutations(ctx, conversationID, cursor, e.controlEventPageSize)
 		if err != nil {
 			return err
+		}
+		if e.Store() != st {
+			return nil
 		}
 		for _, m := range page.Mutations {
 			if m.ServerMsgID == "" {
@@ -1112,10 +1132,7 @@ func (e *Engine) syncConversationMutations(ctx context.Context, st Store, conver
 			AfterCreatedAt:  page.NextCreatedAt,
 			AfterMutationID: page.NextMutationID,
 		}
-		advanced := nextCursor.AfterCreatedAt > cursor.AfterCreatedAt ||
-			(nextCursor.AfterCreatedAt == cursor.AfterCreatedAt &&
-				nextCursor.AfterMutationID != "" &&
-				nextCursor.AfterMutationID != cursor.AfterMutationID)
+		advanced := isMutationCursorAfter(nextCursor, cursor)
 		if advanced {
 			cursor = nextCursor
 			e.setMutationCursor(st, conversationID, cursor)
@@ -1158,45 +1175,61 @@ func (e *Engine) reconcilePendingSendStatus(ctx context.Context, st Store) {
 		if len(clientIDs) == 0 {
 			continue
 		}
-		resp, err := ssc.CheckPendingSendStatus(ctx, conv.ConversationID, clientIDs)
-		if err != nil {
-			e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
-			continue
-		}
-		for _, item := range resp.Items {
-			local, found := pendingByClientID[item.ClientMsgID]
-			if !found {
+		const maxPendingSendStatusBatch = 100
+		for start := 0; start < len(clientIDs); start += maxPendingSendStatusBatch {
+			end := start + maxPendingSendStatusBatch
+			if end > len(clientIDs) {
+				end = len(clientIDs)
+			}
+			resp, err := ssc.CheckPendingSendStatus(ctx, conv.ConversationID, clientIDs[start:end])
+			if err != nil {
+				e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
 				continue
 			}
-			switch item.Status {
-			case sdktypes.PendingSendStatusCommitted:
-				if item.ServerMsgID != "" {
-					local.ServerMsgID = item.ServerMsgID
+			if e.Store() != st {
+				return
+			}
+			for _, item := range resp.Items {
+				local, found := pendingByClientID[item.ClientMsgID]
+				if !found {
+					continue
 				}
-				if item.Seq > local.Sequence {
-					local.Sequence = item.Seq
-				}
-				local.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
-				local.Status = sdktypes.MessageStatusDelivered
-				saved, uerr := st.UpsertMessages(conv.ConversationID, []MessageRecord{local})
-				if uerr == nil && len(saved) > 0 {
-					if saved[0].Sequence > 0 {
-						_, _ = recordCoveredSeq(st, conv.ConversationID, saved[0].Sequence)
-						e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, saved[0].Sequence)
+				switch item.Status {
+				case sdktypes.PendingSendStatusCommitted:
+					if item.ServerMsgID != "" {
+						local.ServerMsgID = item.ServerMsgID
 					}
-					e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: saved})
+					if item.Seq > local.Sequence {
+						local.Sequence = item.Seq
+					}
+					local.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
+					local.Status = sdktypes.MessageStatusDelivered
+					saved, uerr := st.UpsertMessages(conv.ConversationID, []MessageRecord{local})
+					if uerr == nil && len(saved) > 0 {
+						if saved[0].Sequence > 0 {
+							updatedCovered, _ := recordCoveredSeq(st, conv.ConversationID, saved[0].Sequence)
+							if _, isCoverage := st.(CoverageStore); isCoverage {
+								if contiguous := imsync.ContiguousEndFrom(updatedCovered, 1); contiguous > 0 {
+									e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, contiguous)
+								}
+							} else {
+								e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, saved[0].Sequence)
+							}
+						}
+						e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: saved})
+					}
+				case sdktypes.PendingSendStatusRejected:
+					_ = e.applyMessageSendRejected(st, sdktypes.MessageSendRejectedUpdate{
+						ConversationID: conv.ConversationID,
+						ServerMsgID:    firstNonEmpty(item.ServerMsgID, local.ServerMsgID),
+						ClientMsgID:    item.ClientMsgID,
+						SenderID:       userID,
+						Code:           item.ErrorCode,
+						RejectedAt:     item.RejectedAt,
+					})
+				case sdktypes.PendingSendStatusPending:
+					// 继续保留等待。
 				}
-			case sdktypes.PendingSendStatusRejected:
-				_ = e.applyMessageSendRejected(st, sdktypes.MessageSendRejectedUpdate{
-					ConversationID: conv.ConversationID,
-					ServerMsgID:    firstNonEmpty(item.ServerMsgID, local.ServerMsgID),
-					ClientMsgID:    item.ClientMsgID,
-					SenderID:       userID,
-					Code:           item.ErrorCode,
-					RejectedAt:     item.RejectedAt,
-				})
-			case sdktypes.PendingSendStatusPending:
-				// 继续保留等待。
 			}
 		}
 	}
@@ -1471,6 +1504,7 @@ func (e *Engine) handleEventOverflow(stop <-chan struct{}) {
 		e.emit(Event{Kind: EventError, Err: err})
 	}
 	e.syncAllConversationMutations(ctx, st)
+	e.reconcilePendingSendStatus(ctx, st)
 	e.replayPendingDeliveryAcks(st)
 	e.emit(Event{Kind: EventResyncRequired})
 }

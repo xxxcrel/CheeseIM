@@ -409,7 +409,7 @@ export function ClusterTopologyGraph({
               PostgreSQL + Redis
             </text>
             <text x="581" y="401" textAnchor="middle" fill="#8b949e" fontSize="10">
-              业务库 / 历史分区 / 路由与号段
+              业务库 / 历史分区 / 路由与热态
             </text>
           </g>
 

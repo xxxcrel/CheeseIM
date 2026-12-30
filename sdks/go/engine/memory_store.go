@@ -402,7 +402,9 @@ func (s *MemoryStore) SetMutationCursor(conversationID string, cursor sdktypes.M
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.mutationCursors[conversationID] = cursor
+	if prev, ok := s.mutationCursors[conversationID]; !ok || isMutationCursorAfter(cursor, prev) {
+		s.mutationCursors[conversationID] = cursor
+	}
 	return nil
 }
 

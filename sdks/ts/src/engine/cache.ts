@@ -10,6 +10,7 @@ const DEFAULT_IDB_NAME = "cheeseim-sdk-cache-v1";
 const IDB_VERSION = 1;
 const STORE_USER_CACHE = "user_cache";
 const DEFAULT_MAX_CACHED_MESSAGES_PER_CONV = 200;
+const DEFAULT_MAX_CACHED_TOMBSTONES = 2000;
 
 export interface UserCacheSnapshot {
   userId: string;
@@ -34,15 +35,25 @@ export interface UserCacheStoreLike {
 function trimSnapshot(
   snapshot: UserCacheSnapshot,
   maxMessagesPerConv: number,
+  maxTombstones = DEFAULT_MAX_CACHED_TOMBSTONES,
 ): UserCacheSnapshot {
   const trimmedMessages: Record<string, MessageRecord[]> = {};
   for (const [convId, list] of Object.entries(snapshot.messagesByConv)) {
     trimmedMessages[convId] =
       list.length > maxMessagesPerConv ? list.slice(-maxMessagesPerConv) : list;
   }
+  let trimmedTombstones = snapshot.revokeTombstones;
+  if (trimmedTombstones) {
+    const entries = Object.entries(trimmedTombstones);
+    if (entries.length > maxTombstones) {
+      entries.sort((a, b) => (b[1].revokedAt || 0) - (a[1].revokedAt || 0));
+      trimmedTombstones = Object.fromEntries(entries.slice(0, maxTombstones));
+    }
+  }
   return {
     ...snapshot,
     messagesByConv: trimmedMessages,
+    revokeTombstones: trimmedTombstones,
     updatedAt: Date.now(),
   };
 }

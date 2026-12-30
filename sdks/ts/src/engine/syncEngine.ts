@@ -317,6 +317,7 @@ export class CheeseSyncEngine {
   private controlEventCursor = 0;
   private mutationCursors = new Map<string, MessageMutationSyncCursor>();
   private revokeTombstones = new Map<string, RevokeTombstone>();
+  private coveredRangesByConv = new Map<string, Array<{ beginSeq: number; endSeq: number }>>();
   private roster: RosterSnapshot = {
     friends: [],
     incomingRequests: [],
@@ -461,6 +462,7 @@ export class CheeseSyncEngine {
     this.controlEventCursor = 0;
     this.mutationCursors.clear();
     this.revokeTombstones.clear();
+    this.coveredRangesByConv.clear();
 
     // 1. 优先从本地缓存恢复，并清洗历史缓存中可能残留的通知会话/通知 JSON 脏消息
     const cached = await this.cache.load(session.userId);
@@ -541,6 +543,7 @@ export class CheeseSyncEngine {
     this.controlEventCursor = 0;
     this.mutationCursors.clear();
     this.revokeTombstones.clear();
+    this.coveredRangesByConv.clear();
     this.latencyMs = null;
     if (clearUserCache && prevUserId) {
       await this.cache.clear(prevUserId);
@@ -609,9 +612,10 @@ export class CheeseSyncEngine {
       }
     }
 
-    // 读取已读快照、控制事件、会话撤回增量、pending 发送状态核对、好友/群列表与用户资料
+    // 先拉取已读快照与 maxSeq（补建超级大群等合成会话），再并发同步撤回增量与发送状态核对。
+    await this.syncReadSnapshotsAndMaxSeqs();
+    if (!this.isSameLoginSession(originEpoch, userId)) return;
     await Promise.allSettled([
-      this.syncReadSnapshotsAndMaxSeqs(),
       this.catchUpControlEvents(),
       this.syncAllConversationMutations(),
       this.reconcilePendingSendStatus(),
@@ -669,10 +673,14 @@ export class CheeseSyncEngine {
 
   private async syncReadSnapshotsAndMaxSeqs(): Promise<void> {
     if (!this.session) return;
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const token = this.session.token;
     const [snapshotsRes, maxSeqsRes] = await Promise.allSettled([
-      this.http.getConversationReadSnapshots(this.session.token),
-      this.http.getConversationMaxSeqs(this.session.token),
+      this.http.getConversationReadSnapshots(token),
+      this.http.getConversationMaxSeqs(token),
     ]);
+    if (!this.isSameLoginSession(originEpoch, originUserId)) return;
 
     let changed = false;
     const outgoingStateConvIds = new Set<string>();
@@ -731,11 +739,15 @@ export class CheeseSyncEngine {
 
   async catchUpControlEvents(): Promise<void> {
     if (!this.session) return;
+    const originEpoch = this.sessionEpoch;
+    const originUserId = this.session.userId;
+    const token = this.session.token;
     let hasMore = true;
     let guard = 0;
     while (hasMore && guard < 10) {
       guard += 1;
-      const res = await this.http.syncControlEvents(this.session.token, this.controlEventCursor, 100);
+      const res = await this.http.syncControlEvents(token, this.controlEventCursor, 100);
+      if (!this.isSameLoginSession(originEpoch, originUserId)) return;
       for (const ev of res.events) {
         this.applyControlEvent(ev);
       }
@@ -819,15 +831,14 @@ export class CheeseSyncEngine {
         afterCreatedAt: res.nextCreatedAt,
         afterMutationId: res.nextMutationId,
       };
-      const advanced =
-        nextCursor.afterCreatedAt > cursor.afterCreatedAt ||
-        (nextCursor.afterCreatedAt === cursor.afterCreatedAt &&
-          Boolean(nextCursor.afterMutationId) &&
-          nextCursor.afterMutationId !== cursor.afterMutationId);
+      const advanced = isMutationCursorAfter(nextCursor, cursor);
       if (advanced) {
         cursor = nextCursor;
-        this.mutationCursors.set(conversationId, cursor);
-        this.schedulePersist();
+        const current = this.mutationCursors.get(conversationId);
+        if (!current || isMutationCursorAfter(cursor, current)) {
+          this.mutationCursors.set(conversationId, cursor);
+          this.schedulePersist();
+        }
       }
       if (!res.hasMore || !advanced) {
         break;
@@ -859,51 +870,61 @@ export class CheeseSyncEngine {
 
     await Promise.allSettled(
       tasks.map(async ({ conversationId, clientMsgIds }) => {
-        const res = await this.http.checkPendingSendStatus(token, conversationId, clientMsgIds);
-        if (!this.isSameLoginSession(originEpoch, originUserId)) return;
+        const MAX_PENDING_SEND_STATUS_BATCH = 100;
         let committedAny = false;
-        for (const item of res.items) {
-          if (item.status === "COMMITTED") {
-            const list = this.messagesByConv.get(conversationId);
-            if (!list) continue;
-            const idx = list.findIndex(
-              (m) => m.senderId === originUserId && m.clientMsgId === item.clientMsgId,
-            );
-            if (idx < 0) continue;
-            const prev = list[idx];
-            const nextSeq = Math.max(prev.seq, item.seq ?? 0);
-            const nextMsg: MessageRecord = {
-              ...prev,
-              serverMsgId: item.serverMsgId || prev.serverMsgId,
-              seq: nextSeq,
-              status: MessageStatus.DELIVERED,
-              deliveryState:
-                deliveryStateRank(prev.deliveryState) >= deliveryStateRank("committed")
-                  ? prev.deliveryState
-                  : "committed",
-            };
-            const conv = this.conversations.get(conversationId);
-            if (conv && nextSeq > conv.maxSeq) {
-              conv.maxSeq = nextSeq;
+        let maxSeqChanged = false;
+        for (let start = 0; start < clientMsgIds.length; start += MAX_PENDING_SEND_STATUS_BATCH) {
+          const batch = clientMsgIds.slice(start, start + MAX_PENDING_SEND_STATUS_BATCH);
+          const res = await this.http.checkPendingSendStatus(token, conversationId, batch);
+          if (!this.isSameLoginSession(originEpoch, originUserId)) return;
+          for (const item of res.items) {
+            if (item.status === "COMMITTED") {
+              const list = this.messagesByConv.get(conversationId);
+              if (!list) continue;
+              const idx = list.findIndex(
+                (m) => m.senderId === originUserId && m.clientMsgId === item.clientMsgId,
+              );
+              if (idx < 0) continue;
+              const prev = list[idx];
+              const nextSeq = Math.max(prev.seq, item.seq ?? 0);
+              const candidateMsg: MessageRecord = {
+                ...prev,
+                serverMsgId: item.serverMsgId || prev.serverMsgId,
+                seq: nextSeq,
+                status: prev.revoked ? MessageStatus.REVOKED : MessageStatus.DELIVERED,
+                deliveryState:
+                  deliveryStateRank(prev.deliveryState) >= deliveryStateRank("committed")
+                    ? prev.deliveryState
+                    : "committed",
+              };
+              const nextMsg = this.applyRevokeTombstone(candidateMsg);
+              const conv = this.conversations.get(conversationId);
+              if (conv && nextSeq > conv.maxSeq) {
+                conv.maxSeq = nextSeq;
+                maxSeqChanged = true;
+              }
+              const nextList = [...list];
+              nextList[idx] = nextMsg;
+              this.messagesByConv.set(conversationId, nextList);
+              committedAny = true;
+            } else if (item.status === "REJECTED") {
+              this.handleMessageSendRejected({
+                conversationId,
+                serverMsgId: item.serverMsgId ?? "",
+                clientMsgId: item.clientMsgId,
+                senderId: originUserId,
+                code: item.errorCode ?? 0,
+                rejectedAt: item.rejectedAt ?? 0,
+              });
             }
-            const nextList = [...list];
-            nextList[idx] = nextMsg;
-            this.messagesByConv.set(conversationId, nextList);
-            committedAny = true;
-          } else if (item.status === "REJECTED") {
-            this.handleMessageSendRejected({
-              conversationId,
-              serverMsgId: item.serverMsgId ?? "",
-              clientMsgId: item.clientMsgId,
-              senderId: originUserId,
-              code: item.errorCode ?? 0,
-              rejectedAt: item.rejectedAt ?? 0,
-            });
+            // PENDING 状态保持不变，等待后续核对或推送收敛。
           }
-          // PENDING 状态保持不变，等待后续核对或推送收敛。
         }
         if (committedAny) {
           this.recomputeOutgoingStates(conversationId);
+          if (maxSeqChanged) {
+            this.emitConversations();
+          }
           this.schedulePersist();
         }
       }),
@@ -920,11 +941,12 @@ export class CheeseSyncEngine {
     if (targetMaxSeq <= 0 && existing.length === 0) {
       // 尝试拉取 1..PAGE_SIZE 以应对尚未拿到 maxSeq 的新会话
       await this.pullSeqRange(conversationId, 1, PAGE_SIZE);
-    } else if (existing.length === 0 && targetMaxSeq > 0) {
+    } else if (localMaxSeq <= 0 && targetMaxSeq > 0) {
       const begin = Math.max(1, targetMaxSeq - PAGE_SIZE + 1);
       await this.pullSeqRange(conversationId, begin, targetMaxSeq);
     } else {
-      const gaps = findInternalSeqGaps(existing);
+      const covered = this.coveredRangesByConv.get(conversationId) ?? [];
+      const gaps = findUncoveredRanges(findInternalSeqGaps(existing), covered);
       for (const gap of gaps) {
         await this.pullSeqRange(conversationId, gap.beginSeq, gap.endSeq);
       }
@@ -967,45 +989,68 @@ export class CheeseSyncEngine {
     }
     const originEpoch = this.sessionEpoch;
     const originUserId = this.session.userId;
-    const pulled = await this.http.pullMessages(
-      this.session.token,
-      [{ conversationId, beginSeq, endSeq }],
-      PAGE_SIZE,
-    );
-    if (!this.isSameLoginSession(originEpoch, originUserId)) return [];
-    const chunk = pulled.find((c) => c.conversationId === conversationId);
-    const incoming = (chunk?.messages ?? []).filter((m) => !isNotificationMessage(m));
-    if (incoming.length > 0) {
-      const missingSenderIds: string[] = [];
-      const enriched = incoming.map((m) => {
-        const senderId = m.senderId;
-        if (m.senderName && m.senderName !== senderId) {
-          this.userNicknames.set(senderId, m.senderName);
-          return m;
-        }
-        const known = this.userNicknames.get(senderId);
-        if (known) {
-          return { ...m, senderName: known };
-        }
-        if (senderId) {
-          missingSenderIds.push(senderId);
-        }
-        return m;
-      });
-      this.appendMessages(conversationId, enriched);
+    let cursorBegin = beginSeq;
+    let guard = 0;
+    while (cursorBegin <= endSeq && guard < 20) {
+      guard += 1;
+      const pulled = await this.http.pullMessages(
+        this.session.token,
+        [{ conversationId, beginSeq: cursorBegin, endSeq }],
+        PAGE_SIZE,
+      );
       if (!this.isSameLoginSession(originEpoch, originUserId)) return [];
-      if (isCanonicalDirectConversationId(conversationId, originUserId)) {
-        const maxPeerPulled = enriched.reduce(
-          (m, item) => (item.senderId !== originUserId ? Math.max(m, item.seq) : m),
-          0,
-        );
-        if (maxPeerPulled > 0) {
-          this.ws.sendDeliveryAck(conversationId, maxPeerPulled);
+      const chunk = pulled.find((c) => c.conversationId === conversationId);
+      const incoming = (chunk?.messages ?? []).filter((m) => !isNotificationMessage(m));
+      if (incoming.length > 0) {
+        const missingSenderIds: string[] = [];
+        const enriched = incoming.map((m) => {
+          const senderId = m.senderId;
+          if (m.senderName && m.senderName !== senderId) {
+            this.userNicknames.set(senderId, m.senderName);
+            return m;
+          }
+          const known = this.userNicknames.get(senderId);
+          if (known) {
+            return { ...m, senderName: known };
+          }
+          if (senderId) {
+            missingSenderIds.push(senderId);
+          }
+          return m;
+        });
+        this.appendMessages(conversationId, enriched);
+        if (!this.isSameLoginSession(originEpoch, originUserId)) return [];
+        if (isCanonicalDirectConversationId(conversationId, originUserId)) {
+          const maxPeerPulled = enriched.reduce(
+            (m, item) => (item.senderId !== originUserId ? Math.max(m, item.seq) : m),
+            0,
+          );
+          if (maxPeerPulled > 0) {
+            this.ws.sendDeliveryAck(conversationId, maxPeerPulled);
+          }
+        }
+        if (missingSenderIds.length > 0) {
+          void this.fetchUserNicknames(missingSenderIds);
         }
       }
-      if (missingSenderIds.length > 0) {
-        void this.fetchUserNicknames(missingSenderIds);
+      const chunkCompleted = chunk ? chunk.completed : true;
+      const chunkEnd = chunk?.endSeq && chunk.endSeq > 0 ? chunk.endSeq : 0;
+      const coveredEnd = chunkCompleted
+        ? endSeq
+        : chunkEnd >= cursorBegin
+          ? chunkEnd
+          : 0;
+      if (coveredEnd >= cursorBegin) {
+        const prev = this.coveredRangesByConv.get(conversationId) ?? [];
+        this.coveredRangesByConv.set(
+          conversationId,
+          mergeSeqInterval(prev, { beginSeq: cursorBegin, endSeq: coveredEnd }),
+        );
       }
+      if (chunkCompleted || coveredEnd < cursorBegin || coveredEnd >= endSeq) {
+        break;
+      }
+      cursorBegin = coveredEnd + 1;
     }
     return this.messagesByConv.get(conversationId) ?? [];
   }
@@ -1591,6 +1636,13 @@ export class CheeseSyncEngine {
     await this.http.deleteConversation(this.session.token, conversationId);
     this.conversations.delete(conversationId);
     this.messagesByConv.delete(conversationId);
+    this.mutationCursors.delete(conversationId);
+    this.coveredRangesByConv.delete(conversationId);
+    for (const [serverMsgId, tb] of this.revokeTombstones.entries()) {
+      if (tb.conversationId === conversationId) {
+        this.revokeTombstones.delete(serverMsgId);
+      }
+    }
     this.emitConversations();
     this.schedulePersist();
   }
@@ -1971,7 +2023,7 @@ export class CheeseSyncEngine {
     }
 
     this.emitConversations();
-    this.listener.onIncomingMessage?.(convId, record);
+    this.listener.onIncomingMessage?.(convId, persisted ?? record);
     this.schedulePersist();
   }
 
@@ -2262,6 +2314,7 @@ export class CheeseSyncEngine {
     this.httpReauthBlockedForToken = null;
     this.mutationCursors.clear();
     this.revokeTombstones.clear();
+    this.coveredRangesByConv.clear();
     this.session = null;
     if (typeof this.ws.getState === "function" && this.ws.getState() !== "disconnected") {
       this.ws.disconnect();
@@ -2687,4 +2740,55 @@ export function findInternalSeqGaps(
     }
   }
   return gaps;
+}
+
+function isMutationCursorAfter(
+  next: MessageMutationSyncCursor,
+  prev: MessageMutationSyncCursor,
+): boolean {
+  if (next.afterCreatedAt > prev.afterCreatedAt) return true;
+  if (next.afterCreatedAt < prev.afterCreatedAt) return false;
+  return Boolean(next.afterMutationId) && next.afterMutationId > prev.afterMutationId;
+}
+
+function mergeSeqInterval(
+  existing: Array<{ beginSeq: number; endSeq: number }>,
+  incoming: { beginSeq: number; endSeq: number },
+): Array<{ beginSeq: number; endSeq: number }> {
+  const all = [...existing, incoming].sort((a, b) => a.beginSeq - b.beginSeq || a.endSeq - b.endSeq);
+  const merged: Array<{ beginSeq: number; endSeq: number }> = [];
+  for (const iv of all) {
+    if (iv.endSeq < iv.beginSeq) continue;
+    const last = merged[merged.length - 1];
+    if (!last || iv.beginSeq > last.endSeq + 1) {
+      merged.push({ beginSeq: iv.beginSeq, endSeq: iv.endSeq });
+    } else if (iv.endSeq > last.endSeq) {
+      last.endSeq = iv.endSeq;
+    }
+  }
+  return merged;
+}
+
+function findUncoveredRanges(
+  targets: Array<{ beginSeq: number; endSeq: number }>,
+  covered: Array<{ beginSeq: number; endSeq: number }>,
+): Array<{ beginSeq: number; endSeq: number }> {
+  if (covered.length === 0) return targets;
+  const result: Array<{ beginSeq: number; endSeq: number }> = [];
+  for (const target of targets) {
+    let cur = target.beginSeq;
+    for (const cov of covered) {
+      if (cov.endSeq < cur) continue;
+      if (cov.beginSeq > target.endSeq) break;
+      if (cov.beginSeq > cur) {
+        result.push({ beginSeq: cur, endSeq: cov.beginSeq - 1 });
+      }
+      cur = Math.max(cur, cov.endSeq + 1);
+      if (cur > target.endSeq) break;
+    }
+    if (cur <= target.endSeq) {
+      result.push({ beginSeq: cur, endSeq: target.endSeq });
+    }
+  }
+  return result;
 }

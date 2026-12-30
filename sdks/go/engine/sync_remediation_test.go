@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
 )
 
@@ -270,5 +271,134 @@ func TestEngineRecoversPeerReadSeqFromReadSnapshotsMonotonically(t *testing.T) {
 	conv, _, _ = store.GetConversation(convID)
 	if conv.PeerReadSeq != 8 {
 		t.Fatalf("peerReadSeq regressed to %d, want 8", conv.PeerReadSeq)
+	}
+}
+
+func TestEngineReconcilePendingSendStatusChunksOver100(t *testing.T) {
+	convID := "s:u1:u2"
+	store := NewMemoryStore()
+	_ = store.UpsertConversations([]ConversationRecord{{ConversationID: convID, Title: "u2"}})
+	msgs := make([]MessageRecord, 0, 125)
+	for i := 0; i < 125; i++ {
+		id := "c-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)))
+		msgs = append(msgs, MessageRecord{
+			ID:             id,
+			ConversationID: convID,
+			ClientMsgID:    id,
+			SenderID:       "u1",
+			Self:           true,
+			DeliveryState:  string(sdktypes.MessageDeliveryBrokerAccepted),
+			Status:         sdktypes.MessageStatusAccepted,
+			Content:        "pending",
+			SendTime:       int64(i + 1),
+		})
+	}
+	_, _ = store.UpsertMessages(convID, msgs)
+
+	sdk := newR4FakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+	}
+
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return store, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "tok-u1"); err != nil {
+		t.Fatalf("LoginWithToken() error = %v", err)
+	}
+
+	sdk.mu.Lock()
+	calls := append([][]string(nil), sdk.sendStatusCalls...)
+	sdk.mu.Unlock()
+	if len(calls) != 2 || len(calls[0]) != 100 || len(calls[1]) != 25 {
+		t.Fatalf("expected chunks [100, 25], got %d chunks: %v", len(calls), func() []int {
+			out := make([]int, len(calls))
+			for i, c := range calls {
+				out[i] = len(c)
+			}
+			return out
+		}())
+	}
+}
+
+func TestEngineReconcilePendingSendStatusDoesNotAdvanceSyncedMaxSeqOverGap(t *testing.T) {
+	convID := "s:u1:u2"
+	store := NewMemoryStore()
+	_ = store.UpsertConversations([]ConversationRecord{{ConversationID: convID, Title: "u2"}})
+	// 本地已连续覆盖 [1..10]
+	_, _ = recordCoveredSeq(store, convID, 1)
+	if err := store.SaveCoveredRanges(convID, append(mustCovered(t, store, convID), mustInterval(1, 10))); err != nil {
+		t.Fatalf("SaveCoveredRanges() error = %v", err)
+	}
+	_, _ = store.UpsertMessages(convID, []MessageRecord{
+		{ID: "c-42", ConversationID: convID, ClientMsgID: "c-42", SenderID: "u1", Self: true, DeliveryState: string(sdktypes.MessageDeliveryBrokerAccepted), Status: sdktypes.MessageStatusAccepted, Content: "gap-commit"},
+	})
+
+	sdk := newR4FakeSDK("u1")
+	sdk.bootstrap = sdktypes.BootstrapData{
+		Conversations: []sdktypes.Conversation{{ConversationID: convID, Title: "u2"}},
+	}
+	sdk.sendStatusByConv[convID] = sdktypes.PendingSendStatusResponse{
+		ConversationID: convID,
+		Items: []sdktypes.PendingSendStatusItem{
+			{ClientMsgID: "c-42", Status: sdktypes.PendingSendStatusCommitted, ServerMsgID: "s-42", Seq: 42},
+		},
+	}
+
+	eng := New(sdk, Config{
+		StoreFactory: func(string) (Store, error) { return store, nil },
+	})
+	defer eng.Logout()
+
+	if _, err := eng.LoginWithToken(context.Background(), "tok-u1"); err != nil {
+		t.Fatalf("LoginWithToken() error = %v", err)
+	}
+
+	if got := sdk.GetSyncedMaxSeq(convID); got != 10 {
+		t.Fatalf("syncedMaxSeq jumped over gap to %d, want 10", got)
+	}
+}
+
+func mustCovered(t *testing.T, store *MemoryStore, convID string) []imsync.SeqInterval {
+	t.Helper()
+	ranges, err := store.GetCoveredRanges(convID)
+	if err != nil {
+		t.Fatalf("GetCoveredRanges() error = %v", err)
+	}
+	return ranges
+}
+
+func mustInterval(begin, end int64) imsync.SeqInterval {
+	return imsync.SeqInterval{Start: begin, End: end}
+}
+
+func TestEngineSetMutationCursorIsMonotonic(t *testing.T) {
+	convID := "s:u1:u2"
+	store := NewMemoryStore()
+	eng := New(newR4FakeSDK("u1"), Config{
+		StoreFactory: func(string) (Store, error) { return store, nil },
+	})
+	if err := eng.ensureUserStore("u1"); err != nil {
+		t.Fatalf("ensureUserStore() error = %v", err)
+	}
+	eng.setMutationCursor(store, convID, sdktypes.MessageMutationSyncCursor{AfterCreatedAt: 200, AfterMutationID: "m-2"})
+	eng.setMutationCursor(store, convID, sdktypes.MessageMutationSyncCursor{AfterCreatedAt: 150, AfterMutationID: "m-9"})
+	eng.setMutationCursor(store, convID, sdktypes.MessageMutationSyncCursor{AfterCreatedAt: 200, AfterMutationID: "m-1"})
+
+	got, err := store.GetMutationCursor(convID)
+	if err != nil {
+		t.Fatalf("GetMutationCursor() error = %v", err)
+	}
+	if got.AfterCreatedAt != 200 || got.AfterMutationID != "m-2" {
+		t.Fatalf("mutation cursor regressed: %+v", got)
+	}
+	if err := store.SetMutationCursor(convID, sdktypes.MessageMutationSyncCursor{AfterCreatedAt: 200, AfterMutationID: "m-3"}); err != nil {
+		t.Fatalf("SetMutationCursor() error = %v", err)
+	}
+	got, _ = store.GetMutationCursor(convID)
+	if got.AfterMutationID != "m-3" {
+		t.Fatalf("expected m-3, got %+v", got)
 	}
 }
