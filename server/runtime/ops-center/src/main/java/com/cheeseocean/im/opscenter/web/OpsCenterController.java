@@ -427,35 +427,6 @@ public class OpsCenterController {
         return resp;
     }
 
-    @PostMapping("/repair/seq-cache/{conversationId}")
-    @RequiresCapability(OpsCapabilities.REPAIR_SEQ_CACHE)
-    public Map<String, Object> repairSeqCache(
-            @PathVariable String conversationId,
-            @RequestParam(defaultValue = "手动驱逐会话 seq 缓存") String reason,
-            @RequestHeader(value = OpsAgentHeaders.OPERATOR, defaultValue = "dev") String operator) {
-        String auditId = auditRepository.recordPending(
-                operator, OpsCapabilities.REPAIR_SEQ_CACHE, "CONVERSATION", conversationId,
-                "{\"conversationId\":\"" + conversationId + "\"}", reason);
-        try {
-            for (NodeDiscoveryService.DiscoveredNode node : discoveryService.discoverNodes()) {
-                if ("postmaster".equals(node.module()) || "all".equals(node.module())) {
-                    Map<String, Object> res = agentClient.evictSeqCache(node, conversationId, operator, auditId);
-                    auditRepository.markCompleted(auditId, true, null);
-                    return res;
-                }
-            }
-            throw new OpsApiException(HttpStatus.NOT_FOUND, ErrorCode.INVALID_PARAM);
-        } catch (OpsApiException ex) {
-            auditRepository.markCompleted(auditId, false,
-                    OpsErrorMapper.safeFailureSummary(ex.getErrorCode(), ex));
-            throw ex;
-        } catch (Exception ex) {
-            auditRepository.markCompleted(auditId, false,
-                    OpsErrorMapper.safeFailureSummary(ErrorCode.SERVICE_UNAVAILABLE, ex));
-            throw new OpsApiException(HttpStatus.BAD_GATEWAY, ErrorCode.SERVICE_UNAVAILABLE, ex);
-        }
-    }
-
     @GetMapping("/audit")
     @RequiresCapability(OpsCapabilities.AUDIT_VIEW)
     public List<OpsAuditLogDTO> listAuditLogs(@RequestParam(defaultValue = "50") int limit) {

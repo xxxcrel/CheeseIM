@@ -224,11 +224,6 @@ public class NettyOpsHttpHandler extends SimpleChannelInboundHandler<FullHttpReq
             String msgId = extractSingleSegment(rawPath, DIAG_MESSAGE_PREFIX);
             return jsonOk(opsAgentService.diagnoseMessage(msgId));
         }
-        if (rawPath.startsWith(OpsEndpoints.REPAIR_SEQ_CACHE_PREFIX)) {
-            requireMethod(method, HttpMethod.POST);
-            String conversationId = extractSingleSegment(rawPath, OpsEndpoints.REPAIR_SEQ_CACHE_PREFIX);
-            return jsonOk(opsAgentService.evictSeqCache(conversationId));
-        }
         throw new OpsAgentException(404, "Endpoint not found");
     }
 

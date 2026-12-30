@@ -12,6 +12,8 @@ server:
   shutdown: graceful
 
 spring:
+  jmx:
+    enabled: false
   output:
     ansi:
       enabled: ${SPRING_OUTPUT_ANSI_ENABLED:always}
@@ -19,6 +21,9 @@ spring:
     timeout-per-shutdown-phase: ${CHEESEIM_SHUTDOWN_TIMEOUT:30s}
   data:
     redis:
+      # 全仓不使用 Spring Data Redis Repository 接口，关闭启动期无意义扫描。
+      repositories:
+        enabled: false
       # Redis Cluster 不支持 SELECT，全仓固定使用 database 0，命名空间隔离依赖 key 前缀与 ACL。
       database: 0
       lettuce:

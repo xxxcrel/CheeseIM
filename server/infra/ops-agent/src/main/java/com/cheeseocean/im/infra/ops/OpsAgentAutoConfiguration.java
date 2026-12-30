@@ -21,7 +21,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.info.InfoEndpoint;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnNotWebApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.availability.ApplicationAvailability;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -41,7 +40,7 @@ import java.util.concurrent.ExecutorService;
 /**
  * {@code ops-agent} 自动装配：基于 {@code common-core} 提供的 {@link NodeIdentityProvider}，
  * 注册临时日志调级管理器、生命周期排空控制器、Consul 静态存活目录注册器，
- * 并在非 Web 服务中通过轻量 Netty 管理服务器暴露 {@code /ops/**} 与 Actuator 探针/指标端点。
+ * 并统一通过轻量 Netty 管理服务器暴露 {@code /ops/**} 与 Actuator 探针/指标端点。
  *
  * @author xxxcrel
  */
@@ -159,10 +158,10 @@ public class OpsAgentAutoConfiguration {
     }
 
     /**
-     * 非 Web 服务（无嵌入式 Servlet 容器）自动启用 Netty 运维管理 HTTP 服务器。
+     * 统一在所有装配 {@code ops-agent} 的服务中启用 Netty 运维管理 HTTP 服务器，
+     * 消除 Web 服务的管理端口双 Tomcat 与非 Web 服务的 Servlet 容器依赖。
      */
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnNotWebApplication
     @ConditionalOnProperty(
             prefix = "cheeseim.ops.agent.netty-management",
             name = "enabled",

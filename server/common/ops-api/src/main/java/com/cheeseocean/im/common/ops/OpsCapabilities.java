@@ -23,6 +23,5 @@ public final class OpsCapabilities {
     public static final String DLT_VIEW = "dlt.view";
     public static final String DLT_REDRIVE = "dlt.redrive";
     public static final String DIAGNOSTICS_VIEW = "diagnostics.view";
-    public static final String REPAIR_SEQ_CACHE = "repair.seq_cache";
     public static final String AUDIT_VIEW = "audit.view";
 }

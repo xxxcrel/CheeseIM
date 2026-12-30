@@ -3,8 +3,8 @@ package com.cheeseocean.im.postoffice.push;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageReq;
 import com.cheeseocean.im.common.api.dto.dispatch.DispatchMessageResp;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.gateway.GatewayPushClientProperties;
+import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.gateway.GatewayPushResult;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalAwareGatewayPushTransport;
@@ -19,7 +19,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -67,14 +66,12 @@ public class PostOfficeGatewayPushConfiguration {
     @ConditionalOnProperty(prefix = "cheeseim.direct-push.client", name = "enabled", havingValue = "true", matchIfMissing = true)
     public GatewayPushTransport postOfficeGatewayPushTransport(
             GatewayPushClientProperties properties,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<GatewayPushEndpointRegistry> endpointRegistryProvider,
             ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider) {
-        StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
+        GatewayPushEndpointRegistry registry = endpointRegistryProvider.getIfAvailable();
         NettyGatewayPushTransport remote = new NettyGatewayPushTransport(
                 properties,
-                redisTemplate == null
-                        ? ignored -> null
-                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)));
+                registry == null ? ignored -> null : registry::lookup);
         return new LocalAwareGatewayPushTransport(remote, localHandlerProvider::getIfAvailable);
     }
 

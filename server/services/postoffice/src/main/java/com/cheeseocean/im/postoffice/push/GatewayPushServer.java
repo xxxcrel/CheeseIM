@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postoffice.push;
 
 import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
-import com.cheeseocean.im.common.core.constants.RedisKeys;
+import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
@@ -19,13 +19,11 @@ import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.LengthFieldBasedFrameDecoder;
 import io.netty.handler.codec.LengthFieldPrepender;
 import io.netty.handler.timeout.IdleStateHandler;
-import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
@@ -42,15 +40,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * postoffice 内部直连推流服务端。
  *
- * <p>复用网关共享 Netty EventLoop，接收来自 postmaster（在线投递与控制通知）及对等 postoffice 节点（跨节点踢线）
- * 的持久 TCP 多路复用帧，并在 Redis 注册 {@code gateway:push:node:{nodeId} -> host:port} 带 TTL 心跳续期。</p>
+ * <p>基于 {@link SmartLifecycle} 纳入统一启停阶段（{@code phase = Integer.MAX_VALUE - 150}），
+ * 复用网关共享 Netty EventLoop，接收来自 postmaster（在线投递与控制通知）及对等 postoffice 节点（跨节点踢线）
+ * 的持久 TCP 多路复用帧，并经 {@link GatewayPushEndpointRegistry} 注册带 TTL 心跳续期的直推端点。</p>
  *
  * @author xxxcrel
  */
 @Component
 @ConditionalOnProperty(prefix = "cheeseim.postoffice.direct-push", name = "enabled", havingValue = "true", matchIfMissing = true)
-public class GatewayPushServer {
+public class GatewayPushServer implements SmartLifecycle {
 
+    public static final int LIFECYCLE_PHASE = Integer.MAX_VALUE - 150;
     private static final Logger log = CommonLoggers.POSTOFFICE;
     private static final WriteBufferWaterMark INTERNAL_PUSH_WATER_MARK =
             new WriteBufferWaterMark(1024 * 1024, 4 * 1024 * 1024);
@@ -60,7 +60,7 @@ public class GatewayPushServer {
     private final OnlineDispatcher onlineDispatcher;
     private final ConnectionManager connectionManager;
     private final NodeIdentityProvider nodeIdentityProvider;
-    private final StringRedisTemplate redisTemplate;
+    private final GatewayPushEndpointRegistry endpointRegistry;
     private final LifecycleStateProvider lifecycleStateProvider;
 
     private ExecutorService controlExecutor;
@@ -70,6 +70,7 @@ public class GatewayPushServer {
     private Channel serverChannel;
     private volatile int boundPort = -1;
     private volatile String advertisedEndpoint;
+    private volatile boolean running;
 
     @Autowired
     public GatewayPushServer(
@@ -78,10 +79,10 @@ public class GatewayPushServer {
             AsyncOnlineDispatcher asyncOnlineDispatcher,
             ConnectionManager connectionManager,
             NodeIdentityProvider nodeIdentityProvider,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<GatewayPushEndpointRegistry> endpointRegistryProvider,
             ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
         this(properties, transportSupport, (OnlineDispatcher) asyncOnlineDispatcher,
-                connectionManager, nodeIdentityProvider, redisTemplateProvider, lifecycleStateProvider);
+                connectionManager, nodeIdentityProvider, endpointRegistryProvider, lifecycleStateProvider);
     }
 
     GatewayPushServer(
@@ -90,19 +91,22 @@ public class GatewayPushServer {
             OnlineDispatcher onlineDispatcher,
             ConnectionManager connectionManager,
             NodeIdentityProvider nodeIdentityProvider,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<GatewayPushEndpointRegistry> endpointRegistryProvider,
             ObjectProvider<LifecycleStateProvider> lifecycleStateProvider) {
         this.properties = properties;
         this.transportSupport = transportSupport;
         this.onlineDispatcher = onlineDispatcher;
         this.connectionManager = connectionManager;
         this.nodeIdentityProvider = nodeIdentityProvider;
-        this.redisTemplate = redisTemplateProvider == null ? null : redisTemplateProvider.getIfAvailable();
+        this.endpointRegistry = endpointRegistryProvider == null ? null : endpointRegistryProvider.getIfAvailable();
         this.lifecycleStateProvider = lifecycleStateProvider == null ? null : lifecycleStateProvider.getIfAvailable();
     }
 
-    @PostConstruct
-    public void start() throws InterruptedException {
+    @Override
+    public synchronized void start() {
+        if (running) {
+            return;
+        }
         if (properties.isRequireAuthToken()
                 && (properties.getAuthToken() == null || properties.getAuthToken().isBlank())) {
             throw new IllegalStateException(
@@ -129,32 +133,42 @@ public class GatewayPushServer {
                 Math.max(2, Runtime.getRuntime().availableProcessors()),
                 "gateway-push-io");
 
-        ServerBootstrap bootstrap = new ServerBootstrap();
-        bootstrap.group(transportSupport.bossGroup(), pushWorkerGroup)
-                .channel(transportSupport.serverChannelClass())
-                .option(ChannelOption.SO_BACKLOG, 1024)
-                .option(ChannelOption.SO_REUSEADDR, true)
-                .childOption(ChannelOption.TCP_NODELAY, true)
-                .childOption(ChannelOption.SO_KEEPALIVE, true)
-                .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, INTERNAL_PUSH_WATER_MARK)
-                .childHandler(new ChannelInitializer<SocketChannel>() {
-                    @Override
-                    protected void initChannel(SocketChannel ch) {
-                        ch.pipeline().addLast("idle-state", new IdleStateHandler(0, 0, 120, TimeUnit.SECONDS));
-                        ch.pipeline().addLast(
-                                "frame-decoder",
-                                new LengthFieldBasedFrameDecoder(properties.getMaxFrameBytes(), 0, 4, 0, 4));
-                        ch.pipeline().addLast("frame-encoder", new LengthFieldPrepender(4));
-                        ch.pipeline().addLast("push-handler", handler);
-                    }
-                });
-        transportSupport.configureNativeOptions(bootstrap);
+        try {
+            ServerBootstrap bootstrap = new ServerBootstrap();
+            bootstrap.group(transportSupport.bossGroup(), pushWorkerGroup)
+                    .channel(transportSupport.serverChannelClass())
+                    .option(ChannelOption.SO_BACKLOG, 1024)
+                    .option(ChannelOption.SO_REUSEADDR, true)
+                    .childOption(ChannelOption.TCP_NODELAY, true)
+                    .childOption(ChannelOption.SO_KEEPALIVE, true)
+                    .childOption(ChannelOption.WRITE_BUFFER_WATER_MARK, INTERNAL_PUSH_WATER_MARK)
+                    .childHandler(new ChannelInitializer<SocketChannel>() {
+                        @Override
+                        protected void initChannel(SocketChannel ch) {
+                            ch.pipeline().addLast("idle-state", new IdleStateHandler(0, 0, 120, TimeUnit.SECONDS));
+                            ch.pipeline().addLast(
+                                    "frame-decoder",
+                                    new LengthFieldBasedFrameDecoder(properties.getMaxFrameBytes(), 0, 4, 0, 4));
+                            ch.pipeline().addLast("frame-encoder", new LengthFieldPrepender(4));
+                            ch.pipeline().addLast("push-handler", handler);
+                        }
+                    });
+            transportSupport.configureNativeOptions(bootstrap);
 
-        this.serverChannel = bootstrap.bind(properties.getHost(), properties.getPort()).sync().channel();
-        this.boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
-        this.advertisedEndpoint = resolveAdvertiseHost() + ":" + boundPort;
+            this.serverChannel = bootstrap.bind(properties.getHost(), properties.getPort()).sync().channel();
+            this.boundPort = ((InetSocketAddress) serverChannel.localAddress()).getPort();
+            this.advertisedEndpoint = resolveAdvertiseHost() + ":" + boundPort;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            cleanupResources();
+            throw new IllegalStateException("Interrupted while starting GatewayPushServer", ex);
+        } catch (RuntimeException ex) {
+            cleanupResources();
+            throw ex;
+        }
 
-        registerEndpoint();
+        // 启动期状态存储瞬态不可达时由心跳定时任务自动补偿注册，避免阻断进程启动与 readiness 探针收敛。
+        registerEndpointSafely();
         this.endpointScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "gateway-push-endpoint-heartbeat");
             thread.setDaemon(true);
@@ -165,48 +179,87 @@ public class GatewayPushServer {
                 properties.getHeartbeatIntervalMs(),
                 properties.getHeartbeatIntervalMs(),
                 TimeUnit.MILLISECONDS);
+        this.running = true;
 
         log.info("event=gateway_push_server_started nodeId={} endpoint={} transport={}",
                 nodeIdentityProvider.getNodeId(), advertisedEndpoint, transportSupport.transportMode());
     }
 
-    @PreDestroy
-    public void stop() {
+    @Override
+    public synchronized void stop() {
+        if (!running && serverChannel == null) {
+            return;
+        }
+        running = false;
         if (endpointScheduler != null) {
             endpointScheduler.shutdownNow();
+            endpointScheduler = null;
         }
         unregisterEndpointSafely();
-        if (serverChannel != null) {
-            serverChannel.close().syncUninterruptibly();
+        cleanupResources();
+        boundPort = -1;
+    }
+
+    @Override
+    public void stop(Runnable callback) {
+        try {
+            stop();
+        } finally {
+            callback.run();
         }
-        if (controlExecutor != null) {
-            controlExecutor.shutdownNow();
-        }
-        if (deliveryShards != null) {
-            for (ExecutorService shard : deliveryShards) {
-                shard.shutdownNow();
-            }
-        }
-        if (pushWorkerGroup != null) {
-            pushWorkerGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
-        }
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public boolean isAutoStartup() {
+        return true;
+    }
+
+    @Override
+    public int getPhase() {
+        return LIFECYCLE_PHASE;
     }
 
     public int getBoundPort() {
         return boundPort;
     }
 
-    private void registerEndpoint() {
-        if (redisTemplate == null || advertisedEndpoint == null) {
-            return;
+    private void cleanupResources() {
+        if (serverChannel != null) {
+            serverChannel.close().syncUninterruptibly();
+            serverChannel = null;
         }
-        String key = RedisKeys.gatewayPushEndpoint(nodeIdentityProvider.getNodeId());
-        redisTemplate.opsForValue().set(key, advertisedEndpoint, Duration.ofSeconds(properties.getEndpointTtlSeconds()));
+        if (controlExecutor != null) {
+            controlExecutor.shutdownNow();
+            controlExecutor = null;
+        }
+        if (deliveryShards != null) {
+            for (ExecutorService shard : deliveryShards) {
+                if (shard != null) {
+                    shard.shutdownNow();
+                }
+            }
+            deliveryShards = null;
+        }
+        if (pushWorkerGroup != null) {
+            pushWorkerGroup.shutdownGracefully(0, 2, TimeUnit.SECONDS).syncUninterruptibly();
+            pushWorkerGroup = null;
+        }
     }
 
     private void registerEndpointSafely() {
+        if (endpointRegistry == null || advertisedEndpoint == null) {
+            return;
+        }
         try {
-            registerEndpoint();
+            endpointRegistry.register(
+                    nodeIdentityProvider.getNodeId(),
+                    advertisedEndpoint,
+                    Duration.ofSeconds(properties.getEndpointTtlSeconds()));
         } catch (Exception exception) {
             log.warn("event=gateway_push_endpoint_refresh_failed nodeId={}",
                     nodeIdentityProvider.getNodeId(), SafeLogSanitizer.sanitizeThrowable(exception));
@@ -214,15 +267,11 @@ public class GatewayPushServer {
     }
 
     private void unregisterEndpointSafely() {
-        if (redisTemplate == null) {
+        if (endpointRegistry == null || advertisedEndpoint == null) {
             return;
         }
         try {
-            String key = RedisKeys.gatewayPushEndpoint(nodeIdentityProvider.getNodeId());
-            String current = redisTemplate.opsForValue().get(key);
-            if (advertisedEndpoint != null && advertisedEndpoint.equals(current)) {
-                redisTemplate.delete(key);
-            }
+            endpointRegistry.unregisterIfMatches(nodeIdentityProvider.getNodeId(), advertisedEndpoint);
         } catch (Exception exception) {
             log.warn("event=gateway_push_endpoint_deregister_failed nodeId={}",
                     nodeIdentityProvider.getNodeId(), SafeLogSanitizer.sanitizeThrowable(exception));

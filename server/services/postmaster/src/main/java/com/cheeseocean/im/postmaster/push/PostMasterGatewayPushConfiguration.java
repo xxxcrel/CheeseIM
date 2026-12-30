@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postmaster.push;
 
-import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.gateway.GatewayPushClientProperties;
+import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.gateway.GatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalAwareGatewayPushTransport;
 import com.cheeseocean.im.common.core.gateway.LocalGatewayDeliveryHandler;
@@ -12,7 +12,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
  * postmaster 网关直连推流客户端装配。
@@ -28,14 +27,12 @@ public class PostMasterGatewayPushConfiguration {
     @ConditionalOnProperty(prefix = "cheeseim.direct-push.client", name = "enabled", havingValue = "true", matchIfMissing = true)
     public GatewayPushTransport postmasterGatewayPushTransport(
             GatewayPushClientProperties properties,
-            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<GatewayPushEndpointRegistry> endpointRegistryProvider,
             ObjectProvider<LocalGatewayDeliveryHandler> localHandlerProvider) {
-        StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
+        GatewayPushEndpointRegistry registry = endpointRegistryProvider.getIfAvailable();
         NettyGatewayPushTransport remote = new NettyGatewayPushTransport(
                 properties,
-                redisTemplate == null
-                        ? ignored -> null
-                        : nodeId -> redisTemplate.opsForValue().get(RedisKeys.gatewayPushEndpoint(nodeId)));
+                registry == null ? ignored -> null : registry::lookup);
         return new LocalAwareGatewayPushTransport(remote, localHandlerProvider::getIfAvailable);
     }
 }

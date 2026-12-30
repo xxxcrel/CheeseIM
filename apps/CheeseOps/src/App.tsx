@@ -371,26 +371,6 @@ export function App() {
     }
   };
 
-  const handleRepairSeqCache = async () => {
-    const cid = diagTargetId.trim();
-    if (!cid) return;
-    if (!window.confirm(`确认驱逐会话 ${cid} 的 Redis Seq 缓存？下次分配将自动从主库安全重新预留号段。`)) {
-      return;
-    }
-    setBusyKey("diag:repair");
-    setErrorInfo(null);
-    setNotice(null);
-    try {
-      const res = await opsApi.repairSeqCache(cid, "CheeseOps 控制台手动驱逐会话 seq 缓存");
-      setNotice(`已处理 ${res.redisKey}（evicted=${String(res.evicted)}）`);
-      await refresh();
-    } catch (err) {
-      setErrorInfo(extractStructuredError(err));
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
   const handleLoadDlt = async () => {
     setBusyKey("dlt:load");
     setErrorInfo(null);
@@ -1202,17 +1182,6 @@ export function App() {
                 <Search size={13} />
                 只读诊断
               </button>
-              {diagKind === "conversation" && (
-                <button
-                  type="button"
-                  disabled={busyKey === "diag:repair" || !diagTargetId.trim()}
-                  onClick={() => void handleRepairSeqCache()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-amber-500/15 border border-amber-500/40 text-xs text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-40"
-                >
-                  <RotateCcw size={13} />
-                  驱逐 Seq 缓存
-                </button>
-              )}
             </div>
 
             {diagResult && (

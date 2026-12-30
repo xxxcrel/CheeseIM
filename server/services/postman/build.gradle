@@ -22,8 +22,11 @@ dependencies {
     // APNs 推送依赖
     implementation "com.eatthepath:pushy:${pushyVersion}"
 
-    // FCM 推送依赖
-    implementation "com.google.firebase:firebase-admin:${firebaseAdminVersion}"
+    // FCM 推送依赖（仅使用 FirebaseMessaging HTTP v1，排除未使用的 Firestore/Storage 及整套 gRPC-xDS 传递链）
+    implementation("com.google.firebase:firebase-admin:${firebaseAdminVersion}") {
+        exclude group: 'com.google.cloud', module: 'google-cloud-firestore'
+        exclude group: 'com.google.cloud', module: 'google-cloud-storage'
+    }
 
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 }

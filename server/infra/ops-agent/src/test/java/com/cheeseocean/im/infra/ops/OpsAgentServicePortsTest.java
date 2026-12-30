@@ -9,7 +9,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class OpsAgentEndpointControllerPortsTest {
+class OpsAgentServicePortsTest {
 
     @Test
     void collectsAllInOneListeningPortsWithLogicalModules() {
@@ -24,10 +24,10 @@ class OpsAgentEndpointControllerPortsTest {
                 .withProperty("dubbo.protocol.port", "-1")
                 .withProperty("management.server.port", "19079");
 
-        OpsAgentEndpointController controller = new OpsAgentEndpointController(
-                new OpsAgentService(null, null, null, null, null, null, null, null, null, null, env));
+        OpsAgentService service = new OpsAgentService(
+                null, null, null, null, null, null, null, null, null, null, env);
 
-        List<OpsListeningPortDTO> ports = controller.collectListeningPorts("all");
+        List<OpsListeningPortDTO> ports = service.collectListeningPorts("all");
         assertEquals(5, ports.size());
         assertTrue(ports.stream().anyMatch(p -> "postdesk".equals(p.getModule()) && p.getPort() == 18079 && "HTTP".equals(p.getProtocol())));
         assertTrue(ports.stream().anyMatch(p -> "postoffice".equals(p.getModule()) && p.getPort() == 5147 && "WS".equals(p.getProtocol())));
@@ -46,10 +46,10 @@ class OpsAgentEndpointControllerPortsTest {
                 .withProperty("dubbo.protocol.port", "20890")
                 .withProperty("management.server.port", "19090");
 
-        OpsAgentEndpointController controller = new OpsAgentEndpointController(
-                new OpsAgentService(null, null, null, null, null, null, null, null, null, null, env));
+        OpsAgentService service = new OpsAgentService(
+                null, null, null, null, null, null, null, null, null, null, env);
 
-        List<OpsListeningPortDTO> ports = controller.collectListeningPorts("postoffice");
+        List<OpsListeningPortDTO> ports = service.collectListeningPorts("postoffice");
         assertEquals(5, ports.size());
         assertTrue(ports.stream().anyMatch(p -> p.getPort() == 6147 && "WS".equals(p.getProtocol())));
         assertTrue(ports.stream().anyMatch(p -> p.getPort() == 6148 && "TCP".equals(p.getProtocol())));

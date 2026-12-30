@@ -555,6 +555,7 @@ subprojects {
         imports {
             mavenBom "org.apache.dubbo:dubbo-dependencies-bom:${dubboVersion}"
             mavenBom "org.springframework.boot:spring-boot-dependencies:${springBootVersion}"
+            mavenBom "io.netty:netty-bom:${nettyVersion}"
         }
         
         dependencies {
@@ -569,7 +570,6 @@ subprojects {
 
             // 其他依赖版本管理
             dependency "org.projectlombok:lombok:${lombokVersion}"
-            dependency "io.netty:netty-all:${nettyVersion}"
             dependency "com.google.protobuf:protobuf-java:${protobufVersion}"
             dependency "com.google.protobuf:protobuf-java-util:${protobufVersion}"
         }
@@ -580,13 +580,20 @@ subprojects {
             // protoc 与 runtime 必须全仓一致。
             force "com.google.protobuf:protobuf-java:${protobufVersion}"
             force "com.google.protobuf:protobuf-java-util:${protobufVersion}"
-            force "io.netty:netty-all:${nettyVersion}"
+            eachDependency { details ->
+                if (details.requested.group == 'io.netty' && details.requested.name != 'netty-tcnative-boringssl-static') {
+                    details.useVersion "${nettyVersion}"
+                    details.because "align Netty modules across Dubbo, Lettuce, Pushy, and CheeseIM"
+                }
+            }
             
             // 缓存动态版本
             cacheDynamicVersionsFor 10, 'minutes'
             cacheChangingModulesFor 4, 'hours'
         }
         
+        // 统一排除巨型聚合包 netty-all（由各模块按需声明精准 Netty 子模块）
+        exclude group: 'io.netty', module: 'netty-all'
         // 排除冲突依赖（Spring Framework 7 已移除 spring-jcl，改用 commons-logging 1.3+ 桥接 SLF4J，不再排除 commons-logging）
         exclude group: 'org.apache.logging.log4j', module: 'log4j-core'
         if (project.path != ':infra-queue') {

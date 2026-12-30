@@ -6,7 +6,6 @@ import org.springframework.boot.actuate.endpoint.web.WebEndpointResponse;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnNotWebApplication;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.micrometer.metrics.autoconfigure.export.prometheus.PrometheusMetricsExportAutoConfiguration;
 import org.springframework.boot.micrometer.metrics.autoconfigure.export.prometheus.PrometheusOutputFormat;
@@ -16,13 +15,12 @@ import org.springframework.context.annotation.Bean;
 import java.nio.charset.StandardCharsets;
 
 /**
- * 仅在非 Web 服务且存在 Prometheus 依赖时装配 {@link OpsPrometheusScraper}，
+ * 存在 Prometheus 依赖时装配 {@link OpsPrometheusScraper}，
  * 供 Netty 运维管理端口暴露 {@code /actuator/prometheus}。
  *
  * @author xxxcrel
  */
 @AutoConfiguration(after = PrometheusMetricsExportAutoConfiguration.class)
-@ConditionalOnNotWebApplication
 @ConditionalOnClass({PrometheusMeterRegistry.class, PrometheusScrapeEndpoint.class})
 @ConditionalOnProperty(prefix = "cheeseim.ops.agent", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class NettyOpsPrometheusAutoConfiguration {

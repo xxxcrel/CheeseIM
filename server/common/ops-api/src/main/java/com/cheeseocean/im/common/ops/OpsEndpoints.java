@@ -21,5 +21,4 @@ public final class OpsEndpoints {
     public static final String FILTER_SNAPSHOT = BASE + "/filter/snapshot";
     public static final String FILTER_MARKED = BASE + "/filter/marked";
     public static final String DIAGNOSTICS_PREFIX = BASE + "/diagnostics/";
-    public static final String REPAIR_SEQ_CACHE_PREFIX = BASE + "/repair/seq-cache/";
 }

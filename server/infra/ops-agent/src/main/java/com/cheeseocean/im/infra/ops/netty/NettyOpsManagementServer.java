@@ -6,10 +6,15 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.EventLoopGroup;
+import io.netty.channel.MultiThreadIoEventLoopGroup;
+import io.netty.channel.ServerChannel;
 import io.netty.channel.epoll.Epoll;
-import io.netty.channel.epoll.EpollEventLoopGroup;
+import io.netty.channel.epoll.EpollIoHandler;
 import io.netty.channel.epoll.EpollServerSocketChannel;
-import io.netty.channel.nio.NioEventLoopGroup;
+import io.netty.channel.kqueue.KQueue;
+import io.netty.channel.kqueue.KQueueIoHandler;
+import io.netty.channel.kqueue.KQueueServerSocketChannel;
+import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.channel.socket.nio.NioServerSocketChannel;
 import io.netty.handler.codec.http.HttpObjectAggregator;
@@ -24,11 +29,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 面向非 Web 服务的轻量 Netty 运维管理 HTTP 服务器。
+ * 统一承载所有业务服务管理端口的轻量 Netty 运维管理 HTTP 服务器。
  *
- * <p>仅占用极简事件循环线程（1 boss + 2 worker），请求业务处理分发到 JDK 虚拟线程执行器，
- * 避免探针/诊断操作阻塞 Netty I/O 线程。生命周期 {@code phase = Integer.MIN_VALUE + 1000}，
- * 确保停机时晚于 {@link com.cheeseocean.im.infra.ops.LifecycleController} 关闭，
+ * <p>仅占用极简事件循环线程（1 boss + 2 worker，使用 Netty 4.2 {@link MultiThreadIoEventLoopGroup}），
+ * 请求业务处理分发到 JDK 虚拟线程执行器，避免探针/诊断操作阻塞 Netty I/O 线程。
+ * 生命周期 {@code phase = Integer.MIN_VALUE + 1000}，确保停机时晚于
+ * {@link com.cheeseocean.im.infra.ops.LifecycleController} 关闭，
  * 排空期间管理端口仍可持续响应 {@code /ops/node} 与 {@code /actuator/health/readiness}。</p>
  *
  * @author xxxcrel
@@ -80,20 +86,31 @@ public class NettyOpsManagementServer implements SmartLifecycle {
                 ? new InetSocketAddress(configuredPort)
                 : new InetSocketAddress(bindAddress.trim(), configuredPort);
 
-        boolean useEpoll = Epoll.isAvailable();
+        String transportName;
+        Class<? extends ServerChannel> channelClass;
         DefaultThreadFactory bossFactory = new DefaultThreadFactory("ops-mgmt-boss", true);
         DefaultThreadFactory workerFactory = new DefaultThreadFactory("ops-mgmt-worker", true);
-        this.bossGroup = useEpoll
-                ? new EpollEventLoopGroup(BOSS_THREADS, bossFactory)
-                : new NioEventLoopGroup(BOSS_THREADS, bossFactory);
-        this.workerGroup = useEpoll
-                ? new EpollEventLoopGroup(WORKER_THREADS, workerFactory)
-                : new NioEventLoopGroup(WORKER_THREADS, workerFactory);
+        if (Epoll.isAvailable()) {
+            transportName = "epoll";
+            channelClass = EpollServerSocketChannel.class;
+            this.bossGroup = new MultiThreadIoEventLoopGroup(BOSS_THREADS, bossFactory, EpollIoHandler.newFactory());
+            this.workerGroup = new MultiThreadIoEventLoopGroup(WORKER_THREADS, workerFactory, EpollIoHandler.newFactory());
+        } else if (KQueue.isAvailable()) {
+            transportName = "kqueue";
+            channelClass = KQueueServerSocketChannel.class;
+            this.bossGroup = new MultiThreadIoEventLoopGroup(BOSS_THREADS, bossFactory, KQueueIoHandler.newFactory());
+            this.workerGroup = new MultiThreadIoEventLoopGroup(WORKER_THREADS, workerFactory, KQueueIoHandler.newFactory());
+        } else {
+            transportName = "nio";
+            channelClass = NioServerSocketChannel.class;
+            this.bossGroup = new MultiThreadIoEventLoopGroup(BOSS_THREADS, bossFactory, NioIoHandler.newFactory());
+            this.workerGroup = new MultiThreadIoEventLoopGroup(WORKER_THREADS, workerFactory, NioIoHandler.newFactory());
+        }
 
         try {
             ServerBootstrap bootstrap = new ServerBootstrap()
                     .group(bossGroup, workerGroup)
-                    .channel(useEpoll ? EpollServerSocketChannel.class : NioServerSocketChannel.class)
+                    .channel(channelClass)
                     .option(ChannelOption.SO_BACKLOG, 128)
                     .option(ChannelOption.SO_REUSEADDR, true)
                     .childOption(ChannelOption.TCP_NODELAY, true)
@@ -111,7 +128,7 @@ public class NettyOpsManagementServer implements SmartLifecycle {
             this.running = true;
             CommonLoggers.OPS.info(
                     "Netty ops management server started: address={}, port={}, transport={}",
-                    socketAddress.getHostString(), boundPort, useEpoll ? "epoll" : "nio");
+                    socketAddress.getHostString(), boundPort, transportName);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             shutdownResources();

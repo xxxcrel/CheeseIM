@@ -4,7 +4,6 @@ import com.cheeseocean.im.common.core.node.NodeIdentity;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.common.core.node.NodeLifecycleState;
 import com.cheeseocean.im.common.core.ops.OpsConnectionSummaryProvider;
-import com.cheeseocean.im.common.core.ops.OpsConstants;
 import com.cheeseocean.im.common.core.ops.OpsDiagnosticsProvider;
 import com.cheeseocean.im.common.core.queue.QueueListenerControl;
 import com.cheeseocean.im.common.ops.dto.OpsConnectionSummaryDTO;
@@ -365,17 +364,6 @@ public class OpsAgentService {
                 }
             }
         }
-        StringRedisTemplate redis = getIfAvailable(redisTemplateProvider);
-        if (redis != null) {
-            String key = OpsConstants.REDIS_SEQ_CONV_PREFIX + conversationId;
-            Map<Object, Object> seqHash = redis.opsForHash().entries(key);
-            if (!seqHash.isEmpty()) {
-                Map<String, Object> seqInfo = new LinkedHashMap<>();
-                seqInfo.put("curr", seqHash.get("CURR"));
-                seqInfo.put("last", seqHash.get("LAST"));
-                merged.put("seqCache", seqInfo);
-            }
-        }
         return merged;
     }
 
@@ -392,20 +380,6 @@ public class OpsAgentService {
             }
         }
         return merged;
-    }
-
-    public Map<String, Object> evictSeqCache(String conversationId) {
-        StringRedisTemplate redis = getIfAvailable(redisTemplateProvider);
-        if (redis == null) {
-            throw new OpsAgentException(HTTP_NOT_IMPLEMENTED, "StringRedisTemplate not available");
-        }
-        String key = OpsConstants.REDIS_SEQ_CONV_PREFIX + conversationId;
-        Boolean deleted = redis.delete(key);
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("conversationId", conversationId);
-        resp.put("redisKey", key);
-        resp.put("evicted", Boolean.TRUE.equals(deleted));
-        return resp;
     }
 
     private OpsQueueListenerDTO toListenerDto(QueueListenerControl.ListenerSnapshot snap) {

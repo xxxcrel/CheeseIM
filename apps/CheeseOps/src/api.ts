@@ -394,13 +394,6 @@ export const opsApi = {
     requestJson<OpsDiagnosticsResponse>(
       `/diagnostics/${kind}/${encodeURIComponent(targetId)}`,
     ),
-  repairSeqCache: (conversationId: string, reason?: string) =>
-    requestJson<{ conversationId: string; redisKey: string; evicted: boolean }>(
-      `/repair/seq-cache/${encodeURIComponent(conversationId)}${
-        reason ? `?reason=${encodeURIComponent(reason)}` : ""
-      }`,
-      { method: "POST" },
-    ),
   listDltRecords: (topic: string, partition: number, after = -1, limit = 50) =>
     requestJson<OpsDltPage>(
       `/dlt/${encodeURIComponent(topic)}/partitions/${partition}?after=${after}&limit=${limit}`,

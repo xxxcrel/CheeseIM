@@ -1,5 +1,6 @@
 package com.cheeseocean.im.infra.state.config;
 
+import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.cheeseocean.im.common.core.store.lock.DistributedLeaseLock;
@@ -10,6 +11,7 @@ import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.typing.TypingStateStore;
 import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
 import com.cheeseocean.im.infra.state.delivery.RedisDeliveryStateStore;
+import com.cheeseocean.im.infra.state.gateway.RedisGatewayPushEndpointRegistry;
 import com.cheeseocean.im.infra.state.lock.RedisDistributedLeaseLock;
 import com.cheeseocean.im.infra.state.login.RedisLoginLeaseStore;
 import com.cheeseocean.im.infra.state.rejection.RedisSendRejectionStore;
@@ -38,6 +40,13 @@ import java.time.Duration;
         havingValue = "true", matchIfMissing = true)
 @EnableConfigurationProperties(StateStoreProperties.class)
 public class StateStoreAutoConfigurer {
+
+    @Bean
+    @ConditionalOnBean(StringRedisTemplate.class)
+    @ConditionalOnMissingBean(GatewayPushEndpointRegistry.class)
+    public GatewayPushEndpointRegistry redisGatewayPushEndpointRegistry(StringRedisTemplate redisTemplate) {
+        return new RedisGatewayPushEndpointRegistry(redisTemplate);
+    }
 
     @Bean
     @ConditionalOnBean(StringRedisTemplate.class)

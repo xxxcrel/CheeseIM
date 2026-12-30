@@ -456,8 +456,7 @@ flowchart LR
 3. **按需单消息轨迹（On-Demand Trace）**：
    命中 `cheeseim.ops.trace.target-spec`（且 `now < expiresAtMs`）的消息在内部头打标 `x-cheeseim-trace: 1`，经过关键节点时非阻塞写入本地有界缓冲，异步刷入 Redis `ops:trace:msg:{msgId}`（`EXPIRE 86400`），供控制台绘制单条异常消息瀑布图。
 4. **受审计状态修复（State Repair）**：
-   - 按单 `userId` / `groupId` / `conversationId` 精准失效对应 `CacheRegion`；
-   - `OpsAgentEndpointController` 仍读取旧键 `im:seq:conv:{conversationId}`，`evictSeqCache` 仅删除该键。其返回值无法证明历史上界或修复结果。序号异常须核对历史库的序列表、映射与消息记录。
+   - 按单 `userId` / `groupId` / `conversationId` 精准失效对应 `CacheRegion`（已移除不参与分号的旧 Redis 序号键 `im:seq:conv:{conversationId}` 驱逐入口；序号异常以历史库序列表、映射与消息记录为准）。
 5. **端到端拨测探针**：
    不在 Java 侧重复造长连接客户端；直接复用 `sdks/go` 与既有 `run-cheesebox-e2e.sh` 封装轻量 Go 拨测子命令（按需或定时执行单聊收发与历史拉取校验）。
 

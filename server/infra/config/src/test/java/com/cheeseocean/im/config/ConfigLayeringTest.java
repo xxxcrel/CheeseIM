@@ -117,6 +117,10 @@ class ConfigLayeringTest {
         assertThat(env.getProperty("cheeseim.auth.token.ttl-seconds")).isNull();
         assertThat(env.getProperty("dubbo.protocol.name")).isEqualTo("injvm");
         assertThat(env.getProperty("spring.data.redis.database")).isEqualTo("0");
+        assertThat(env.getProperty("spring.data.redis.repositories.enabled")).isEqualTo("false");
+        assertThat(env.getProperty("spring.jmx.enabled")).isEqualTo("false");
+        assertThat(env.getProperty("spring.autoconfigure.exclude[0]"))
+                .isEqualTo("org.springframework.boot.actuate.autoconfigure.web.server.ManagementContextAutoConfiguration");
     }
 
     @ParameterizedTest
@@ -156,6 +160,12 @@ class ConfigLayeringTest {
         assertThat(env.getProperty("dubbo.config-center.address")).isNull();
         assertThat(env.getProperty("dubbo.metadata-report.address")).startsWith("consul://");
         assertThat(env.getProperty("spring.data.redis.database")).isEqualTo("0");
+        assertThat(env.getProperty("spring.data.redis.repositories.enabled")).isEqualTo("false");
+        assertThat(env.getProperty("spring.jmx.enabled")).isEqualTo("false");
+        if ("postdesk".equals(service)) {
+            assertThat(env.getProperty("spring.autoconfigure.exclude[0]"))
+                    .isEqualTo("org.springframework.boot.actuate.autoconfigure.web.server.ManagementContextAutoConfiguration");
+        }
     }
 
     @Test

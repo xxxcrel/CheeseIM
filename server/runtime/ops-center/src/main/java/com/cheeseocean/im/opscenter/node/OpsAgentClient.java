@@ -141,22 +141,6 @@ public class OpsAgentClient {
         });
     }
 
-    public Map<String, Object> evictSeqCache(
-            NodeDiscoveryService.DiscoveredNode node,
-            String conversationId,
-            String operator,
-            String auditId) throws Exception {
-        String encoded = URLEncoder.encode(conversationId, StandardCharsets.UTF_8);
-        String body = restClient.post()
-                .uri(buildUri(node, OpsEndpoints.REPAIR_SEQ_CACHE_PREFIX + encoded))
-                .header(OpsAgentHeaders.OPERATOR, operator)
-                .header(OpsAgentHeaders.AUDIT_ID, auditId)
-                .retrieve()
-                .body(String.class);
-        return objectMapper.readValue(body == null ? "{}" : body, new TypeReference<>() {
-        });
-    }
-
     public void putConsulKvIfEnabled(String keyPath, String jsonValue) {
         if (!properties.isConsulEnabled()) {
             return;

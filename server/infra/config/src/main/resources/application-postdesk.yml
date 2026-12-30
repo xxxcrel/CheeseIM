@@ -13,6 +13,10 @@ spring:
     name: cheese-im-postdesk
   banner:
     location: classpath:banner-postdesk.txt
+  autoconfigure:
+    exclude:
+      # 管理端口统一由 ops-agent 内嵌 NettyOpsManagementServer 承载，避免为 19079 额外拉起第二个 Tomcat。
+      - org.springframework.boot.actuate.autoconfigure.web.server.ManagementContextAutoConfiguration
 
 server:
   port: ${CHEESEIM_POSTDESK_PORT:18079}

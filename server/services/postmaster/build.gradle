@@ -7,8 +7,8 @@ dependencies {
     implementation project(':common-api')
     implementation project(':config')
     implementation 'org.springframework.boot:spring-boot-starter'
-    implementation 'org.springframework.boot:spring-boot-starter-data-redis'
-    implementation 'io.netty:netty-all'
+    implementation 'io.netty:netty-transport'
+    implementation 'io.netty:netty-handler'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.apache.dubbo:dubbo-spring-boot-starter'
     implementation 'org.apache.dubbo.extensions:dubbo-registry-consul'

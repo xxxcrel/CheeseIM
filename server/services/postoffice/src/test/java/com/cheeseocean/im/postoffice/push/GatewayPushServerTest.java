@@ -10,6 +10,7 @@ import com.cheeseocean.im.common.api.enums.GatewayPushFrameType;
 import com.cheeseocean.im.common.api.enums.GatewayPushStatus;
 import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
+import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
 import com.cheeseocean.im.postoffice.config.ServerProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
@@ -32,7 +33,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
@@ -100,13 +100,15 @@ class GatewayPushServerTest {
         NodeIdentityProvider nodeIdentityProvider = mock(NodeIdentityProvider.class);
         when(nodeIdentityProvider.getNodeId()).thenReturn("node-test-1");
         @SuppressWarnings("unchecked")
-        ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
-        when(redisProvider.getIfAvailable()).thenReturn(null);
+        ObjectProvider<GatewayPushEndpointRegistry> registryProvider = mock(ObjectProvider.class);
+        when(registryProvider.getIfAvailable()).thenReturn(null);
 
         server = new GatewayPushServer(
                 properties, transportSupport, onlineDispatcher, connectionManager,
-                nodeIdentityProvider, redisProvider, null);
+                nodeIdentityProvider, registryProvider, null);
         server.start();
+        Assertions.assertTrue(server.isRunning());
+        Assertions.assertEquals(GatewayPushServer.LIFECYCLE_PHASE, server.getPhase());
 
         BlockingQueue<GatewayPushFrame> responses = new LinkedBlockingQueue<>();
         clientGroup = new MultiThreadIoEventLoopGroup(1, NioIoHandler.newFactory());
@@ -192,10 +194,10 @@ class GatewayPushServerTest {
         properties.setAuthToken("");
         transportSupport = new NettyTransportSupport(new ServerProperties());
         @SuppressWarnings("unchecked")
-        ObjectProvider<StringRedisTemplate> redisProvider = mock(ObjectProvider.class);
+        ObjectProvider<GatewayPushEndpointRegistry> registryProvider = mock(ObjectProvider.class);
         GatewayPushServer unauthServer = new GatewayPushServer(
                 properties, transportSupport, mock(OnlineDispatcher.class), mock(ConnectionManager.class),
-                mock(NodeIdentityProvider.class), redisProvider, null);
+                mock(NodeIdentityProvider.class), registryProvider, null);
 
         Assertions.assertThrows(IllegalStateException.class, unauthServer::start);
     }

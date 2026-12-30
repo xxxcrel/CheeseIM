@@ -57,7 +57,6 @@ public final class OpsConstants {
     public static final String DISCOVERY_SOURCE_CONSUL = "consul";
 
     // --- Redis 运维与诊断键 ---
-    public static final String REDIS_SEQ_CONV_PREFIX = "im:seq:conv:";
     public static final String REDIS_FILTER_MARKED_STREAM = "ops:filter:marked";
 
     // --- 实体诊断维度 ---
