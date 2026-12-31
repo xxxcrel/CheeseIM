@@ -220,6 +220,14 @@ function makeStubShare(): ShareService {
   };
 }
 
+function mockTokenLogin(h: ReturnType<typeof createVscodeHarness>, token: string): void {
+  h.vscodeModule.window.showQuickPick.mockResolvedValueOnce({
+    label: "IM Token 登录",
+    mode: "token",
+  });
+  h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+}
+
 describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
   beforeEach(() => {
     harness.current!.reset({
@@ -288,7 +296,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     const h = harness.current!;
     const ctx = h.createExtensionContext();
     const token = makeFakeJwt("user-fail");
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
 
     const { factory } = createFakeEngineFactory((handle) => {
       handle.engine.start.mockImplementation(async () => {
@@ -339,7 +347,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(tokenA);
+    mockTokenLogin(h, tokenA);
     expect(await session.signInInteractive()).toBe(true);
     const epochA = session.getEpoch();
 
@@ -347,7 +355,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     const olderPromise = session.loadOlderMessages("g:conv-a");
 
     // Switch account to B -> increments epoch.
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(tokenB);
+    mockTokenLogin(h, tokenB);
     expect(await session.signInInteractive()).toBe(true);
     const epochB = session.getEpoch();
     expect(epochB).toBeGreaterThan(epochA);
@@ -378,7 +386,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     const views = new ViewsController({
@@ -454,7 +462,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     const views = new ViewsController({
@@ -527,7 +535,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     const first = await session.loadOlderMessages("g:hist");
@@ -558,7 +566,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     // Verify autoDeliveryAck: false passed to SDK.
@@ -678,7 +686,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     // Duplicate push replay via onIncomingMessage must NOT append duplicate rows.
@@ -730,7 +738,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     });
 
     const session = new SessionController(ctx as any, { engineFactory: factory });
-    h.vscodeModule.window.showInputBox.mockResolvedValueOnce(token);
+    mockTokenLogin(h, token);
     await session.signInInteractive();
 
     // Open conversation so it's tracked for reconnect catch-up.
@@ -760,6 +768,148 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     expect(handles[0].engine.pullLatestMessages).toHaveBeenCalledTimes(1);
     expect(handles[0].engine.pullLatestMessages).toHaveBeenCalledWith("g:a4r");
     expect(session.getMessages("g:a4r").some((m) => m.text === "single missed offline")).toBe(true);
+
+    await session.dispose();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Phone dev/mock login (CheeseWeb-compatible)
+  // ---------------------------------------------------------------------------
+  it("phone dev login: syncs user, issues token with persistent vscode deviceId, remembers lastPhone, confirms WS AUTH", async () => {
+    const h = harness.current!;
+    const ctx = h.createExtensionContext();
+    const phone = "13800001234";
+    const issuedToken = makeFakeJwt(phone);
+    const expireAt = Date.now() + 3600_000;
+    const fetchCalls: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+
+    const mockFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body = String(init?.body ?? "");
+      fetchCalls.push({ url, headers, body });
+
+      if (url.endsWith("/api/server/users/sync")) {
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith("/api/server/tokens")) {
+        return new Response(
+          JSON.stringify({ token: issuedToken, expireAt, nickname: "测试用户1234" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    h.vscodeModule.window.showQuickPick.mockResolvedValueOnce({
+      label: "手机号登录（测试模式）",
+      mode: "phone",
+    });
+    h.vscodeModule.window.showInputBox
+      .mockResolvedValueOnce(phone)
+      .mockResolvedValueOnce(phone.slice(-6));
+
+    const { factory, handles } = createFakeEngineFactory((handle) => {
+      handle.conversations.push(makeConv({ conversationId: "g:dev-phone" }));
+    });
+
+    const session = new SessionController(ctx as any, {
+      engineFactory: factory,
+      fetch: mockFetch as any,
+    });
+    const ok = await session.signInInteractive();
+
+    expect(ok).toBe(true);
+    expect(session.isConnected()).toBe(true);
+    expect(session.getSnapshot().userId).toBe(phone);
+    expect(session.getSnapshot().displayName).toBe("测试用户1234");
+    expect(fetchCalls.length).toBe(2);
+    expect(fetchCalls[0].url).toBe(`${ENDPOINTS.apiBaseUrl}/api/server/users/sync`);
+    expect(fetchCalls[1].url).toBe(`${ENDPOINTS.apiBaseUrl}/api/server/tokens`);
+    expect(fetchCalls[1].headers["X-IM-Server-Secret"]).toBe(
+      "cheeseim-dev-server-secret-change-in-production-32bytes",
+    );
+
+    const deviceId = ctx.globalState.get<string>("cheeseim.deviceId.v1");
+    expect(deviceId).toMatch(/^vscode-[0-9a-f]{8}$/);
+    expect(ctx.globalState.setKeysForSync).not.toHaveBeenCalled();
+    expect(ctx.globalState.get<string>("cheeseim.lastPhone.v1")).toBe(phone);
+    expect(h.getSecretStore().get(buildTokenSecretKey(ENDPOINTS, phone))).toBe(issuedToken);
+
+    const startArg = handles[0].engine.start.mock.calls[0][0];
+    expect(startArg.loginMode).toBe("phone");
+    expect(startArg.deviceId).toBe(deviceId);
+
+    await session.dispose();
+  });
+
+  it("phone dev login: error 1009 mentions cheeseim.devServerApiSecret and preserves existing credentials", async () => {
+    const h = harness.current!;
+    const ctx = h.createExtensionContext();
+    const existingToken = makeFakeJwt("existing-user");
+    const existingKey = buildTokenSecretKey(ENDPOINTS, "existing-user");
+    await ctx.secrets.store(existingKey, existingToken);
+    await ctx.globalState.update("cheeseim.activeAccountRef", {
+      ...ENDPOINTS,
+      userId: "existing-user",
+    });
+
+    const mockFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ code: 1009, msg: "invalid server api secret", data: null }),
+        { status: 401, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    h.vscodeModule.window.showQuickPick.mockResolvedValueOnce({
+      label: "手机号登录（测试模式）",
+      mode: "phone",
+    });
+    h.vscodeModule.window.showInputBox
+      .mockResolvedValueOnce("13900005678")
+      .mockResolvedValueOnce("005678");
+
+    const { factory } = createFakeEngineFactory();
+    const session = new SessionController(ctx as any, {
+      engineFactory: factory,
+      fetch: mockFetch as any,
+    });
+    const ok = await session.signInInteractive();
+
+    expect(ok).toBe(false);
+    expect(h.vscodeModule.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("cheeseim.devServerApiSecret"),
+    );
+    expect(h.getSecretStore().get(existingKey)).toBe(existingToken);
+
+    await session.dispose();
+  });
+
+  it("phone dev login: wrong last-6-digits password fails locally without calling fetch", async () => {
+    const h = harness.current!;
+    const ctx = h.createExtensionContext();
+    const mockFetch = vi.fn();
+
+    h.vscodeModule.window.showQuickPick.mockResolvedValueOnce({
+      label: "手机号登录（测试模式）",
+      mode: "phone",
+    });
+    h.vscodeModule.window.showInputBox
+      .mockResolvedValueOnce("13900005678")
+      .mockResolvedValueOnce("999999");
+
+    const { factory } = createFakeEngineFactory();
+    const session = new SessionController(ctx as any, {
+      engineFactory: factory,
+      fetch: mockFetch as any,
+    });
+    const ok = await session.signInInteractive();
+
+    expect(ok).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(h.vscodeModule.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("后 6 位"),
+    );
 
     await session.dispose();
   });

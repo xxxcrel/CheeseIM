@@ -352,7 +352,7 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
             <p className="state-title">尚未登录 CheeseIM</p>
             <p className="state-desc">
               {session.endpointsConfigured
-                ? "登录即可查看会话、接收实时消息并分享代码片段。"
+                ? "支持手机号（测试模式，默认密码后 6 位）或 IM Token 登录，查看会话、接收实时消息并分享代码片段。"
                 : "请先在设置中配置 CheeseIM API 与 WebSocket 地址。"}
             </p>
             <div className="state-actions">

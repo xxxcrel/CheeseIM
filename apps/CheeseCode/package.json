@@ -175,15 +175,21 @@
       "properties": {
         "cheeseim.apiBaseUrl": {
           "type": "string",
-          "default": "",
+          "default": "http://127.0.0.1:18079",
           "scope": "application",
           "description": "CheeseIM HTTP API 基地址。本地联调可使用 http://127.0.0.1:18079，远程服务必须使用 https://。"
         },
         "cheeseim.wsUrl": {
           "type": "string",
-          "default": "",
+          "default": "ws://127.0.0.1:5147/ws",
           "scope": "application",
           "description": "CheeseIM WebSocket 地址。本地联调可使用 ws://127.0.0.1:5147/ws，远程服务必须使用 wss://。"
+        },
+        "cheeseim.devServerApiSecret": {
+          "type": "string",
+          "default": "cheeseim-dev-server-secret-change-in-production-32bytes",
+          "scope": "application",
+          "description": "测试阶段手机号模拟登录使用的 S2S 密钥（与 CheeseWeb 默认一致，生产环境应关闭/使用 Token 登录）。"
         },
         "cheeseim.maxMessageBytes": {
           "type": "number",

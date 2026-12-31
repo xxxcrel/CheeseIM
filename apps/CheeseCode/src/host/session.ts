@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import {
+  CheeseHttpClient,
   CheeseSyncEngine,
+  HttpApiError,
   MemoryUserCacheStore,
   PlatformType,
   decodeImTokenClaims,
@@ -18,8 +21,16 @@ import type { AuthAccountSnapshot, EndpointPair, SessionService } from "./contra
 
 const ACTIVE_ACCOUNT_REF_KEY = "cheeseim.activeAccountRef";
 const TOKEN_SECRET_PREFIX = "cheeseim.token::";
+const DEVICE_ID_KEY = "cheeseim.deviceId.v1";
+const LAST_PHONE_KEY = "cheeseim.lastPhone.v1";
+export const DEFAULT_DEV_SERVER_API_SECRET =
+  "cheeseim-dev-server-secret-change-in-production-32bytes";
 const SDK_LOCAL_MESSAGE_LIMIT = 200;
 const AUTH_CONNECT_TIMEOUT_MS = 15_000;
+
+interface LoginModeQuickPickItem extends vscode.QuickPickItem {
+  mode: "phone" | "token";
+}
 
 interface ActiveAccountRef {
   apiBaseUrl: string;
@@ -736,6 +747,17 @@ export class SessionController implements SessionService {
     this.log(`session.startup durationMs=${Date.now() - startTs}`);
   }
 
+  private async getOrCreateDeviceId(): Promise<string> {
+    const existing = this.context.globalState.get<unknown>(DEVICE_ID_KEY);
+    if (typeof existing === "string" && existing.trim().length > 0) {
+      return existing.trim();
+    }
+    // Intentionally never registered with setKeysForSync so each machine keeps a unique deviceId.
+    const created = `vscode-${randomBytes(4).toString("hex")}`;
+    await this.context.globalState.update(DEVICE_ID_KEY, created);
+    return created;
+  }
+
   private async startEngineWithToken(
     endpoints: EndpointPair,
     token: string,
@@ -744,13 +766,18 @@ export class SessionController implements SessionService {
     platformId: number,
     originEpoch: number,
     persistOnAuth: boolean,
+    displayName?: string,
+    loginMode: "token" | "phone" = "token",
+    sessionId?: string,
+    expireAt?: number,
   ): Promise<boolean> {
+    const resolvedDisplayName = displayName?.trim() || userId;
     this.phase = "connecting";
     this.lastKnownPhase = "connecting";
     this.errorMessage = undefined;
     this.canRetry = false;
     this.activeUserId = userId;
-    this.activeDisplayName = userId;
+    this.activeDisplayName = resolvedDisplayName;
     this.activeToken = token;
     this.authConfirmed = false;
     this.emitStateChange();
@@ -784,8 +811,10 @@ export class SessionController implements SessionService {
       userId,
       deviceId: deviceId || `vscode-${Date.now()}`,
       platformId: Number.isFinite(platformId) ? platformId : PlatformType.CLI,
-      nickname: userId,
-      loginMode: "token",
+      nickname: resolvedDisplayName,
+      sessionId,
+      expireAt,
+      loginMode,
     };
 
     try {
@@ -863,6 +892,143 @@ export class SessionController implements SessionService {
       return false;
     }
 
+    const items: LoginModeQuickPickItem[] = [
+      {
+        label: "手机号登录（测试模式）",
+        description: "6~20 位手机号 + 密码后 6 位（与 CheeseWeb 一致）",
+        mode: "phone",
+      },
+      {
+        label: "IM Token 登录",
+        description: "直接粘贴服务端签发的 HS256 IM Token",
+        mode: "token",
+      },
+    ];
+
+    const choice = await vscode.window.showQuickPick(items, {
+      title: "CheeseIM 登录",
+      placeHolder: "选择登录方式",
+      ignoreFocusOut: true,
+    });
+
+    if (!choice) {
+      return false;
+    }
+
+    if (choice.mode === "phone") {
+      return this.signInWithPhoneInteractive(this.endpoints);
+    }
+    return this.signInWithTokenInteractive(this.endpoints);
+  }
+
+  private async signInWithPhoneInteractive(endpoints: EndpointPair): Promise<boolean> {
+    const lastPhone = this.context.globalState.get<string>(LAST_PHONE_KEY) ?? "";
+    const rawPhone = await vscode.window.showInputBox({
+      title: "CheeseIM 手机号登录（测试模式）",
+      prompt: "请输入 6~20 位纯数字手机号",
+      placeHolder: "例如 13800000001",
+      value: lastPhone,
+      ignoreFocusOut: true,
+      validateInput: (value) =>
+        /^\d{6,20}$/.test(value.trim()) ? null : "请输入 6~20 位纯数字手机号",
+    });
+
+    if (rawPhone === undefined) {
+      return false;
+    }
+    const phone = rawPhone.trim();
+    if (!/^\d{6,20}$/.test(phone)) {
+      void vscode.window.showErrorMessage("CheeseIM: 请输入 6~20 位纯数字手机号");
+      return false;
+    }
+
+    const rawPassword = await vscode.window.showInputBox({
+      title: "CheeseIM 手机号登录（测试模式）",
+      prompt: "测试模式默认密码为手机号后 6 位",
+      placeHolder: "请输入手机号后 6 位",
+      password: true,
+      ignoreFocusOut: true,
+      validateInput: (value) =>
+        value.trim() === phone.slice(-6)
+          ? null
+          : "密码错误（测试模式默认密码为手机号后 6 位）",
+    });
+
+    if (rawPassword === undefined) {
+      return false;
+    }
+    const password = rawPassword.trim();
+    if (password !== phone.slice(-6)) {
+      void vscode.window.showErrorMessage(
+        "CheeseIM: 密码错误（测试模式默认密码为手机号后 6 位）",
+      );
+      return false;
+    }
+
+    const config = vscode.workspace.getConfiguration("cheeseim");
+    const devServerApiSecret =
+      config.get<string>("devServerApiSecret")?.trim() || DEFAULT_DEV_SERVER_API_SECRET;
+    const deviceId = await this.getOrCreateDeviceId();
+
+    const resolvedFetch =
+      this.options.fetch ??
+      (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
+    if (!resolvedFetch) {
+      void vscode.window.showErrorMessage(
+        "CheeseIM: 当前运行环境缺少 fetch 支持，无法执行手机号登录",
+      );
+      return false;
+    }
+
+    const httpClient = new CheeseHttpClient(endpoints.apiBaseUrl, { fetch: resolvedFetch });
+    let loginResult;
+    try {
+      loginResult = await httpClient.loginWithPhone(
+        devServerApiSecret,
+        phone,
+        password,
+        deviceId,
+        PlatformType.WEB,
+      );
+    } catch (err) {
+      const isSecretError =
+        err instanceof HttpApiError &&
+        (err.code === 1009 || err.status === 401 || err.status === 403);
+      if (isSecretError) {
+        void vscode.window.showErrorMessage(
+          `CheeseIM: 手机号登录鉴权失败（错误码 ${err.code || err.status}），请检查设置项 cheeseim.devServerApiSecret 是否与服务端 CHEESEIM_SERVER_API_SECRET 一致。`,
+        );
+      } else {
+        void vscode.window.showErrorMessage(
+          `CheeseIM: 手机号登录失败 — ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return false;
+    }
+
+    let sessionId: string | undefined;
+    try {
+      sessionId = decodeImTokenClaims(loginResult.token).jti;
+    } catch {
+      // Optional jti claim.
+    }
+
+    await this.context.globalState.update(LAST_PHONE_KEY, phone);
+
+    return this.commitSignInWithToken(
+      endpoints,
+      loginResult.token,
+      loginResult.userId,
+      deviceId,
+      PlatformType.WEB,
+      loginResult.nickname,
+      "phone",
+      sessionId,
+      loginResult.expireAt,
+    );
+  }
+
+  private async signInWithTokenInteractive(endpoints: EndpointPair): Promise<boolean> {
     const rawInput = await vscode.window.showInputBox({
       title: "CheeseIM Token 登录",
       prompt: "请输入有效的 IM Token（支持可选 Bearer 前缀）",
@@ -897,6 +1063,30 @@ export class SessionController implements SessionService {
       return false;
     }
 
+    return this.commitSignInWithToken(
+      endpoints,
+      token,
+      claims.sub,
+      claims.did,
+      claims.pid,
+      undefined,
+      "token",
+      claims.jti,
+      claims.exp !== undefined ? claims.exp * 1000 : undefined,
+    );
+  }
+
+  private async commitSignInWithToken(
+    endpoints: EndpointPair,
+    token: string,
+    userId: string,
+    deviceId: string,
+    platformId: number,
+    displayName?: string,
+    loginMode: "token" | "phone" = "token",
+    sessionId?: string,
+    expireAt?: number,
+  ): Promise<boolean> {
     // Wait for WS AUTH confirmation BEFORE persisting credentials or revealing new account data.
     const prevEngine = this.engine;
     this.epoch += 1;
@@ -921,13 +1111,17 @@ export class SessionController implements SessionService {
     }
 
     const ok = await this.startEngineWithToken(
-      this.endpoints,
+      endpoints,
       token,
-      claims.sub,
-      claims.did,
-      claims.pid,
+      userId,
+      deviceId,
+      platformId,
       loginEpoch,
       true,
+      displayName,
+      loginMode,
+      sessionId,
+      expireAt,
     );
 
     if (!ok && loginEpoch === this.epoch) {
