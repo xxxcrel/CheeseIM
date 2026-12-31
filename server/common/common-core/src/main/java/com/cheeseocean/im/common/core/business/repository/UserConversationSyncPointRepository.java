@@ -2,10 +2,14 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 用户-会话同步位点仓储抽象接口。
@@ -136,7 +140,30 @@ public interface UserConversationSyncPointRepository {
     /**
      * 批量查询多个不同 {@code (userId, conversationId)} 的同步位点记录，缺失键直接跳过。
      */
-    List<UserConversationSyncPoint> findByKeys(Collection<UserConversationRepository.ConversationKey> keys);
+    default List<UserConversationSyncPoint> findByKeys(
+            Collection<UserConversationRepository.ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Set<String>> grouped = new LinkedHashMap<>();
+        for (UserConversationRepository.ConversationKey key : keys) {
+            if (key == null
+                    || key.ownerUserId() == null || key.ownerUserId().isBlank()
+                    || key.conversationId() == null || key.conversationId().isBlank()) {
+                continue;
+            }
+            grouped.computeIfAbsent(key.ownerUserId(), ignored -> new LinkedHashSet<>())
+                    .add(key.conversationId());
+        }
+        if (grouped.isEmpty()) {
+            return List.of();
+        }
+        List<UserConversationSyncPoint> results = new ArrayList<>(keys.size());
+        for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
+            results.addAll(findByIds(entry.getKey(), new ArrayList<>(entry.getValue())));
+        }
+        return results;
+    }
 
     /**
      * 查询用户在所有会话中的偏移量列表。

@@ -12,7 +12,7 @@
 | `cheeseim_ingress_batch_total` / `cheeseim_ingress_batch_latency_seconds` | result | ingress 批处理结果与延迟 |
 | `cheeseim_ingress_messages_total` | result | ingress 消息吞吐 |
 | `cheeseim_gateway_connections` | state | 网关当前总连接数与在线用户数（`total` / `online_users`） |
-| `cheeseim_gateway_event_total` | event | 网关关键事件计数（`heartbeat_fastpath` / `auth_timeout` / `outbound_unwritable` / `business_queue_full` / `send_prepare_queue_full` / `send_prepare_queue_timeout` / `status_batch_queue_full` / `status_batch_queue_timeout` 等） |
+| `cheeseim_gateway_event_total` | event | 网关关键事件计数（`heartbeat_fastpath` / `auth_timeout` / `outbound_unwritable` / `business_queue_full` / `send_prepare_queue_full` / `send_prepare_queue_timeout` / `status_batch_queue_full` / `status_batch_queue_timeout` / `permission_batch_queue_full` / `permission_batch_queue_timeout` 等） |
 | `cheeseim_gateway_direct_push_total` / `cheeseim_gateway_direct_push_latency_seconds` | result | 网关直连推流（`:5149`）结果与延迟（`delivered` / `no_conn` / `unwritable` / `rejected` / `failed` / `fallback`） |
 | `cheeseim_postmaster_push_by_target_total` / `cheeseim_postmaster_push_by_target_latency_seconds` | target_node, result | postmaster 按目标网关统计在线直推结果与延迟 |
 | `cheeseim_postmaster_online_delivery_queue_depth` / `cheeseim_postmaster_online_delivery_queue_capacity` | — | postmaster 在线投递分片微批队列当前总积压与总容量水位 |
@@ -24,6 +24,9 @@
 | `cheeseim_gateway_status_batcher_queue` | kind, stat | 网关状态回执微批聚合队列积压与容量（`kind=delivery\|read`，`stat=queued\|capacity`） |
 | `cheeseim_gateway_status_batcher_inflight` | kind | 网关状态回执当前在途批量 RPC 并发数（`kind=delivery\|read`） |
 | `cheeseim_gateway_status_batch_total` / `cheeseim_gateway_status_batch_items_total` / `cheeseim_gateway_status_batch_latency_seconds` | kind | 网关状态回执微批 RPC 执行批次数、合并条目数与单批耗时（`kind=delivery\|read`） |
+| `cheeseim_gateway_permission_batcher_queue` | stat | 网关单聊发送权限微批聚合队列积压与容量（`stat=queued\|capacity`） |
+| `cheeseim_gateway_permission_batcher_inflight` | — | 网关单聊发送权限当前在途批量 RPC 并发数 |
+| `cheeseim_gateway_permission_batch_total` / `cheeseim_gateway_permission_batch_items_total` / `cheeseim_gateway_permission_batch_latency_seconds` | — | 网关单聊发送权限微批 RPC 执行批次数、合并条目数与单批耗时 |
 | `cheeseim_gateway_eventloop_pending_tasks` / `cheeseim_gateway_eventloop_workers` | transport | Netty EventLoop 待处理任务数与工作线程数 |
 | `cheeseim_netty_memory_used_bytes` | type | Netty 堆内/堆外池化内存占用（`direct` / `heap`） |
 | `cheeseim_online_route_lookup_total` | result | hit/miss/stale |

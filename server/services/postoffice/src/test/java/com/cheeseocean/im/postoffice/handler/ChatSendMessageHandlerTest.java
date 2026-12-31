@@ -113,6 +113,7 @@ class ChatSendMessageHandlerTest {
         properties.getBusiness().setSendPrepareThreads(1);
         properties.getBusiness().setSendPrepareQueueCapacity(1);
         properties.getBusiness().setSendPrepareMaxWaitMs(5_000L);
+        properties.getBusiness().setPermissionBatchEnabled(false);
         properties.getSendPermissionCache().setEnabled(false);
 
         GatewayMessageSender sender = new GatewayMessageSender(queueAdapter, properties, null, null);
@@ -193,6 +194,7 @@ class ChatSendMessageHandlerTest {
         properties.getBusiness().setSendPrepareThreads(1);
         properties.getBusiness().setSendPrepareQueueCapacity(4);
         properties.getBusiness().setSendPrepareMaxWaitMs(30L);
+        properties.getBusiness().setPermissionBatchEnabled(false);
         properties.getSendPermissionCache().setEnabled(false);
 
         GatewayMessageSender sender = new GatewayMessageSender(queueAdapter, properties, null, null);

@@ -2,6 +2,8 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.User;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -89,4 +91,20 @@ public interface UserRepository {
      * 读取用户全局消息接收设置。
      */
     int getGlobalReceiveOption(String userId);
+
+    /**
+     * 批量读取用户全局消息接收设置，返回 {@code userId -> receiveOpt} 映射。
+     */
+    default Map<String, Integer> getGlobalReceiveOptionsBatch(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> result = new LinkedHashMap<>();
+        for (String userId : userIds) {
+            if (userId != null && !userId.isBlank() && !result.containsKey(userId)) {
+                result.put(userId, getGlobalReceiveOption(userId));
+            }
+        }
+        return result;
+    }
 }

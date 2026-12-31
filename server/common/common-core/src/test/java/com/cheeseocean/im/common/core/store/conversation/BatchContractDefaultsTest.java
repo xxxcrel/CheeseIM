@@ -1,20 +1,37 @@
 package com.cheeseocean.im.common.core.store.conversation;
 
+import com.cheeseocean.im.common.api.business.domain.UserConversation;
+import com.cheeseocean.im.common.api.business.domain.UserConversationSyncPoint;
 import com.cheeseocean.im.common.api.conversation.DeliveryStateService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
 import com.cheeseocean.im.common.api.dto.conversation.DeliveryAckCommand;
 import com.cheeseocean.im.common.api.dto.conversation.DeliverySeqUpdate;
 import com.cheeseocean.im.common.api.dto.conversation.ReadAckCommand;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
+import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
+import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
+import com.cheeseocean.im.common.core.business.repository.UserConversationSyncPointRepository;
+import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 验证送达/已读批量契约接口默认回退实现与命令 DTO 的位置对齐语义。
@@ -159,5 +176,82 @@ class BatchContractDefaultsTest {
         assertEquals(2, readOnly.size());
         assertEquals(new ConversationStateStore.ReadState(9L, 3, true), readOnly.get(0));
         assertNull(readOnly.get(1));
+    }
+
+    @Test
+    void permissionServiceAndRepositoriesDefaultBatchMethodsShouldDelegateCleanly() {
+        MessageSendPermissionService permService = request ->
+                "u_blocked".equals(request.getSenderId())
+                        ? MessageSendPermissionResult.blocked(0, 0)
+                        : MessageSendPermissionResult.allow(0, 2);
+
+        assertTrue(permService.checkBatch(null).isEmpty());
+        assertTrue(permService.checkBatch(List.of()).isEmpty());
+        MessageSendPermissionRequest r1 = new MessageSendPermissionRequest();
+        r1.setSenderId("u_ok");
+        r1.setReceiverId("u2");
+        r1.setConversationId("s:u2:u_ok");
+        MessageSendPermissionRequest r2 = new MessageSendPermissionRequest();
+        r2.setSenderId("u_blocked");
+        r2.setReceiverId("u2");
+        r2.setConversationId("s:u2:u_blocked");
+        List<MessageSendPermissionResult> permResults = permService.checkBatch(Arrays.asList(r1, null, r2));
+        assertEquals(3, permResults.size());
+        assertFalse(permResults.get(0).isBlockedByReceiver());
+        assertEquals(2, permResults.get(0).getConversationReceiveOption());
+        assertNull(permResults.get(1));
+        assertTrue(permResults.get(2).isBlockedByReceiver());
+
+        BlacklistRepository blacklistRepo = mock(BlacklistRepository.class, CALLS_REAL_METHODS);
+        when(blacklistRepo.isBlocked("u1", "u2")).thenReturn(true);
+        when(blacklistRepo.isBlocked("u2", "u1")).thenReturn(false);
+        Set<BlacklistRepository.BlockPair> blockedPairs = blacklistRepo.findBlockedPairs(Arrays.asList(
+                new BlacklistRepository.BlockPair("u1", "u2"),
+                new BlacklistRepository.BlockPair("u2", "u1"),
+                new BlacklistRepository.BlockPair(" ", "u2"),
+                null));
+        assertEquals(Set.of(new BlacklistRepository.BlockPair("u1", "u2")), blockedPairs);
+
+        UserRepository userRepo = mock(UserRepository.class, CALLS_REAL_METHODS);
+        when(userRepo.getGlobalReceiveOption("u1")).thenReturn(2);
+        when(userRepo.getGlobalReceiveOption("u2")).thenReturn(1);
+        Map<String, Integer> receiveOpts = userRepo.getGlobalReceiveOptionsBatch(Arrays.asList("u1", "u2", "u1", "", null));
+        assertEquals(Map.of("u1", 2, "u2", 1), receiveOpts);
+
+        UserConversationRepository convRepo = mock(UserConversationRepository.class, CALLS_REAL_METHODS);
+        when(convRepo.findByIds(anyString(), anyList())).thenAnswer(invocation -> {
+            String owner = invocation.getArgument(0);
+            List<String> convIds = invocation.getArgument(1);
+            return convIds.stream().map(cid -> {
+                UserConversation uc = new UserConversation();
+                uc.setOwnerUserId(owner);
+                uc.setConversationId(cid);
+                return uc;
+            }).toList();
+        });
+        List<UserConversation> convs = convRepo.findByKeys(Arrays.asList(
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"),
+                null));
+        assertEquals(2, convs.size());
+
+        UserConversationSyncPointRepository syncRepo = mock(UserConversationSyncPointRepository.class, CALLS_REAL_METHODS);
+        when(syncRepo.findByIds(anyString(), anyList())).thenAnswer(invocation -> {
+            String owner = invocation.getArgument(0);
+            List<String> convIds = invocation.getArgument(1);
+            return convIds.stream().map(cid -> {
+                UserConversationSyncPoint sp = new UserConversationSyncPoint();
+                sp.setUserId(owner);
+                sp.setConversationId(cid);
+                return sp;
+            }).toList();
+        });
+        List<UserConversationSyncPoint> syncPoints = syncRepo.findByKeys(Arrays.asList(
+                new UserConversationRepository.ConversationKey("u1", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", "s:u1:u2"),
+                new UserConversationRepository.ConversationKey("u2", " "),
+                null));
+        assertEquals(2, syncPoints.size());
     }
 }

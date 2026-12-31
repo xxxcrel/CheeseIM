@@ -367,6 +367,30 @@ public final class ImMetrics {
     }
 
     /**
+     * 绑定网关单聊发送权限批处理器队列深度、容量与在途批次数水位。
+     */
+    public static void registerPermissionBatcherGauges(
+            Supplier<Number> queuedSupplier,
+            Supplier<Number> capacitySupplier,
+            Supplier<Number> inflightBatchesSupplier) {
+        registerSupplierGauge("gateway:permission_batcher:queued",
+                "cheeseim.gateway.permission.batcher.queue", queuedSupplier, "stat", "queued");
+        registerSupplierGauge("gateway:permission_batcher:capacity",
+                "cheeseim.gateway.permission.batcher.queue", capacitySupplier, "stat", "capacity");
+        registerSupplierGauge("gateway:permission_batcher:inflight",
+                "cheeseim.gateway.permission.batcher.inflight", inflightBatchesSupplier);
+    }
+
+    /**
+     * 记录网关单聊发送权限批处理单批执行次数、条目数与耗时。
+     */
+    public static void permissionBatch(int size, long startedAtNanos) {
+        count("cheeseim.gateway.permission.batch");
+        count("cheeseim.gateway.permission.batch.items", Math.max(0, size));
+        time("cheeseim.gateway.permission.batch.latency", System.nanoTime() - startedAtNanos);
+    }
+
+    /**
      * 提交后缓存失效与补偿结果统计。region 为固定前缀，result 仅允许有限状态值。
      */
     public static void cacheInvalidation(String region, String result) {

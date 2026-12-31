@@ -4,14 +4,11 @@ import com.cheeseocean.im.common.api.dto.message.SendMessageReq;
 import com.cheeseocean.im.common.api.dto.message.SendMessageResp;
 import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.enums.GroupTypeEnum;
-import com.cheeseocean.im.common.api.enums.ReceiveOption;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionDecision;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionService;
-import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
-import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
 import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
@@ -34,7 +31,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -42,11 +38,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * 网关上行消息发送器，基于 {@link MessageSendPipeline} 执行异步发送编排。
+ * 网关上行消息发送器，基于统一 {@link MessageSendPipeline} 执行异步发送编排。
  *
- * <p>前置内容过滤/权限校验、确定性 {@code serverMsgId} 生成与非阻塞入队运行在独立有界线程池，
- * 避免阻塞网关命令分片线程；取得 broker ACK 后仅执行纯内存指标打点与响应构造（零阻塞 I/O），
- * 直接在回调中完成并交 Netty {@code writeAndFlush} 异步写回；单聊与群聊权限校验支持可配短 TTL L1 缓存。</p>
+ * <p>前置内容过滤、确定性 {@code serverMsgId} 生成与群聊同步权限校验运行在独立有界 {@code send-prepare} 线程池，
+ * 单聊发送权限通过 {@link SingleChatPermissionBatcher} 执行非阻塞 L1 缓存、单飞去重与有界微批 RPC，
+ * 避免阻塞网关命令分片线程与 {@code send-prepare} 线程；取得 broker ACK 后仅执行纯内存指标打点与响应构造，
+ * 直接在回调中完成并交 Netty {@code writeAndFlush} 异步写回。</p>
  *
  * @author xxxcrel
  */
@@ -57,6 +54,7 @@ public class GatewayMessageSender {
     private static final String EVENT_SEND_PREPARE_QUEUE_TIMEOUT = "send_prepare_queue_timeout";
 
     private final MessageSendPipeline pipeline;
+    private final SingleChatPermissionBatcher singleChatPermissionBatcher;
     private final PostOfficeProperties.BusinessConfig businessConfig;
     private final ThreadPoolExecutor prepareExecutor;
     private final int prepareQueueCapacity;
@@ -72,24 +70,31 @@ public class GatewayMessageSender {
             PostOfficeProperties serverProperties,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
+        PostOfficeProperties.BusinessConfig business = serverProperties == null
+                ? new PostOfficeProperties.BusinessConfig()
+                : serverProperties.getBusiness();
         PostOfficeProperties.SendPermissionCacheConfig cacheConfig = serverProperties == null
                 ? null
                 : serverProperties.getSendPermissionCache();
-        MessageSendPermissionService cachedPermissionProxy = new ShortTtlSingleChatPermissionProxy(
+        this.singleChatPermissionBatcher = new SingleChatPermissionBatcher(
                 () -> this.messageSendPermissionService,
-                cacheConfig);
+                cacheConfig,
+                business.isPermissionBatchEnabled(),
+                business.getPermissionBatchSize(),
+                business.getPermissionBatchLingerMs(),
+                business.getPermissionBatchQueueCapacity(),
+                business.getPermissionBatchMaxInflight(),
+                business.getPermissionBatchMaxWaitMs());
         GroupMessageSendPermissionService cachedGroupPermissionProxy = new ShortTtlGroupChatPermissionProxy(
                 () -> this.groupMessageSendPermissionService,
                 cacheConfig);
         this.pipeline = MessageSendPipeline.forGateway(
                 new IngressMessagePublisher(queueAdapter),
-                () -> cachedPermissionProxy,
+                () -> this.messageSendPermissionService,
                 () -> cachedGroupPermissionProxy,
                 messageContentFilterProvider == null ? null : messageContentFilterProvider.getIfAvailable(),
-                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable());
-        PostOfficeProperties.BusinessConfig business = serverProperties == null
-                ? new PostOfficeProperties.BusinessConfig()
-                : serverProperties.getBusiness();
+                emergencyGuardProvider == null ? null : emergencyGuardProvider.getIfAvailable(),
+                this.singleChatPermissionBatcher::checkAsync);
         this.businessConfig = business;
         this.prepareQueueCapacity = Math.max(1, business.getSendPrepareQueueCapacity());
         this.prepareExecutor = createPreparePool(business, this.prepareQueueCapacity);
@@ -134,6 +139,7 @@ public class GatewayMessageSender {
     @PreDestroy
     public void shutdown() {
         prepareExecutor.shutdown();
+        singleChatPermissionBatcher.shutdown();
     }
 
     private void runPreparedSend(
@@ -211,76 +217,6 @@ public class GatewayMessageSender {
         @Override
         public Throwable fillInStackTrace() {
             return this;
-        }
-    }
-
-    /**
-     * 有界短 TTL 单聊发送权限缓存代理：仅缓存非拦截的只读结果，拒绝与异常始终直透远端 fail-closed。
-     */
-    private static final class ShortTtlSingleChatPermissionProxy implements MessageSendPermissionService {
-
-        private final Supplier<MessageSendPermissionService> delegateSupplier;
-        private final PostOfficeProperties.SendPermissionCacheConfig config;
-        private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
-        private final ConcurrentHashMap<String, CompletableFuture<MessageSendPermissionResult>> inFlight =
-                new ConcurrentHashMap<>();
-
-        private ShortTtlSingleChatPermissionProxy(
-                Supplier<MessageSendPermissionService> delegateSupplier,
-                PostOfficeProperties.SendPermissionCacheConfig config) {
-            this.delegateSupplier = delegateSupplier;
-            this.config = config;
-            int maxEntries = config != null && config.getMaxEntries() > 0 ? config.getMaxEntries() : 100_000;
-            this.cache = new BoundedLocalCache<>(maxEntries);
-        }
-
-        @Override
-        public MessageSendPermissionResult check(MessageSendPermissionRequest request) {
-            MessageSendPermissionService delegate = delegateSupplier.get();
-            if (delegate == null) {
-                return null;
-            }
-            if (isCacheDisabled(config)
-                    || request == null || request.getSenderId() == null || request.getReceiverId() == null) {
-                return delegate.check(request);
-            }
-            String key = request.getSenderId() + "|" + request.getReceiverId() + "|"
-                    + (request.getConversationId() == null ? "" : request.getConversationId());
-            long now = System.currentTimeMillis();
-            MessageSendPermissionResult cached = cache.getIfPresent(key, now);
-            if (cached != null) {
-                return cached;
-            }
-            CompletableFuture<MessageSendPermissionResult> created = new CompletableFuture<>();
-            CompletableFuture<MessageSendPermissionResult> existing = inFlight.putIfAbsent(key, created);
-            if (existing != null) {
-                return existing.join();
-            }
-            try {
-                MessageSendPermissionResult fresh = delegate.check(request);
-                long activeTtlMs = activeTtlMillis(config);
-                if (activeTtlMs > 0L && isCacheableAllowedResult(fresh)) {
-                    cache.put(key, fresh, jitteredTtl(activeTtlMs), System.currentTimeMillis());
-                } else {
-                    cache.invalidate(key);
-                }
-                created.complete(fresh);
-                return fresh;
-            } catch (Throwable throwable) {
-                created.completeExceptionally(throwable);
-                throw throwable;
-            } finally {
-                inFlight.remove(key, created);
-            }
-        }
-
-        private boolean isCacheableAllowedResult(MessageSendPermissionResult result) {
-            if (result == null || result.isBlockedByReceiver()) {
-                return false;
-            }
-            ReceiveOption globalOpt = ReceiveOption.fromCode(result.getGlobalReceiveOption());
-            ReceiveOption convOpt = ReceiveOption.fromCode(result.getConversationReceiveOption());
-            return globalOpt != ReceiveOption.BLOCK && convOpt != ReceiveOption.BLOCK;
         }
     }
 

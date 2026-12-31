@@ -33,6 +33,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -52,6 +53,8 @@ public class MessageSendPipeline {
     private final Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier;
     private final MessageContentFilter messageContentFilter;
     private final OpsEmergencyGuard emergencyGuard;
+    private final Function<MessageSendPermissionRequest, CompletableFuture<MessageSendPermissionResult>>
+            asyncSingleChatPermissionChecker;
 
     private MessageSendPipeline(
             IngressMessagePublisher ingressMessagePublisher,
@@ -59,7 +62,9 @@ public class MessageSendPipeline {
             Supplier<MessageSendPermissionService> messageSendPermissionSupplier,
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
             MessageContentFilter messageContentFilter,
-            OpsEmergencyGuard emergencyGuard) {
+            OpsEmergencyGuard emergencyGuard,
+            Function<MessageSendPermissionRequest, CompletableFuture<MessageSendPermissionResult>>
+                    asyncSingleChatPermissionChecker) {
         this.ingressMessagePublisher = Objects.requireNonNull(
                 ingressMessagePublisher, "ingressMessagePublisher must not be null");
         this.messageHistoryRepository = messageHistoryRepository;
@@ -67,6 +72,7 @@ public class MessageSendPipeline {
         this.groupMessageSendPermissionSupplier = groupMessageSendPermissionSupplier;
         this.messageContentFilter = messageContentFilter;
         this.emergencyGuard = emergencyGuard;
+        this.asyncSingleChatPermissionChecker = asyncSingleChatPermissionChecker;
     }
 
     /**
@@ -81,13 +87,37 @@ public class MessageSendPipeline {
             Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionSupplier,
             MessageContentFilter messageContentFilter,
             OpsEmergencyGuard emergencyGuard) {
-        return new MessageSendPipeline(
+        return forGateway(
                 ingressMessagePublisher,
-                null,
                 messageSendPermissionSupplier,
                 groupMessageSendPermissionSupplier,
                 messageContentFilter,
-                emergencyGuard);
+                emergencyGuard,
+                null);
+    }
+
+    /**
+     * 构造支持单聊异步权限校验阶段（如微批权限校验器）的网关模式发送管线。
+     *
+     * <p>当 {@code asyncSingleChatPermissionChecker} 非空时，{@link #sendMessageAsync} 在完成本地前置校验与
+     * 内容过滤后，会以非阻塞 Future 串联单聊权限判定与入口队列发布，避免在同步发送准备线程内阻塞等待远程权限。</p>
+     */
+    public static MessageSendPipeline forGateway(
+            IngressMessagePublisher ingressMessagePublisher,
+            Supplier<MessageSendPermissionService> messageSendPermissionServiceSupplier,
+            Supplier<GroupMessageSendPermissionService> groupMessageSendPermissionServiceSupplier,
+            MessageContentFilter messageContentFilter,
+            OpsEmergencyGuard emergencyGuard,
+            Function<MessageSendPermissionRequest, CompletableFuture<MessageSendPermissionResult>>
+                    asyncSingleChatPermissionChecker) {
+        return new MessageSendPipeline(
+                ingressMessagePublisher,
+                null,
+                messageSendPermissionServiceSupplier,
+                groupMessageSendPermissionServiceSupplier,
+                messageContentFilter,
+                emergencyGuard,
+                asyncSingleChatPermissionChecker);
     }
 
     /**
@@ -112,7 +142,8 @@ public class MessageSendPipeline {
                 messageSendPermissionSupplier,
                 groupMessageSendPermissionSupplier,
                 messageContentFilter,
-                emergencyGuard);
+                emergencyGuard,
+                null);
     }
 
     /**
@@ -190,7 +221,14 @@ public class MessageSendPipeline {
         AtomicReference<String> failureResult = new AtomicReference<>(OpsConstants.RESULT_INTERNAL_ERROR);
         CompletableFuture<SendMessageResp> future;
         try {
-            if (prepareExecutor != null) {
+            if (asyncSingleChatPermissionChecker != null) {
+                CompletableFuture<LocalPrepared> localFuture = prepareExecutor != null
+                        ? CompletableFuture.supplyAsync(() -> prepareLocal(req), prepareExecutor)
+                        : CompletableFuture.completedFuture(prepareLocal(req));
+                future = localFuture
+                        .thenCompose(this::checkPermissionAsync)
+                        .thenCompose(prepared -> publishPreparedAsync(prepared, completionExecutor, failureResult));
+            } else if (prepareExecutor != null) {
                 future = CompletableFuture.supplyAsync(() -> prepareSend(req), prepareExecutor)
                         .thenCompose(prepared -> publishPreparedAsync(prepared, completionExecutor, failureResult));
             } else {
@@ -239,18 +277,26 @@ public class MessageSendPipeline {
      * </ol>
      */
     private PreparedSend prepareSend(SendMessageReq req) {
+        LocalPrepared local = prepareLocal(req);
+        if (local instanceof LocalImmediate immediate) {
+            return new ImmediateResult(immediate.response());
+        }
+        return finishPermissionSync((LocalReadyForPermission) local);
+    }
+
+    private LocalPrepared prepareLocal(SendMessageReq req) {
         // 1. 输入校验与紧急开关清理
         Message msg = req == null ? null : req.getMsg();
         SendMessageResp validationRejection = validateAndSanitizeInput(msg);
         if (validationRejection != null) {
-            return new ImmediateResult(validationRejection);
+            return new LocalImmediate(validationRejection);
         }
         MessageOptions options = MessageOptionPolicy.fillDefaultOptions(msg);
 
         // 2. 规范身份、静态指纹、确定性 serverMsgId 与服务端时间戳
         SendIdentity identity = resolveIdentityAndFingerprint(msg);
         if (identity == null) {
-            return new ImmediateResult(rejectedResp(msg, ErrorCode.INVALID_PARAM));
+            return new LocalImmediate(rejectedResp(msg, ErrorCode.INVALID_PARAM));
         }
         long nowMillis = System.currentTimeMillis();
         msg.setServerMsgId(identity.serverMsgId());
@@ -261,17 +307,53 @@ public class MessageSendPipeline {
         SendMessageResp durableReplayResp = tryRecoverFromDurableMapping(
                 msg, identity.conversationId(), identity.payloadFingerprint());
         if (durableReplayResp != null) {
-            return new ImmediateResult(durableReplayResp);
+            return new LocalImmediate(durableReplayResp);
         }
 
-        // 4. 内容过滤与权限校验
-        ImmediateResult blocked = evaluateContentAndPermission(msg, identity.conversationId(), options);
+        // 4. 本地内容过滤（纯 CPU，先于远程权限判定拦截）
+        if (messageContentFilter != null) {
+            MessageContentFilter.FilterDecision decision =
+                    messageContentFilter.evaluate(msg, identity.conversationId());
+            if (decision != null && decision.isBlocked()) {
+                msg.setServerMsgId(null);
+                return new LocalImmediate(rejectedResp(msg, ErrorCode.MSG_CONTENT_BLOCKED));
+            }
+        }
+
+        return new LocalReadyForPermission(msg, identity.conversationId(), options);
+    }
+
+    private CompletableFuture<PreparedSend> checkPermissionAsync(LocalPrepared local) {
+        if (local instanceof LocalImmediate immediate) {
+            return CompletableFuture.completedFuture(new ImmediateResult(immediate.response()));
+        }
+        LocalReadyForPermission ready = (LocalReadyForPermission) local;
+        Message msg = ready.message();
+        MessageOptions options = ready.options();
+        if (msg.getChatType() == ChatType.PRIVATE && requiresPermissionCheck(msg, options)) {
+            MessageSendPermissionRequest permRequest =
+                    buildSingleChatPermissionRequest(msg, ready.conversationId());
+            CompletableFuture<MessageSendPermissionResult> permFuture =
+                    asyncSingleChatPermissionChecker.apply(permRequest);
+            if (permFuture == null) {
+                return CompletableFuture.completedFuture(
+                        applySingleChatPermissionOutcome(msg, options, null));
+            }
+            return permFuture.thenApply(
+                    permResult -> applySingleChatPermissionOutcome(msg, options, permResult));
+        }
+        return CompletableFuture.completedFuture(finishPermissionSync(ready));
+    }
+
+    private PreparedSend finishPermissionSync(LocalReadyForPermission ready) {
+        SendMessageResp blocked = checkMessagePermission(
+                ready.message(), ready.conversationId(), ready.options());
         if (blocked != null) {
-            return blocked;
+            ready.message().setServerMsgId(null);
+            blocked.setServerMsgId(null);
+            return new ImmediateResult(blocked);
         }
-
-        // 5. 待发布封装
-        return new ReadyToPublish(msg);
+        return new ReadyToPublish(ready.message());
     }
 
     private SendMessageResp validateAndSanitizeInput(Message msg) {
@@ -317,27 +399,6 @@ public class MessageSendPipeline {
         return new SendIdentity(conversationId, payloadFingerprint, serverMsgId);
     }
 
-    private ImmediateResult evaluateContentAndPermission(
-            Message msg,
-            String conversationId,
-            MessageOptions options) {
-        if (messageContentFilter != null) {
-            MessageContentFilter.FilterDecision decision =
-                    messageContentFilter.evaluate(msg, conversationId);
-            if (decision != null && decision.isBlocked()) {
-                msg.setServerMsgId(null);
-                return new ImmediateResult(rejectedResp(msg, ErrorCode.MSG_CONTENT_BLOCKED));
-            }
-        }
-        SendMessageResp blocked = checkMessagePermission(msg, conversationId, options);
-        if (blocked != null) {
-            msg.setServerMsgId(null);
-            blocked.setServerMsgId(null);
-            return new ImmediateResult(blocked);
-        }
-        return null;
-    }
-
     private SendMessageResp finalizeAfterPublish(
             Throwable throwable, ReadyToPublish prepared, AtomicReference<String> failureResult) {
         if (throwable != null) {
@@ -368,6 +429,18 @@ public class MessageSendPipeline {
             String conversationId,
             String payloadFingerprint,
             String serverMsgId) {
+    }
+
+    private sealed interface LocalPrepared permits LocalImmediate, LocalReadyForPermission {
+    }
+
+    private record LocalImmediate(SendMessageResp response) implements LocalPrepared {
+    }
+
+    private record LocalReadyForPermission(
+            Message message,
+            String conversationId,
+            MessageOptions options) implements LocalPrepared {
     }
 
     private sealed interface PreparedSend permits ImmediateResult, ReadyToPublish {
@@ -486,21 +559,36 @@ public class MessageSendPipeline {
         if (permissionService == null) {
             return rejectedResp(req, ErrorCode.SERVICE_UNAVAILABLE);
         }
-        MessageSendPermissionRequest request = new MessageSendPermissionRequest();
-        request.setSenderId(req.getSenderId());
-        request.setReceiverId(req.getReceiverId());
-        request.setConversationId(conversationId);
+        MessageSendPermissionRequest request = buildSingleChatPermissionRequest(req, conversationId);
         MessageSendPermissionResult permission = permissionService.check(request);
+        PreparedSend outcome = applySingleChatPermissionOutcome(req, options, permission);
+        return outcome instanceof ImmediateResult immediate ? immediate.response() : null;
+    }
+
+    private static MessageSendPermissionRequest buildSingleChatPermissionRequest(
+            Message msg,
+            String conversationId) {
+        MessageSendPermissionRequest request = new MessageSendPermissionRequest();
+        request.setSenderId(msg.getSenderId());
+        request.setReceiverId(msg.getReceiverId());
+        request.setConversationId(conversationId);
+        return request;
+    }
+
+    private PreparedSend applySingleChatPermissionOutcome(
+            Message msg,
+            MessageOptions options,
+            MessageSendPermissionResult permission) {
         if (permission == null) {
-            return rejectedResp(req, ErrorCode.SERVICE_UNAVAILABLE);
+            return clearAndReject(msg, ErrorCode.SERVICE_UNAVAILABLE);
         }
         if (permission.isBlockedByReceiver()) {
-            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
+            return clearAndReject(msg, ErrorCode.MSG_SEND_FAILED);
         }
 
         ReceiveOption globalOpt = ReceiveOption.fromCode(permission.getGlobalReceiveOption());
         if (globalOpt == ReceiveOption.BLOCK) {
-            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
+            return clearAndReject(msg, ErrorCode.MSG_SEND_FAILED);
         }
         if (globalOpt == ReceiveOption.DO_NOT_DISTURB) {
             options.setNeedOfflinePush(false);
@@ -508,13 +596,20 @@ public class MessageSendPipeline {
 
         ReceiveOption convOpt = ReceiveOption.fromCode(permission.getConversationReceiveOption());
         if (convOpt == ReceiveOption.BLOCK) {
-            return rejectedResp(req, ErrorCode.MSG_SEND_FAILED);
+            return clearAndReject(msg, ErrorCode.MSG_SEND_FAILED);
         }
         if (convOpt == ReceiveOption.DO_NOT_DISTURB) {
             options.setNeedOfflinePush(false);
         }
 
-        return null;
+        return new ReadyToPublish(msg);
+    }
+
+    private static ImmediateResult clearAndReject(Message msg, ErrorCode errorCode) {
+        msg.setServerMsgId(null);
+        SendMessageResp blocked = rejectedResp(msg, errorCode);
+        blocked.setServerMsgId(null);
+        return new ImmediateResult(blocked);
     }
 
     private static SendMessageResp acceptedResp(Message msg, long acceptedAt) {

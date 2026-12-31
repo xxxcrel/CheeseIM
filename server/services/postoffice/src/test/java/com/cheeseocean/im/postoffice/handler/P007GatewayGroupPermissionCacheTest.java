@@ -127,31 +127,36 @@ class P007GatewayGroupPermissionCacheTest {
         groupProxy.check(groupReq);
         verify(groupRemote, times(3)).check(any());
 
-        // 单聊代理同步验证：调整短 TTL 后写入并按新 TTL 过期回源
+        // 单聊批处理器同步验证：调整短 TTL 后写入并按新 TTL 过期回源
         MessageSendPermissionService singleRemote = mock(MessageSendPermissionService.class);
         MessageSendPermissionResult singleAllowed = new MessageSendPermissionResult();
         when(singleRemote.check(any())).thenReturn(singleAllowed);
-        MessageSendPermissionService singleProxy = newSingleProxy(singleRemote, config);
+        when(singleRemote.checkBatch(any())).thenCallRealMethod();
+        SingleChatPermissionBatcher singleBatcher = new SingleChatPermissionBatcher(
+                () -> singleRemote, config, true, 16, 0L, 64, 2, 1_500L);
+        try {
+            MessageSendPermissionRequest singleReq = new MessageSendPermissionRequest();
+            singleReq.setSenderId("u1");
+            singleReq.setReceiverId("u2");
+            singleReq.setConversationId("s:u1:u2");
 
-        MessageSendPermissionRequest singleReq = new MessageSendPermissionRequest();
-        singleReq.setSenderId("u1");
-        singleReq.setReceiverId("u2");
-        singleReq.setConversationId("s:u1:u2");
+            config.setEnabled(false);
+            singleBatcher.checkAsync(singleReq).join();
+            singleBatcher.checkAsync(singleReq).join();
+            verify(singleRemote, times(2)).check(any());
 
-        config.setEnabled(false);
-        singleProxy.check(singleReq);
-        singleProxy.check(singleReq);
-        verify(singleRemote, times(2)).check(any());
+            config.setEnabled(true);
+            config.setTtlMs(20L);
+            singleBatcher.checkAsync(singleReq).join();
+            singleBatcher.checkAsync(singleReq).join();
+            verify(singleRemote, times(3)).check(any());
 
-        config.setEnabled(true);
-        config.setTtlMs(20L);
-        singleProxy.check(singleReq);
-        singleProxy.check(singleReq);
-        verify(singleRemote, times(3)).check(any());
-
-        Thread.sleep(40L);
-        singleProxy.check(singleReq);
-        verify(singleRemote, times(4)).check(any());
+            Thread.sleep(40L);
+            singleBatcher.checkAsync(singleReq).join();
+            verify(singleRemote, times(4)).check(any());
+        } finally {
+            singleBatcher.shutdown();
+        }
     }
 
     private static GroupMessageSendPermissionService newGroupProxy(
@@ -164,17 +169,5 @@ class P007GatewayGroupPermissionCacheTest {
         ctor.setAccessible(true);
         return (GroupMessageSendPermissionService) ctor.newInstance(
                 (Supplier<GroupMessageSendPermissionService>) () -> remote, config);
-    }
-
-    private static MessageSendPermissionService newSingleProxy(
-            MessageSendPermissionService remote,
-            PostOfficeProperties.SendPermissionCacheConfig config) throws Exception {
-        Class<?> proxyClass = Class.forName(
-                "com.cheeseocean.im.postoffice.handler.GatewayMessageSender$ShortTtlSingleChatPermissionProxy");
-        Constructor<?> ctor = proxyClass.getDeclaredConstructor(
-                Supplier.class, PostOfficeProperties.SendPermissionCacheConfig.class);
-        ctor.setAccessible(true);
-        return (MessageSendPermissionService) ctor.newInstance(
-                (Supplier<MessageSendPermissionService>) () -> remote, config);
     }
 }

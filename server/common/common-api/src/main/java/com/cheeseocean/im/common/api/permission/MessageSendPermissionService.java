@@ -1,5 +1,8 @@
 package com.cheeseocean.im.common.api.permission;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 消息发送权限聚合服务。
  *
@@ -11,4 +14,19 @@ package com.cheeseocean.im.common.api.permission;
 public interface MessageSendPermissionService {
 
     MessageSendPermissionResult check(MessageSendPermissionRequest request);
+
+    /**
+     * 批量校验单聊消息发送权限，按入参位置一一对应返回与 {@code requests.size()} 等长的结果列表；
+     * 入参为 {@code null} 的条目在对应位置返回 {@code null}。
+     */
+    default List<MessageSendPermissionResult> checkBatch(List<MessageSendPermissionRequest> requests) {
+        if (requests == null || requests.isEmpty()) {
+            return List.of();
+        }
+        List<MessageSendPermissionResult> results = new ArrayList<>(requests.size());
+        for (MessageSendPermissionRequest request : requests) {
+            results.add(request == null ? null : check(request));
+        }
+        return results;
+    }
 }

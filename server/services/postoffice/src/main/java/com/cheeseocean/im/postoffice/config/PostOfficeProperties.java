@@ -114,6 +114,18 @@ public class PostOfficeProperties {
         private int statusBatchMaxInflight = 16;
         /** 状态回执在聚合队列中的最大允许等待时长（毫秒）；<=0 表示不启用超时保护。 */
         private long statusBatchMaxWaitMs = 1_500L;
+        /** 是否启用网关侧单聊发送权限异步微批聚合。 */
+        private boolean permissionBatchEnabled = true;
+        /** 单聊发送权限单批最大聚合条数。 */
+        private int permissionBatchSize = 128;
+        /** 单聊发送权限聚拢等待窗口（毫秒）。 */
+        private long permissionBatchLingerMs = 4L;
+        /** 单聊发送权限有界聚合队列容量。 */
+        private int permissionBatchQueueCapacity = 8_000;
+        /** 单聊发送权限最大并发在途批量 RPC 数。 */
+        private int permissionBatchMaxInflight = 16;
+        /** 单聊发送权限在聚合队列中的最大允许等待时长（毫秒）；<=0 表示不启用超时保护。 */
+        private long permissionBatchMaxWaitMs = 1_500L;
 
         public int getActualThreads() {
             return threads <= 0

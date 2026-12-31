@@ -2,7 +2,10 @@ package com.cheeseocean.im.common.core.business.repository;
 
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -88,6 +91,33 @@ public interface UserConversationRepository {
 
     /** 批量查询指定会话，不存在的跳过 */
     List<UserConversation> findByIds(String ownerUserId, List<String> conversationIds);
+
+    /**
+     * 批量查询多个不同 {@code (ownerUserId, conversationId)} 的会话业务状态，不存在的键直接跳过。
+     */
+    default List<UserConversation> findByKeys(Collection<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Set<String>> grouped = new LinkedHashMap<>();
+        for (ConversationKey key : keys) {
+            if (key == null
+                    || key.ownerUserId() == null || key.ownerUserId().isBlank()
+                    || key.conversationId() == null || key.conversationId().isBlank()) {
+                continue;
+            }
+            grouped.computeIfAbsent(key.ownerUserId(), ignored -> new LinkedHashSet<>())
+                    .add(key.conversationId());
+        }
+        if (grouped.isEmpty()) {
+            return List.of();
+        }
+        List<UserConversation> results = new ArrayList<>(keys.size());
+        for (Map.Entry<String, Set<String>> entry : grouped.entrySet()) {
+            results.addAll(findByIds(entry.getKey(), new ArrayList<>(entry.getValue())));
+        }
+        return results;
+    }
 
     /** 获取用户所有会话 ID */
     List<String> findConversationIds(String ownerUserId);

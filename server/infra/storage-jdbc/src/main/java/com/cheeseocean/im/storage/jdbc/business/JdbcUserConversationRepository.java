@@ -435,6 +435,38 @@ public class JdbcUserConversationRepository implements UserConversationRepositor
     }
 
     @Override
+    public List<UserConversation> findByKeys(Collection<ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<ConversationKey> unique = new LinkedHashSet<>(keys.size());
+        for (ConversationKey key : keys) {
+            if (key != null
+                    && !JdbcSqlSupport.isBlank(key.ownerUserId())
+                    && !JdbcSqlSupport.isBlank(key.conversationId())) {
+                unique.add(key);
+            }
+        }
+        if (unique.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<UserConversation> results = new ArrayList<>(unique.size());
+        for (List<ConversationKey> chunk : JdbcSqlSupport.chunked(unique, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<Row2<String, String>> tuples = new ArrayList<>(chunk.size());
+            for (ConversationKey key : chunk) {
+                tuples.add(DSL.row(key.ownerUserId(), key.conversationId()));
+            }
+            results.addAll(dsl.selectFrom(IM_USER_CONVERSATION)
+                    .where(DSL.row(
+                                    IM_USER_CONVERSATION.OWNER_USER_ID,
+                                    IM_USER_CONVERSATION.CONVERSATION_ID)
+                            .in(tuples))
+                    .fetch(JdbcUserConversationRepository::toDomain));
+        }
+        return results;
+    }
+
+    @Override
     public List<String> findConversationIds(String ownerUserId) {
         if (JdbcSqlSupport.isBlank(ownerUserId)) {
             return new ArrayList<>();

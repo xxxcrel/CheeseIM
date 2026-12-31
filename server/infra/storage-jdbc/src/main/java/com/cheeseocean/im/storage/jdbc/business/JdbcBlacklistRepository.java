@@ -4,10 +4,16 @@ import com.cheeseocean.im.common.api.business.domain.Blacklist;
 import com.cheeseocean.im.common.core.business.repository.BlacklistRepository;
 import com.cheeseocean.im.storage.jdbc.jooq.tables.records.ImBlacklistRecord;
 import org.jooq.DSLContext;
+import org.jooq.Record2;
+import org.jooq.Row2;
+import org.jooq.impl.DSL;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static com.cheeseocean.im.storage.jdbc.jooq.Tables.IM_BLACKLIST;
 
@@ -34,6 +40,43 @@ public class JdbcBlacklistRepository implements BlacklistRepository {
                 .from(IM_BLACKLIST)
                 .where(IM_BLACKLIST.OWNER_USER_ID.eq(targetUserId))
                 .and(IM_BLACKLIST.BLOCK_USER_ID.eq(userId)));
+    }
+
+    @Override
+    public Set<BlockPair> findBlockedPairs(Collection<BlockPair> pairs) {
+        if (pairs == null || pairs.isEmpty()) {
+            return Set.of();
+        }
+        Set<BlockPair> unique = new LinkedHashSet<>(pairs.size());
+        for (BlockPair pair : pairs) {
+            if (pair != null
+                    && !JdbcSqlSupport.isBlank(pair.userId())
+                    && !JdbcSqlSupport.isBlank(pair.targetUserId())) {
+                unique.add(pair);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Set.of();
+        }
+        Set<BlockPair> blocked = new LinkedHashSet<>(unique.size());
+        for (List<BlockPair> chunk : JdbcSqlSupport.chunked(unique, JdbcSqlSupport.BATCH_WRITE_CHUNK_SIZE)) {
+            List<Row2<String, String>> tuples = new ArrayList<>(chunk.size());
+            for (BlockPair pair : chunk) {
+                tuples.add(DSL.row(pair.targetUserId(), pair.userId()));
+            }
+            for (Record2<String, String> row : dsl.select(
+                            IM_BLACKLIST.OWNER_USER_ID,
+                            IM_BLACKLIST.BLOCK_USER_ID)
+                    .from(IM_BLACKLIST)
+                    .where(DSL.row(
+                                    IM_BLACKLIST.OWNER_USER_ID,
+                                    IM_BLACKLIST.BLOCK_USER_ID)
+                            .in(tuples))
+                    .fetch()) {
+                blocked.add(new BlockPair(row.value2(), row.value1()));
+            }
+        }
+        return blocked;
     }
 
     @Override

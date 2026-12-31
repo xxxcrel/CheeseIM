@@ -247,6 +247,7 @@ class ChatMessageHandlerAsyncTest {
                 null);
         MessageSendPermissionService permissionService = mock(MessageSendPermissionService.class);
         when(permissionService.check(any())).thenReturn(new MessageSendPermissionResult());
+        when(permissionService.checkBatch(any())).thenCallRealMethod();
         ReflectionTestUtils.setField(service, "messageSendPermissionService", permissionService);
         return service;
     }

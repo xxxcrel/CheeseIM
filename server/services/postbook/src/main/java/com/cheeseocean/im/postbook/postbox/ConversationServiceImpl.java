@@ -8,11 +8,14 @@ import com.cheeseocean.im.common.api.dto.conversation.SetConversationRequest;
 import com.cheeseocean.im.common.core.business.repository.ConversationVersionLogRepository;
 import com.cheeseocean.im.common.core.business.repository.UserConversationRepository;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
+import com.cheeseocean.im.postbook.service.permission.MessageSendPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.LongSupplier;
@@ -28,8 +31,9 @@ import java.util.function.LongSupplier;
  * @author xxxcrel
  */
 @Service
-@DubboService
-public class ConversationServiceImpl implements ConversationService {
+@DubboService(interfaceClass = ConversationService.class)
+public class ConversationServiceImpl
+        implements ConversationService, MessageSendPermissionServiceImpl.BatchConversationReceiveOptionReader {
 
     /** 同 owner 并发写晚提交宽限窗口；窗口内遇到版本空洞时保守停留在连续前缀，超时后强制全量收敛。 */
     static final long DEFAULT_LATE_COMMIT_GRACE_MILLIS = 5_000L;
@@ -121,6 +125,12 @@ public class ConversationServiceImpl implements ConversationService {
     @Override
     public int getReceiveOption(String ownerUserId, String conversationId) {
         return viewCache.getReceiveOption(ownerUserId, conversationId);
+    }
+
+    @Override
+    public Map<UserConversationRepository.ConversationKey, Integer> getReceiveOptionsBatch(
+            Collection<UserConversationRepository.ConversationKey> keys) {
+        return viewCache.getReceiveOptionsBatch(keys);
     }
 
     @Override

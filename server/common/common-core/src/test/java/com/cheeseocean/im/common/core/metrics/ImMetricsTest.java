@@ -219,6 +219,25 @@ class ImMetricsTest {
         assertEquals(9D, registry.get("cheeseim.gateway.status.batch.items").tag("kind", "unknown").counter().count());
     }
 
+    @Test
+    void shouldRegisterPermissionBatcherGaugesAndRecordPermissionBatchMetrics() {
+        ImMetrics.registerPermissionBatcherGauges(() -> 24, () -> 8_192, () -> 4);
+
+        long started = ImMetrics.startTimer();
+        ImMetrics.permissionBatch(32, started);
+        ImMetrics.permissionBatch(-7, started);
+
+        assertEquals(24D, registry.get("cheeseim.gateway.permission.batcher.queue")
+                .tag("stat", "queued").gauge().value());
+        assertEquals(8_192D, registry.get("cheeseim.gateway.permission.batcher.queue")
+                .tag("stat", "capacity").gauge().value());
+        assertEquals(4D, registry.get("cheeseim.gateway.permission.batcher.inflight").gauge().value());
+
+        assertEquals(2D, registry.get("cheeseim.gateway.permission.batch").counter().count());
+        assertEquals(32D, registry.get("cheeseim.gateway.permission.batch.items").counter().count());
+        assertEquals(2L, registry.get("cheeseim.gateway.permission.batch.latency").timer().count());
+    }
+
     private static SendMessageReq request() {
         Message message = new Message();
         message.setSenderId("sender");

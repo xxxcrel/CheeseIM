@@ -21,6 +21,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -224,6 +225,175 @@ public final class ConversationViewCache {
     int getReceiveOption(String ownerUserId, String conversationId) {
         UserConversation conversation = getConversation(ownerUserId, conversationId);
         return conversation == null ? ReceiveOption.RECEIVE.getCode() : conversation.getReceiveOpt();
+    }
+
+    /**
+     * 批量读取多个 {@code (ownerUserId, conversationId)} 的会话级接收选项。
+     *
+     * <p>严格保持与 {@link #getReceiveOption(String, String)} -> {@link #getConversation(String, String)}
+     * 相同的访问鉴权、{@code deleted_seq >= 0} 逻辑隐藏判定、{@code conversationDetailCache} 复用及默认值规则；
+     * 同步位点与详情缓存未命中项分别合并为单次批量查询，消除 N+1 数据库访问。</p>
+     */
+    Map<UserConversationRepository.ConversationKey, Integer> getReceiveOptionsBatch(
+            Collection<UserConversationRepository.ConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        LinkedHashSet<UserConversationRepository.ConversationKey> distinctKeys = new LinkedHashSet<>();
+        for (UserConversationRepository.ConversationKey key : keys) {
+            if (key != null) {
+                distinctKeys.add(key);
+            }
+        }
+        if (distinctKeys.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+
+        int defaultReceiveOpt = ReceiveOption.RECEIVE.getCode();
+        Map<UserConversationRepository.ConversationKey, Integer> result = new LinkedHashMap<>(distinctKeys.size());
+        List<UserConversationRepository.ConversationKey> allowedKeys = new ArrayList<>(distinctKeys.size());
+        for (UserConversationRepository.ConversationKey key : distinctKeys) {
+            if (isBlank(key.ownerUserId())
+                    || isBlank(key.conversationId())
+                    || !accessPermissionService.canAccess(key.ownerUserId(), key.conversationId())) {
+                result.put(key, defaultReceiveOpt);
+            } else {
+                allowedKeys.add(key);
+            }
+        }
+        if (allowedKeys.isEmpty()) {
+            return result;
+        }
+
+        List<UserConversationRepository.ConversationKey> visibleKeys =
+                filterNotDeletedKeys(allowedKeys, result, defaultReceiveOpt);
+        if (visibleKeys.isEmpty()) {
+            return result;
+        }
+
+        Map<String, UserConversationRepository.ConversationKey> detailKeyToConvKey =
+                new LinkedHashMap<>(visibleKeys.size());
+        for (UserConversationRepository.ConversationKey key : visibleKeys) {
+            detailKeyToConvKey.put(detailKey(key.ownerUserId(), key.conversationId()), key);
+        }
+        Map<String, UserConversation> cached = conversationDetailCache.getAll(detailKeyToConvKey.keySet());
+        Map<String, UserConversation> resolved = new HashMap<>(visibleKeys.size());
+        if (cached != null) {
+            resolved.putAll(cached);
+        }
+
+        List<UserConversationRepository.ConversationKey> missedKeys = new ArrayList<>();
+        for (Map.Entry<String, UserConversationRepository.ConversationKey> entry : detailKeyToConvKey.entrySet()) {
+            if (resolved.get(entry.getKey()) == null) {
+                missedKeys.add(entry.getValue());
+            }
+        }
+        if (!missedKeys.isEmpty()) {
+            List<UserConversation> loaded = stateRepository.findByKeys(missedKeys);
+            Map<String, UserConversation> toCache = new LinkedHashMap<>();
+            if (loaded != null) {
+                for (UserConversation conversation : loaded) {
+                    if (conversation == null
+                            || isBlank(conversation.getOwnerUserId())
+                            || isBlank(conversation.getConversationId())) {
+                        continue;
+                    }
+                    String key = detailKey(conversation.getOwnerUserId(), conversation.getConversationId());
+                    toCache.putIfAbsent(key, conversation);
+                }
+            }
+            if (!toCache.isEmpty()) {
+                conversationDetailCache.putAll(toCache);
+                resolved.putAll(toCache);
+            }
+        }
+
+        for (UserConversationRepository.ConversationKey key : visibleKeys) {
+            UserConversation conversation = resolved.get(detailKey(key.ownerUserId(), key.conversationId()));
+            result.put(key, conversation == null ? defaultReceiveOpt : conversation.getReceiveOpt());
+        }
+        return result;
+    }
+
+    private List<UserConversationRepository.ConversationKey> filterNotDeletedKeys(
+            List<UserConversationRepository.ConversationKey> allowedKeys,
+            Map<UserConversationRepository.ConversationKey, Integer> result,
+            int defaultReceiveOpt) {
+        if (syncPointRepository == null) {
+            return allowedKeys;
+        }
+        List<UserConversationSyncPoint> syncPoints = syncPointRepository.findByKeys(allowedKeys);
+        if (syncPoints == null || syncPoints.isEmpty()) {
+            return allowedKeys;
+        }
+        Map<UserConversationRepository.ConversationKey, Long> deletedSeqByKey = new LinkedHashMap<>();
+        Map<UserConversationRepository.ConversationKey, Long> persistedMaxByKey = new HashMap<>();
+        for (UserConversationSyncPoint sp : syncPoints) {
+            if (sp != null
+                    && !isBlank(sp.getUserId())
+                    && !isBlank(sp.getConversationId())
+                    && sp.getDeletedSeq() >= 0L) {
+                UserConversationRepository.ConversationKey spKey =
+                        new UserConversationRepository.ConversationKey(sp.getUserId(), sp.getConversationId());
+                deletedSeqByKey.put(spKey, sp.getDeletedSeq());
+                persistedMaxByKey.put(spKey, sp.getMaxSeq());
+            }
+        }
+        if (deletedSeqByKey.isEmpty()) {
+            return allowedKeys;
+        }
+
+        Map<UserConversationRepository.ConversationKey, ConversationVisibilityResolver.VisibleConversationRange>
+                rangesByKey = new HashMap<>();
+        if (visibilityResolver != null) {
+            Map<String, List<String>> deletedConvIdsByOwner = new LinkedHashMap<>();
+            for (UserConversationRepository.ConversationKey key : deletedSeqByKey.keySet()) {
+                deletedConvIdsByOwner
+                        .computeIfAbsent(key.ownerUserId(), ignored -> new ArrayList<>())
+                        .add(key.conversationId());
+            }
+            for (Map.Entry<String, List<String>> entry : deletedConvIdsByOwner.entrySet()) {
+                Map<String, ConversationVisibilityResolver.VisibleConversationRange> ownerRanges =
+                        visibilityResolver.resolveBatch(
+                                entry.getKey(),
+                                entry.getValue(),
+                                messageHistoryQueryService);
+                if (ownerRanges != null) {
+                    for (Map.Entry<String, ConversationVisibilityResolver.VisibleConversationRange> rangeEntry
+                            : ownerRanges.entrySet()) {
+                        rangesByKey.put(
+                                new UserConversationRepository.ConversationKey(entry.getKey(), rangeEntry.getKey()),
+                                rangeEntry.getValue());
+                    }
+                }
+            }
+        }
+
+        List<UserConversationRepository.ConversationKey> visibleKeys = new ArrayList<>(allowedKeys.size());
+        for (UserConversationRepository.ConversationKey key : allowedKeys) {
+            Long deletedSeq = deletedSeqByKey.get(key);
+            if (deletedSeq == null) {
+                visibleKeys.add(key);
+                continue;
+            }
+            long visibleMaxSeq;
+            if (visibilityResolver != null) {
+                ConversationVisibilityResolver.VisibleConversationRange range = rangesByKey.get(key);
+                if (range == null || !range.authorized()) {
+                    result.put(key, defaultReceiveOpt);
+                    continue;
+                }
+                visibleMaxSeq = range.publishedMaxSeq();
+            } else {
+                visibleMaxSeq = persistedMaxByKey.getOrDefault(key, 0L);
+            }
+            if (visibleMaxSeq > deletedSeq) {
+                visibleKeys.add(key);
+            } else {
+                result.put(key, defaultReceiveOpt);
+            }
+        }
+        return visibleKeys;
     }
 
     List<String> getOfflinePushUserIds(String conversationId, List<String> candidateUserIds) {

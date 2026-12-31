@@ -68,4 +68,17 @@ class PostOfficePropertiesTest {
         assertEquals(1_500L, business.getStatusBatchMaxWaitMs());
         assertEquals(32, limits.getMaxInflightStatusPerConn());
     }
+
+    @Test
+    void permissionBatchDefaultsShouldBeBounded() {
+        PostOfficeProperties properties = new PostOfficeProperties();
+        PostOfficeProperties.BusinessConfig business = properties.getBusiness();
+
+        assertEquals(true, business.isPermissionBatchEnabled());
+        assertEquals(128, business.getPermissionBatchSize());
+        assertEquals(4L, business.getPermissionBatchLingerMs());
+        assertEquals(8_000, business.getPermissionBatchQueueCapacity());
+        assertEquals(16, business.getPermissionBatchMaxInflight());
+        assertEquals(1_500L, business.getPermissionBatchMaxWaitMs());
+    }
 }

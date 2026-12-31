@@ -24,9 +24,11 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -109,6 +111,45 @@ class UserInfoServiceImplTest {
         BusinessException duplicateNotify = assertThrows(BusinessException.class,
                 () -> service.addNotificationAccount("u100", "Notice", null, 2));
         assertEquals(ErrorCode.INVALID_PARAM, duplicateNotify.getErrorCode());
+    }
+
+    @Test
+    void getReceiveOptionsBatchShouldReuseCacheDefaultMissingUsersAndHonorInvalidation() {
+        UserRepository repo = mock(UserRepository.class);
+        InMemoryCacheStore cacheStore = new InMemoryCacheStore();
+        UserInfoServiceImpl service = new UserInfoServiceImpl(repo, cacheStore, PostCommitCacheInvalidator.manual());
+
+        // 预热 u1 缓存
+        when(repo.getGlobalReceiveOption("u1")).thenReturn(ReceiveOption.DO_NOT_DISTURB.getCode());
+        assertEquals(ReceiveOption.DO_NOT_DISTURB.getCode(), service.getReceiveOptions("u1"));
+
+        // 批查 u1(命中缓存)、u2(数据库返回 BLOCK)、u3(数据库缺失默认 RECEIVE)、重复与空白项
+        when(repo.getGlobalReceiveOptionsBatch(List.of("u2", "u3")))
+                .thenReturn(Map.of("u2", ReceiveOption.BLOCK.getCode()));
+
+        Map<String, Integer> first = service.getReceiveOptionsBatch(List.of("u1", "u2", "u3", "u2", " ", ""));
+
+        assertEquals(3, first.size());
+        assertEquals(ReceiveOption.DO_NOT_DISTURB.getCode(), first.get("u1"));
+        assertEquals(ReceiveOption.BLOCK.getCode(), first.get("u2"));
+        assertEquals(ReceiveOption.RECEIVE.getCode(), first.get("u3"));
+        verify(repo, times(1)).getGlobalReceiveOptionsBatch(List.of("u2", "u3"));
+
+        // 再次批查全部命中 Redis 缓存（包括缺失用户的默认 0），不再回源数据库
+        Map<String, Integer> second = service.getReceiveOptionsBatch(List.of("u1", "u2", "u3"));
+        assertEquals(first, second);
+        verify(repo, times(1)).getGlobalReceiveOptionsBatch(anyCollection());
+
+        // 更新 u2 接收选项后自动失效共享的 userReceiveOptCache
+        when(repo.exists("u2")).thenReturn(true);
+        service.updateReceiveOptions("u2", ReceiveOption.RECEIVE.getCode());
+        when(repo.getGlobalReceiveOptionsBatch(List.of("u2")))
+                .thenReturn(Map.of("u2", ReceiveOption.RECEIVE.getCode()));
+
+        Map<String, Integer> afterUpdate = service.getReceiveOptionsBatch(List.of("u1", "u2"));
+        assertEquals(ReceiveOption.DO_NOT_DISTURB.getCode(), afterUpdate.get("u1"));
+        assertEquals(ReceiveOption.RECEIVE.getCode(), afterUpdate.get("u2"));
+        verify(repo, times(1)).getGlobalReceiveOptionsBatch(List.of("u2"));
     }
 
     private static final class InMemoryCacheStore implements CacheStore {

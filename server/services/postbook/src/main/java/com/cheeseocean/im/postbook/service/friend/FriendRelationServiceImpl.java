@@ -14,6 +14,7 @@ import com.cheeseocean.im.common.core.cache.BoundedLocalCache;
 import com.cheeseocean.im.common.core.cache.CacheRegion;
 import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
+import com.cheeseocean.im.postbook.service.permission.MessageSendPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -21,6 +22,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,8 +43,9 @@ import java.util.stream.Collectors;
  * @author xxxcrel
  */
 @Service
-@DubboService
-public class FriendRelationServiceImpl implements FriendRelationService {
+@DubboService(interfaceClass = FriendRelationService.class)
+public class FriendRelationServiceImpl
+        implements FriendRelationService, MessageSendPermissionServiceImpl.BatchBlacklistChecker {
 
     private static final Duration FRIEND_CACHE_TTL = Duration.ofMinutes(10);
     private static final Duration BLACKLIST_CACHE_TTL = Duration.ofMinutes(10);
@@ -267,13 +270,100 @@ public class FriendRelationServiceImpl implements FriendRelationService {
         );
         boolean result = Boolean.TRUE.equals(blocked);
         if (blacklistLocalCacheTtlMs > 0L) {
-            long now = System.currentTimeMillis();
-            long jitter = blacklistLocalCacheTtlMs > 10L
-                    ? ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
-                    : 0L;
-            blacklistLocalCache.put(key, result, blacklistLocalCacheTtlMs + jitter, now);
+            putBlacklistLocalCache(key, result, System.currentTimeMillis());
         }
         return result;
+    }
+
+    /**
+     * 批量判断单向黑名单关系（{@code pair.targetUserId()} 是否已拉黑 {@code pair.userId()}）。
+     *
+     * <p>复用与 {@link #isBlocked(String, String)} 完全一致的 L1 短 TTL 本地缓存与远端 Redis 负缓存：
+     * 先命中 L1，再通过单次 {@code blacklistCache.getAll} 批量读取 Redis，最后对缺失对执行单次批量 SQL 并回填两级缓存。</p>
+     */
+    @Override
+    public Map<BlacklistRepository.BlockPair, Boolean> isBlockedBatch(
+            Collection<BlacklistRepository.BlockPair> pairs) {
+        if (pairs == null || pairs.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        LinkedHashSet<BlacklistRepository.BlockPair> distinctPairs = new LinkedHashSet<>();
+        for (BlacklistRepository.BlockPair pair : pairs) {
+            if (pair != null && pair.userId() != null && pair.targetUserId() != null) {
+                distinctPairs.add(pair);
+            }
+        }
+        if (distinctPairs.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+
+        Map<BlacklistRepository.BlockPair, Boolean> result = new LinkedHashMap<>(distinctPairs.size());
+        List<BlacklistRepository.BlockPair> localMissPairs = new ArrayList<>();
+        Map<BlacklistRepository.BlockPair, String> missPairToKey = new LinkedHashMap<>();
+        long localCheckNow = blacklistLocalCacheTtlMs > 0L ? System.currentTimeMillis() : 0L;
+        for (BlacklistRepository.BlockPair pair : distinctPairs) {
+            String key = blockedKey(pair.targetUserId(), pair.userId());
+            if (blacklistLocalCacheTtlMs > 0L) {
+                Boolean local = blacklistLocalCache.getIfPresent(key, localCheckNow);
+                if (local != null) {
+                    result.put(pair, local);
+                    continue;
+                }
+            }
+            localMissPairs.add(pair);
+            missPairToKey.put(pair, key);
+        }
+        if (localMissPairs.isEmpty()) {
+            return result;
+        }
+
+        Set<String> missedKeys = new LinkedHashSet<>(missPairToKey.values());
+        Map<String, Boolean> cached = blacklistCache.getAll(missedKeys);
+        List<BlacklistRepository.BlockPair> redisMissPairs = new ArrayList<>();
+        long localFillNow = blacklistLocalCacheTtlMs > 0L ? System.currentTimeMillis() : 0L;
+        for (BlacklistRepository.BlockPair pair : localMissPairs) {
+            String key = missPairToKey.get(pair);
+            Boolean cachedVal = cached == null ? null : cached.get(key);
+            if (cachedVal != null) {
+                boolean blocked = Boolean.TRUE.equals(cachedVal);
+                result.put(pair, blocked);
+                putBlacklistLocalCache(key, blocked, localFillNow);
+            } else {
+                redisMissPairs.add(pair);
+            }
+        }
+        if (redisMissPairs.isEmpty()) {
+            return result;
+        }
+
+        Set<BlacklistRepository.BlockPair> blockedSet = blacklistRepository.findBlockedPairs(redisMissPairs);
+        Map<String, Boolean> toCache = new LinkedHashMap<>(redisMissPairs.size());
+        for (BlacklistRepository.BlockPair pair : redisMissPairs) {
+            boolean blocked = blockedSet != null && blockedSet.contains(pair);
+            String key = missPairToKey.get(pair);
+            result.put(pair, blocked);
+            toCache.put(key, blocked);
+        }
+        if (!toCache.isEmpty()) {
+            blacklistCache.putAll(toCache);
+        }
+        if (blacklistLocalCacheTtlMs > 0L) {
+            long afterDbNow = System.currentTimeMillis();
+            for (Map.Entry<String, Boolean> entry : toCache.entrySet()) {
+                putBlacklistLocalCache(entry.getKey(), entry.getValue(), afterDbNow);
+            }
+        }
+        return result;
+    }
+
+    private void putBlacklistLocalCache(String key, boolean blocked, long now) {
+        if (blacklistLocalCacheTtlMs <= 0L) {
+            return;
+        }
+        long jitter = blacklistLocalCacheTtlMs > 10L
+                ? ThreadLocalRandom.current().nextLong(blacklistLocalCacheTtlMs / 5L + 1L)
+                : 0L;
+        blacklistLocalCache.put(key, blocked, blacklistLocalCacheTtlMs + jitter, now);
     }
 
     @Override

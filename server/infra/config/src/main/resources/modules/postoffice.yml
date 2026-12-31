@@ -62,6 +62,12 @@ cheeseim:
       status-batch-queue-capacity: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_QUEUE_CAPACITY:8000}
       status-batch-max-inflight: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_INFLIGHT:16}
       status-batch-max-wait-ms: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_WAIT_MS:1500}
+      permission-batch-enabled: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_ENABLED:true}
+      permission-batch-size: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_SIZE:128}
+      permission-batch-linger-ms: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_LINGER_MS:4}
+      permission-batch-queue-capacity: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_QUEUE_CAPACITY:8000}
+      permission-batch-max-inflight: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_MAX_INFLIGHT:16}
+      permission-batch-max-wait-ms: ${CHEESEIM_POSTOFFICE_PERMISSION_BATCH_MAX_WAIT_MS:1500}
     send-permission-cache:
       enabled: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_ENABLED:true}
       ttl-ms: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_TTL_MS:5000}

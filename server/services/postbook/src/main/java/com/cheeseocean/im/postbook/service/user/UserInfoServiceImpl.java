@@ -12,6 +12,7 @@ import com.cheeseocean.im.common.core.cache.CacheStore;
 import com.cheeseocean.im.common.core.cache.PostCommitCacheInvalidator;
 import com.cheeseocean.im.common.core.business.repository.UserRepository;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
+import com.cheeseocean.im.postbook.service.permission.MessageSendPermissionServiceImpl;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
 import org.springframework.stereotype.Service;
@@ -19,6 +20,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -41,8 +43,9 @@ import static com.cheeseocean.im.common.core.constants.RedisKeys.USER_RECEIVE_OP
  * @author xxxcrel
  */
 @Service
-@DubboService
-public class UserInfoServiceImpl implements UserInfoService {
+@DubboService(interfaceClass = UserInfoService.class)
+public class UserInfoServiceImpl
+        implements UserInfoService, MessageSendPermissionServiceImpl.BatchUserReceiveOptionReader {
 
     private static final Logger log = CommonLoggers.POSTBOOK;
     private static final int NOTIFICATION_ACCOUNT_MIN_LEVEL = 2;
@@ -255,6 +258,52 @@ public class UserInfoServiceImpl implements UserInfoService {
         }
         Integer opt = userReceiveOptCache.getOrLoad(userId, () -> userRepository.getGlobalReceiveOption(userId));
         return opt == null ? 0 : opt;
+    }
+
+    /**
+     * 批量读取用户全局接收选项，复用 {@code userReceiveOptCache} 并在缺失时单次批量回源数据库。
+     */
+    @Override
+    public Map<String, Integer> getReceiveOptionsBatch(Collection<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        LinkedHashSet<String> distinctIds = new LinkedHashSet<>();
+        for (String userId : userIds) {
+            if (StringUtils.hasText(userId)) {
+                distinctIds.add(userId);
+            }
+        }
+        if (distinctIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+
+        Map<String, Integer> cached = userReceiveOptCache.getAll(distinctIds);
+        Map<String, Integer> resolved = new LinkedHashMap<>(distinctIds.size());
+        List<String> misses = new ArrayList<>();
+        for (String userId : distinctIds) {
+            Integer opt = cached == null ? null : cached.get(userId);
+            if (opt != null) {
+                resolved.put(userId, opt);
+            } else {
+                misses.add(userId);
+            }
+        }
+        if (!misses.isEmpty()) {
+            Map<String, Integer> loaded = userRepository.getGlobalReceiveOptionsBatch(misses);
+            Map<String, Integer> toCache = new LinkedHashMap<>(misses.size());
+            int defaultOpt = ReceiveOption.RECEIVE.getCode();
+            for (String userId : misses) {
+                Integer opt = loaded == null ? null : loaded.get(userId);
+                int value = opt == null ? defaultOpt : opt;
+                resolved.put(userId, value);
+                toCache.put(userId, value);
+            }
+            if (!toCache.isEmpty()) {
+                userReceiveOptCache.putAll(toCache);
+            }
+        }
+        return resolved;
     }
 
     @Override

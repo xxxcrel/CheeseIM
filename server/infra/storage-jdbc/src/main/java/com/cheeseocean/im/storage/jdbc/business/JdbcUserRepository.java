@@ -7,9 +7,12 @@ import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
 import org.jooq.Query;
+import org.jooq.Record2;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -226,6 +229,24 @@ public class JdbcUserRepository implements UserRepository {
     @Override
     public int getGlobalReceiveOption(String userId) {
         return findById(userId).map(User::getReceiveOpt).orElse(0);
+    }
+
+    @Override
+    public Map<String, Integer> getGlobalReceiveOptionsBatch(Collection<String> userIds) {
+        List<String> validIds = JdbcSqlSupport.distinctNonBlank(userIds);
+        if (validIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Integer> result = new LinkedHashMap<>(validIds.size());
+        for (List<String> chunk : JdbcSqlSupport.chunked(validIds)) {
+            for (Record2<String, Integer> row : dsl.select(IM_USER.USER_ID, IM_USER.RECEIVE_OPT)
+                    .from(IM_USER)
+                    .where(IM_USER.USER_ID.in(chunk))
+                    .fetch()) {
+                result.put(row.value1(), JooqSupport.intOrZero(row.value2()));
+            }
+        }
+        return result;
     }
 
     private static ImUserRecord toRecord(User user) {
