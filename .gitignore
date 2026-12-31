@@ -5,6 +5,8 @@
 /.worktrees/
 /.gradle/
 .vscode
+!apps/CheeseCode/.vscode/
+!apps/CheeseCode/.vscode/*
 /build/
 /data
 */*/data

@@ -1,0 +1,233 @@
+{
+  "name": "cheeseim-vscode",
+  "displayName": "CheeseIM",
+  "description": "CheeseIM for VS Code — 研发协作聊天、代码片段分享、只读版本定位与脱敏日志分享",
+  "version": "0.1.0",
+  "publisher": "cheeseim",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Chat",
+    "Other"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/host/extension.cjs",
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "未受信任工作区仅支持普通聊天，禁用仓库绑定、选区分享、Git 定位与日志分享。"
+    }
+  },
+  "activationEvents": [
+    "onView:cheeseim.conversations",
+    "onView:cheeseim.sideChat",
+    "onCommand:cheeseim.signIn",
+    "onCommand:cheeseim.signOut",
+    "onCommand:cheeseim.switchConversation",
+    "onCommand:cheeseim.openSideChat",
+    "onCommand:cheeseim.manageProjectGroups",
+    "onCommand:cheeseim.shareSelection",
+    "onCommand:cheeseim.shareCommit",
+    "onCommand:cheeseim.shareLog"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "cheeseim",
+          "title": "CheeseIM",
+          "icon": "media/activity-bar.svg"
+        }
+      ]
+    },
+    "views": {
+      "cheeseim": [
+        {
+          "id": "cheeseim.conversations",
+          "type": "webview",
+          "name": "会话"
+        },
+        {
+          "id": "cheeseim.sideChat",
+          "type": "webview",
+          "name": "侧栏聊天"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "cheeseim.signIn",
+        "title": "CheeseIM: 登录",
+        "icon": "$(sign-in)"
+      },
+      {
+        "command": "cheeseim.signOut",
+        "title": "CheeseIM: 退出登录",
+        "icon": "$(sign-out)"
+      },
+      {
+        "command": "cheeseim.switchConversation",
+        "title": "CheeseIM: 切换会话",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "cheeseim.openSideChat",
+        "title": "CheeseIM: 打开侧栏聊天",
+        "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "cheeseim.manageProjectGroups",
+        "title": "CheeseIM: 关联项目群",
+        "icon": "$(repo)"
+      },
+      {
+        "command": "cheeseim.shareSelection",
+        "title": "Send Selection to CheeseIM"
+      },
+      {
+        "command": "cheeseim.shareCommit",
+        "title": "CheeseIM: 分享提交摘要",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "cheeseim.shareLog",
+        "title": "CheeseIM: 分享脱敏日志",
+        "icon": "$(output)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "cheeseim.shareSelection",
+          "when": "editorHasSelection && isWorkspaceTrusted",
+          "group": "cheeseim@1"
+        },
+        {
+          "command": "cheeseim.shareLog",
+          "when": "editorHasSelection && isWorkspaceTrusted",
+          "group": "cheeseim@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "cheeseim.switchConversation",
+          "when": "view == cheeseim.conversations",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cheeseim.openSideChat",
+          "when": "view == cheeseim.conversations",
+          "group": "navigation@2"
+        },
+        {
+          "command": "cheeseim.manageProjectGroups",
+          "when": "view == cheeseim.conversations",
+          "group": "navigation@3"
+        },
+        {
+          "command": "cheeseim.signIn",
+          "when": "view == cheeseim.conversations",
+          "group": "1_auth@1"
+        },
+        {
+          "command": "cheeseim.signOut",
+          "when": "view == cheeseim.conversations",
+          "group": "1_auth@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "cheeseim.shareSelection",
+          "when": "editorHasSelection && isWorkspaceTrusted"
+        },
+        {
+          "command": "cheeseim.signIn"
+        },
+        {
+          "command": "cheeseim.signOut"
+        },
+        {
+          "command": "cheeseim.switchConversation"
+        },
+        {
+          "command": "cheeseim.openSideChat"
+        },
+        {
+          "command": "cheeseim.manageProjectGroups"
+        },
+        {
+          "command": "cheeseim.shareCommit"
+        },
+        {
+          "command": "cheeseim.shareLog"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CheeseIM",
+      "properties": {
+        "cheeseim.apiBaseUrl": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "CheeseIM HTTP API 基地址。本地联调可使用 http://127.0.0.1:18079，远程服务必须使用 https://。"
+        },
+        "cheeseim.wsUrl": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "CheeseIM WebSocket 地址。本地联调可使用 ws://127.0.0.1:5147/ws，远程服务必须使用 wss://。"
+        },
+        "cheeseim.maxMessageBytes": {
+          "type": "number",
+          "default": 16384,
+          "minimum": 1024,
+          "maximum": 65536,
+          "scope": "application",
+          "description": "单条消息或分享预览允许的最大 UTF-8 字节数。"
+        },
+        "cheeseim.logRedactionPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "application",
+          "description": "额外的日志脱敏正则表达式列表，在默认凭据、Cookie、路径和私钥规则之外生效。"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.host.json --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "vitest run test/unit",
+    "test:host": "node scripts/run-host-tests.mjs",
+    "build:host": "node esbuild.host.mjs",
+    "build:webview": "vite build -c vite.webview.config.ts",
+    "build": "npm run build:host && npm run build:webview",
+    "package:vsix": "node scripts/package-vsix.mjs"
+  },
+  "dependencies": {
+    "@cheeseim/sdk": "file:../../sdks/ts",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/vscode": "^1.90.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3",
+    "vite": "^8.2.4",
+    "vitest": "^3.2.4"
+  }
+}

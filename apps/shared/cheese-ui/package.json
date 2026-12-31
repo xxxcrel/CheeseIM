@@ -7,7 +7,10 @@
     ".": "./src/index.ts",
     "./styles.css": "./src/styles/theme.css",
     "./types": "./src/types/im.ts",
-    "./utils": "./src/utils/format.ts"
+    "./utils": "./src/utils/format.ts",
+    "./icons/appicon.png": "./src/assets/icons/appicon.png",
+    "./icons/icon-256.png": "./src/assets/icons/icon-256.png",
+    "./icons/activity-bar.svg": "./src/assets/icons/activity-bar.svg"
   },
   "dependencies": {
     "@cheeseim/sdk": "file:../../../sdks/ts",

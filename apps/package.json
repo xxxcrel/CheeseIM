@@ -5,6 +5,7 @@
     "shared/cheese-ui",
     "CheeseWeb",
     "CheeseDesk/frontend",
-    "CheeseOps"
+    "CheeseOps",
+    "CheeseCode"
   ]
 }

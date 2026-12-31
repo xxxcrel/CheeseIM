@@ -2299,6 +2299,280 @@ describe("syncEngine CHAT_DELIVERY policy and read/unread semantics", () => {
     expect(sendReadWatermark).toHaveBeenLastCalledWith("g:crew", 7);
     expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
   });
+
+  it("suppresses CHAT_DELIVERY on live direct push, history pull, and loadOlderMessages when autoDeliveryAck is false while keeping CHAT_READ intact", async () => {
+    const sendDeliveryAck = vi.fn();
+    const sendReadWatermark = vi.fn();
+    const ackReadSeq = vi.fn().mockResolvedValue(undefined);
+    const pullMessages = vi.fn().mockImplementation(async (_token: string, ranges: Array<{ conversationId: string; beginSeq: number; endSeq: number }>) => {
+      const range = ranges[0];
+      if (!range) return [];
+      const convId = range.conversationId;
+      if (convId === "s:u1:u2") {
+        if (range.beginSeq === 1 && range.endSeq === 10) {
+          return [
+            {
+              conversationId: convId,
+              endSeq: 10,
+              completed: true,
+              messages: [
+                makeMsg({
+                  localId: "srv-old-1",
+                  conversationId: convId,
+                  seq: 5,
+                  serverMsgId: "srv-old-1",
+                  senderId: "u2",
+                  receiverId: "u1",
+                  text: "older-direct",
+                }),
+              ],
+            },
+          ];
+        }
+        return [
+          {
+            conversationId: convId,
+            endSeq: range.endSeq,
+            completed: true,
+            messages: [
+              makeMsg({
+                localId: `srv-pull-${range.beginSeq}`,
+                conversationId: convId,
+                seq: range.endSeq,
+                serverMsgId: `srv-pull-${range.beginSeq}`,
+                senderId: "u2",
+                receiverId: "u1",
+                text: "pulled-direct",
+              }),
+            ],
+          },
+        ];
+      }
+      return [
+        {
+          conversationId: convId,
+          endSeq: range.endSeq,
+          completed: true,
+          messages: [
+            makeMsg({
+              localId: `srv-${convId}-1`,
+              conversationId: convId,
+              seq: 1,
+              serverMsgId: `srv-${convId}-1`,
+              senderId: "u2",
+              receiverId: "",
+              groupId: convId.startsWith("g:") ? convId.slice(2) : "",
+              chatType: convId.startsWith("g:") ? ChatType.GROUP : ChatType.PRIVATE,
+              text: "group-or-notif",
+            }),
+          ],
+        },
+      ];
+    });
+
+    const engine = new CheeseSyncEngine(
+      defaultEndpoints,
+      { isConversationActivelyViewed: () => false },
+      {
+        cacheStore: new MemoryUserCacheStore(),
+        autoDeliveryAck: false,
+      },
+    );
+    (engine as unknown as {
+      session: SessionState;
+      ws: {
+        sendDeliveryAck: typeof sendDeliveryAck;
+        sendReadWatermark: typeof sendReadWatermark;
+      };
+      http: {
+        pullMessages: typeof pullMessages;
+        ackReadSeq: typeof ackReadSeq;
+        getUserProfiles: ReturnType<typeof vi.fn>;
+      };
+    }).ws = {
+      sendDeliveryAck,
+      sendReadWatermark,
+    };
+    (engine as unknown as {
+      http: {
+        pullMessages: typeof pullMessages;
+        ackReadSeq: typeof ackReadSeq;
+        getUserProfiles: ReturnType<typeof vi.fn>;
+        listFriends: ReturnType<typeof vi.fn>;
+        listIncomingFriendRequests: ReturnType<typeof vi.fn>;
+        listOutgoingFriendRequests: ReturnType<typeof vi.fn>;
+        listGroups: ReturnType<typeof vi.fn>;
+      };
+    }).http = {
+      pullMessages,
+      ackReadSeq,
+      getUserProfiles: vi.fn().mockResolvedValue([]),
+      listFriends: vi.fn().mockResolvedValue([]),
+      listIncomingFriendRequests: vi.fn().mockResolvedValue([]),
+      listOutgoingFriendRequests: vi.fn().mockResolvedValue([]),
+      listGroups: vi.fn().mockResolvedValue([]),
+    };
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok",
+      deviceId: "vscode-1",
+      platformId: PlatformType.CLI,
+      nickname: "u1",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    // 1. 实时单聊推送 -> 0 次 sendDeliveryAck
+    engine.handleIncomingWsMessage({
+      clientMsgId: "vsc-live-1",
+      serverMsgId: "srv-vsc-live-1",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("live direct"),
+      sendTime: 4000,
+      seq: 50,
+    });
+    expect(engine.getMessages("s:u1:u2")).toHaveLength(1);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 2. pullSeqRange / pullLatestMessages / loadOlderMessages 拉取单聊历史 -> 0 次 sendDeliveryAck
+    const pullSeqRange = (engine as unknown as {
+      pullSeqRange: (conversationId: string, beginSeq: number, endSeq: number) => Promise<MessageRecord[]>;
+    }).pullSeqRange.bind(engine);
+    await pullSeqRange("s:u1:u2", 51, 52);
+    const directConv = engine.ensureConversationRecord("s:u1:u2");
+    directConv.maxSeq = 55;
+    await engine.pullLatestMessages("s:u1:u2");
+    await engine.loadOlderMessages("s:u1:u2");
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 3. 群聊与通知消息 -> 依然 0 次 sendDeliveryAck
+    engine.handleIncomingWsMessage({
+      clientMsgId: "vsc-grp-1",
+      serverMsgId: "srv-vsc-grp-1",
+      senderId: "u2",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("live group"),
+      sendTime: 4100,
+      seq: 2,
+    });
+    engine.handleIncomingWsMessage({
+      clientMsgId: "vsc-notif-1",
+      serverMsgId: "srv-vsc-notif-1",
+      senderId: "system",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8('{"notification":true,"type":"system","title":"notice"}'),
+      sendTime: 4200,
+      seq: 3,
+    });
+    await pullSeqRange("g:crew", 1, 1);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+
+    // 4. markConversationRead (CHAT_READ) 仍正常工作
+    await engine.markConversationRead("s:u1:u2");
+    expect(sendReadWatermark).toHaveBeenCalledWith("s:u1:u2", 55);
+    expect(ackReadSeq).toHaveBeenCalledWith("tok", "s:u1:u2", 55);
+    expect(sendDeliveryAck).not.toHaveBeenCalled();
+  });
+
+  it("preserves default autoDeliveryAck=true behavior on direct messages when omitted", async () => {
+    const sendDeliveryAck = vi.fn();
+    const pullMessages = vi.fn().mockResolvedValue([
+      {
+        conversationId: "s:u1:u2",
+        endSeq: 2,
+        completed: true,
+        messages: [
+          makeMsg({
+            localId: "srv-def-2",
+            conversationId: "s:u1:u2",
+            seq: 2,
+            serverMsgId: "srv-def-2",
+            senderId: "u2",
+            receiverId: "u1",
+            text: "pulled-default",
+          }),
+        ],
+      },
+    ]);
+
+    const engine = new CheeseSyncEngine(
+      defaultEndpoints,
+      { isConversationActivelyViewed: () => false },
+      { cacheStore: new MemoryUserCacheStore() },
+    );
+    (engine as unknown as {
+      ws: { sendDeliveryAck: typeof sendDeliveryAck };
+      http: { pullMessages: typeof pullMessages; getUserProfiles: ReturnType<typeof vi.fn> };
+      session: SessionState;
+    }).ws = { sendDeliveryAck };
+    (engine as unknown as {
+      http: {
+        pullMessages: typeof pullMessages;
+        getUserProfiles: ReturnType<typeof vi.fn>;
+        listFriends: ReturnType<typeof vi.fn>;
+        listIncomingFriendRequests: ReturnType<typeof vi.fn>;
+        listOutgoingFriendRequests: ReturnType<typeof vi.fn>;
+        listGroups: ReturnType<typeof vi.fn>;
+      };
+    }).http = {
+      pullMessages,
+      getUserProfiles: vi.fn().mockResolvedValue([]),
+      listFriends: vi.fn().mockResolvedValue([]),
+      listIncomingFriendRequests: vi.fn().mockResolvedValue([]),
+      listOutgoingFriendRequests: vi.fn().mockResolvedValue([]),
+      listGroups: vi.fn().mockResolvedValue([]),
+    };
+    (engine as unknown as { session: SessionState }).session = {
+      userId: "u1",
+      token: "tok",
+      deviceId: "web-1",
+      platformId: PlatformType.WEB,
+      nickname: "u1",
+      avatarUrl: "",
+      loginMode: "token",
+    };
+
+    engine.handleIncomingWsMessage({
+      clientMsgId: "def-live-1",
+      serverMsgId: "srv-def-1",
+      senderId: "u2",
+      receiverId: "u1",
+      chatType: ChatType.PRIVATE,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("default live"),
+      sendTime: 5000,
+      seq: 1,
+    });
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(1);
+    expect(sendDeliveryAck).toHaveBeenLastCalledWith("s:u1:u2", 1);
+
+    const pullSeqRangeDefault = (engine as unknown as {
+      pullSeqRange: (conversationId: string, beginSeq: number, endSeq: number) => Promise<MessageRecord[]>;
+    }).pullSeqRange.bind(engine);
+    await pullSeqRangeDefault("s:u1:u2", 2, 2);
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(2);
+    expect(sendDeliveryAck).toHaveBeenLastCalledWith("s:u1:u2", 2);
+
+    engine.handleIncomingWsMessage({
+      clientMsgId: "def-grp-1",
+      serverMsgId: "srv-def-grp-1",
+      senderId: "u2",
+      groupId: "crew",
+      chatType: ChatType.GROUP,
+      contentType: ContentType.TEXT,
+      content: encodeUtf8("default group"),
+      sendTime: 5100,
+      seq: 1,
+    });
+    expect(sendDeliveryAck).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("syncEngine R4 remediation (mutations, tombstone, send-status, gaps, peerReadSeq)", () => {

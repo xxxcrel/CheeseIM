@@ -284,6 +284,8 @@ export interface CheeseSyncEngineOptions {
     session: SessionState,
     err: WsCommandError | HttpApiError,
   ) => Promise<string | AuthRefreshResult | null | undefined>;
+  /** 是否在单聊实时推送与历史补拉时自动发送 CHAT_DELIVERY 送达回执（默认 true）；非持久化纯内存缓存场景（如 VS Code 插件）可设为 false，不影响 CHAT_READ（markConversationRead）。 */
+  autoDeliveryAck?: boolean;
 }
 
 /**
@@ -299,6 +301,7 @@ export class CheeseSyncEngine {
   private readonly sendBackoffMaxRetries: number;
   private readonly sendBackoffBaseDelayMs: number;
   private readonly refreshAuth?: CheeseSyncEngineOptions["refreshAuth"];
+  private readonly autoDeliveryAck: boolean;
 
   private session: SessionState | null = null;
   private sessionEpoch = 0;
@@ -344,6 +347,7 @@ export class CheeseSyncEngine {
     this.sendBackoffMaxRetries = Math.max(0, options.sendBackoffMaxRetries ?? 2);
     this.sendBackoffBaseDelayMs = Math.max(0, options.sendBackoffBaseDelayMs ?? 150);
     this.refreshAuth = options.refreshAuth;
+    this.autoDeliveryAck = options.autoDeliveryAck ?? true;
     this.http = new CheeseHttpClient(endpoints.apiBaseUrl, { fetch: options.fetch });
     this.ws = new CheeseWsClient(
       {
@@ -961,7 +965,7 @@ export class CheeseSyncEngine {
             (m, item) => (item.senderId !== originUserId ? Math.max(m, item.seq) : m),
             0,
           );
-          if (maxPeerPulled > 0) {
+          if (this.autoDeliveryAck && maxPeerPulled > 0) {
             this.ws.sendDeliveryAck(conversationId, maxPeerPulled);
           }
         }
@@ -1943,7 +1947,7 @@ export class CheeseSyncEngine {
 
     const isSelf = record.senderId === this.session.userId;
     if (!isSelf) {
-      if (record.seq > 0 && isCanonicalDirectConversationId(convId, this.session.userId)) {
+      if (this.autoDeliveryAck && record.seq > 0 && isCanonicalDirectConversationId(convId, this.session.userId)) {
         this.ws.sendDeliveryAck(convId, record.seq);
       }
       const isActivelyViewed =

@@ -71,7 +71,8 @@
 | 路径 | 说明 |
 | --- | --- |
 | `docs/CLIENT_RUNBOOK.md` | Go SDK / CheeseBox / CheeseDesk / CheeseWeb 联调与双端 E2E 手册 |
-| `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 研发协作与首版实施方案](VSCODE_EXTENSION.md)（设计稿，含项目群、代码与 Git 定位、日志、Bot、Agent 和验收执行单） |
+| `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 研发协作与首版实施方案](VSCODE_EXTENSION.md)（P0 V1–V8 已完成实现与自动化验收，含项目群、代码与 Git 定位、日志、Bot、Agent 和验收执行单） |
+| `apps/CheeseCode/README.md` | CheeseCode VS Code Desktop 研发协作扩展使用与构建说明 |
 | `apps/CheeseBox/README.md` | CheeseBox TUI 使用指南与命令说明 |
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |

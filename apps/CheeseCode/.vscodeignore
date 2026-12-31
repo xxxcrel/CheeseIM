@@ -1,0 +1,29 @@
+# Strict allowlist-style ignore for CheeseIM for VS Code VSIX packaging.
+# Only include: package.json, README.md, LICENSE, media/**, dist/host/extension.cjs, dist/webview/**
+
+*
+!package.json
+!README.md
+!LICENSE
+!media/
+!media/**
+!dist/
+!dist/host/
+!dist/host/extension.cjs
+!dist/webview/
+!dist/webview/**
+
+# Explicit exclusions for safety (even inside allowed directories)
+src/**
+test/**
+scripts/**
+node_modules/**
+.vscode/**
+*.map
+*.vsix
+tsconfig*.json
+esbuild.host.mjs
+vite.webview.config.ts
+vitest.config.ts
+dist/host/*.map
+dist/webview/**/*.map
