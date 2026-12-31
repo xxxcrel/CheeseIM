@@ -33,7 +33,7 @@ The internal `postbox` package in `postbook` owns conversation inbox logic, incl
 | `ConversationPermissionServiceImpl` | Single source of truth for conversation access permissions: zero positive-grant caching, real-time fail-closed validation of `s:/n:` ownership and `g:/ng:` membership plus `group_member_epoch` open intervals |
 | `MessageSendPermissionServiceImpl` / `GroupMessageSendPermissionServiceImpl` | Send-permission aggregators: direct-chat single-RPC aggregation (blacklist short-circuit + global/conversation receive options); group-chat L1 + single-flight + L2 versioned cache for group status, membership, mute state, and fanout type |
 | `GroupMembershipCommandServiceImpl` / `GroupMembershipQueryServiceImpl` | Unified write/read entry points for group lifecycle and membership; atomically updates members, `group_member_epoch`, `membershipVersion`, and normal-group conversation views in one local transaction, auto-upgrading to `SUPER_GROUP` past threshold |
-| `FriendRelationServiceImpl` / `UserServiceImpl` / `UserSecurityServiceImpl` | Bidirectional friendship write-fanout, unidirectional blacklists, user profiles/global receive options, and ban/revocation watermarks |
+| `FriendRelationServiceImpl` / `UserInfoServiceImpl` / `UserSecurityServiceImpl` | Bidirectional friendship write-fanout, unidirectional blacklists, user profiles/global receive options, and ban/revocation watermarks |
 | `PostBookDiagnosticsProvider` | Read-only diagnostics exposing user security state (`banned`, `tokenVersion`, `revokedBeforeMs`) without plaintext leakage |
 
 ```mermaid

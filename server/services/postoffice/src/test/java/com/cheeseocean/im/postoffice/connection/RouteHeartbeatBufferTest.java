@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.channel.embedded.EmbeddedChannel;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -28,7 +28,7 @@ class RouteHeartbeatBufferTest {
     @SuppressWarnings("unchecked")
     void recordShouldIgnoreInvalidConnections() {
         OnlineRouteHeartbeatWriter writer = mock(OnlineRouteHeartbeatWriter.class);
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         ObjectProvider<ConnectionManager> provider = mock(ObjectProvider.class);
         RouteHeartbeatBuffer buffer = new RouteHeartbeatBuffer(writer, properties, provider);
 
@@ -57,7 +57,7 @@ class RouteHeartbeatBufferTest {
         ObjectProvider<ConnectionManager> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(connectionManager);
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getRouteHeartbeat().setPersistIntervalMs(30_000L);
         properties.getRouteHeartbeat().setFlushBatchSize(100);
 
@@ -110,7 +110,7 @@ class RouteHeartbeatBufferTest {
         ObjectProvider<ConnectionManager> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(connectionManager);
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         RouteHeartbeatBuffer buffer = new RouteHeartbeatBuffer(writer, properties, provider);
 
         UserConnection conn = new UserConnection();

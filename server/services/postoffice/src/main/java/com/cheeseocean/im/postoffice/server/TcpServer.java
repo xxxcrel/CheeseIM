@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeDecoder;
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeEncoder;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.socket.SocketChannel;
@@ -26,7 +26,7 @@ public class TcpServer extends AbstractNettyGatewayServer {
     private final TcpEnvelopeEncoder sharedTcpEncoder = new TcpEnvelopeEncoder();
 
     public TcpServer(
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             TcpServerHandler tcpServerHandler,
             NettyTransportSupport transportSupport) {
         super(serverProperties, transportSupport);
@@ -44,7 +44,7 @@ public class TcpServer extends AbstractNettyGatewayServer {
     }
 
     @Override
-    protected ServerProperties.BaseTransportConfig transportConfig() {
+    protected PostOfficeProperties.BaseTransportConfig transportConfig() {
         return serverProperties.getTcp();
     }
 
@@ -55,7 +55,7 @@ public class TcpServer extends AbstractNettyGatewayServer {
 
     @Override
     protected void logStarted() {
-        ServerProperties.TcpConfig tcpConfig = serverProperties.getTcp();
+        PostOfficeProperties.TcpConfig tcpConfig = serverProperties.getTcp();
         log.info("event=tcp_server_listening port={} transport={} ssl={} workers={}",
                 tcpConfig.getPort(),
                 transportSupport.transportMode(),
@@ -76,7 +76,7 @@ public class TcpServer extends AbstractNettyGatewayServer {
 
         @Override
         protected void initChannel(SocketChannel ch) throws Exception {
-            ServerProperties.TcpConfig tcpConfig = serverProperties.getTcp();
+            PostOfficeProperties.TcpConfig tcpConfig = serverProperties.getTcp();
             ChannelPipeline pipeline = ch.pipeline();
 
             if (tcpConfig.getSsl().isEnabled() && sslContext != null) {

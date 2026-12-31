@@ -8,7 +8,7 @@
 
 `QueueAdapter` 屏蔽底层传输差异，通过 `cheeseim.queue.type` 切换：
 - **`chronicle`（默认，仅单机 `standalone`）**：本地 8 分片文件队列，经 `HashMix.shardIndex` 按 key 路由 + `LockSupport` 唤醒，零外部依赖，禁止生产使用。
-- **`kafka`（集群生产）**：统一声明 3 个业务主主题与 3 个 `.DLT` 死信主题（共 6 个 topic），`profiles/cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
+- **`kafka`（集群生产）**：统一声明 3 个业务主主题与 3 个 `.DLT` 死信主题（共 6 个 topic），`profiles/cluster.yml` 强制 `auto-create-enabled=false` 并在启动期通过 `KafkaTopicAutoConfiguration` 强校验实际分区与副本契约（`replication-factor=3, min.insync.replicas=2, retention=7d`）。
 
 | 主主题 | 集群默认分区 | 分区 Key 策略 | 载荷格式 | 消费组 / 批大小 / 集群并发 |
 | --- | ---: | --- | --- | --- |

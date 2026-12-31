@@ -33,12 +33,12 @@ stateDiagram-v2
   - `offlinePushExecutor`（`core=64, max=128`）专供 `OfflinePushServiceImpl` 多用户/多设备厂商派发；
   - 两池物理隔离，消除早期共享线程池在批内嵌套 `.get()` 引发的自死锁。
 - **单厂商 `Semaphore` 舱壁**：`OfflinePushServiceImpl` 为每个 `PushProvider`（APNs / FCM / Huawei / Xiaomi / JPush）维护独立 `Semaphore(24)`（`max-concurrency-per-vendor=24`，远低于共享派发池 `128` 上限），获取许可超时 `200ms` 即快速返回 `RETRYABLE_FAILED`。任意单一厂商发生高延迟或连接挂死时，最多占用 24 个线程，其余 4 家厂商吞吐不受影响。
-- **显式超时与坏 Token 自愈**：`FCMPushProvider` 显式配置 `connectTimeout=5s, readTimeout=8s`；厂商返回未注册/失效 Token（如 APNs `BadDeviceToken` / `Unregistered`、FCM `UNREGISTERED`）时自动调用 `DeviceTokenServiceImpl.removeDeviceToken` 摘除死 Token，阻断无效重试循环。
+- **显式超时与坏 Token 自愈**：`FcmPushProvider` 显式配置 `connectTimeout=5s, readTimeout=8s`；厂商返回未注册/失效 Token（如 APNs `BadDeviceToken` / `Unregistered`、FCM `UNREGISTERED`）时自动调用 `DeviceTokenService.removeDeviceToken` 摘除死 Token，阻断无效重试循环。
 
 ---
 
 ## 三、Android OEM 路由与设备 Token 清理
 
-- **OEM 精准路由**：`DeviceTokenServiceImpl.saveDeviceToken(userID, platformID, deviceToken, vendor)` 在 `cheese_im:user_device_token:{userId}` Hash 中同时保存 `<platformId> -> token` 与 `vendor:<platformId> -> vendor`；`OfflinePushServiceImpl.selectPushProvider` 优先按 `vendor` 匹配可用厂商实现，缺省时按平台默认路由。
-- **零冗余查询**：`DeviceTokenServiceImpl.findUserDeviceTokenEntries` 返回 `Optional<List<DeviceTokenEntry>>`，真实无设备用户仅执行 1 次 `HGETALL` 即返回，消除二次回查。
+- **OEM 精准路由**：`DeviceTokenService.saveDeviceToken(userID, platformID, deviceToken, vendor)` 在 `cheese_im:user_device_token:{userId}` Hash 中同时保存 `<platformId> -> token` 与 `vendor:<platformId> -> vendor`；`OfflinePushServiceImpl.selectPushProvider` 优先按 `vendor` 匹配可用厂商实现，缺省时按平台默认路由。
+- **零冗余查询**：`DeviceTokenService.findUserDeviceTokenEntries` 返回 `Optional<List<DeviceTokenEntry>>`，真实无设备用户仅执行 1 次 `HGETALL` 即返回，消除二次回查。
 - **过期 Token 清理**：`tokenKey` 与 `activeTimeKey` 的 Redis TTL 设置为 `cacheExpireDays + 7` 天（默认 37 天），为每 6 小时运行一次的 `PushScheduledTasks` 留出 7 天清理窗口以识别超期 Token 并同步摘除 `userTokenKey` 死字段；清理任务分布式锁使用原子 Lua 脚本释放，防止超期误删其他副本锁。

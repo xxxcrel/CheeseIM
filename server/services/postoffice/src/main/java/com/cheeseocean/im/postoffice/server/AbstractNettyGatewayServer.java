@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelInitializer;
@@ -27,13 +27,13 @@ public abstract class AbstractNettyGatewayServer implements CommandLineRunner {
 
     protected static final Logger log = CommonLoggers.POSTOFFICE;
 
-    protected final ServerProperties serverProperties;
+    protected final PostOfficeProperties serverProperties;
     protected final NettyTransportSupport transportSupport;
     protected final OutboundBackpressureHandler sharedBackpressureHandler = new OutboundBackpressureHandler();
     private ChannelFuture channelFuture;
 
     protected AbstractNettyGatewayServer(
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             NettyTransportSupport transportSupport) {
         this.serverProperties = serverProperties;
         this.transportSupport = transportSupport;
@@ -46,7 +46,7 @@ public abstract class AbstractNettyGatewayServer implements CommandLineRunner {
     protected abstract boolean isEnabled();
 
     /** 返回当前协议对应的传输配置。 */
-    protected abstract ServerProperties.BaseTransportConfig transportConfig();
+    protected abstract PostOfficeProperties.BaseTransportConfig transportConfig();
 
     /** 创建绑定协议管线的通道初始化器。 */
     protected abstract ChannelInitializer<SocketChannel> createChannelInitializer(SslContext sslContext);
@@ -64,7 +64,7 @@ public abstract class AbstractNettyGatewayServer implements CommandLineRunner {
     }
 
     public void start() throws Exception {
-        ServerProperties.BaseTransportConfig config = transportConfig();
+        PostOfficeProperties.BaseTransportConfig config = transportConfig();
         log.debug("event=gateway_server_starting server={} port={}", serverName(), config.getPort());
 
         SslContext sslContext = initSslContext(config.getSsl());
@@ -114,7 +114,7 @@ public abstract class AbstractNettyGatewayServer implements CommandLineRunner {
         log.info("event=gateway_server_stopped server={}", serverName());
     }
 
-    private SslContext initSslContext(ServerProperties.SslConfig sslConfig) throws Exception {
+    private SslContext initSslContext(PostOfficeProperties.SslConfig sslConfig) throws Exception {
         if (!sslConfig.isEnabled()) {
             log.debug("event=gateway_ssl_disabled server={}", serverName());
             return null;

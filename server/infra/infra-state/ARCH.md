@@ -11,7 +11,7 @@
 
 ## 2. 自动装配
 
-- `StateStoreAutoConfigurer`、`IdempotencyStoreAutoConfiguration`、`ImTokenAuthAutoConfiguration`、`CacheAutoConfigurer` 通过
+- `StateStoreAutoConfiguration`、`IdempotencyStoreAutoConfiguration`、`ImTokenAuthAutoConfiguration`、`CacheAutoConfiguration` 通过
   `AutoConfiguration.imports` 注册；
 - 默认 `cheeseim.state.auto-config-enabled=true`；`postdesk` 固定为 false，仅经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 装配最小 Redis 幂等与 Token 撤销态校验适配器；
 - 运行时全部状态存储均基于 Redis；缺失 `StringRedisTemplate` 或未启用 Redis 时不做本地嵌入式存储回退；

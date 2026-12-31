@@ -30,12 +30,12 @@ description: 零数据库依赖的独立离线推送服务：三道防误推抑�
 | 核心组件 | 所在位置 | 职责边界 |
 | --- | --- | --- |
 | `OfflinePushEventListener` | `postman/listener` | 批量消费 `OFFLINE_PUSH`（组 `push-offline`，`batchSize=100, batchIntervalMs=5, groupByKey=false`），执行批内去重、上线前在线路由批量复检、`offlinePushBatchExecutor` 并发编排与按批下标失败隔离 |
-| `MessagePushServiceImpl` | `postman/service/impl` | 离线推送编排入口：驱动 `PushStateStore.claimPush`、`PushDecisionService` 裁决、规范字段清洗、注册 `LateSettlementCallback` 及按 `ownerToken` 围栏提交尝试终态 |
+| `MessagePushService` | `postman/service/impl` | 离线推送编排入口：驱动 `PushStateStore.claimPush`、`PushDecisionService` 裁决、规范字段清洗、注册 `LateSettlementCallback` 及按 `ownerToken` 围栏提交尝试终态 |
 | `PushDecisionService` | `postman/service` | 将 `PushClaim` 的投递态与认领状态映射为“放行推送”或四类拒绝结果（`SUPPRESSED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `TERMINAL_FAILED`） |
 | `RedisPushStateStore` | `postman/state` | 单 Key Redis HASH（`cheese_im:push_state:{serverMsgId}`）Lua 原子租约状态机与 UTC 日配额计数（`cheese_im:push_daily_quota:{date}:{userId}`） |
 | `OfflinePushServiceImpl` | `postman/service/impl` | 用户偏好与免打扰检查、日配额原子预占与失败归还、在 `offlinePushExecutor` 中结合单厂商 `Semaphore` 舱壁执行多端全量派发、超时两阶段守卫与坏 Token 自动摘除 |
-| `DeviceTokenServiceImpl` & `PushScheduledTasks` | `postman/service/impl` & `task` | 维护设备 Token 与 Android OEM `vendor` 映射、换号自动解绑、6 小时节流活跃续期，以及每 6 小时 Cluster 兼容 `SCAN` + `200` 批 `multiGet` 清理 |
-| `PushProvider` 实现集 | `postman/provider` | `APNsPushProvider`、`FCMPushProvider`、`HuaweiPushProvider`、`XiaomiPushProvider`、`JPushProvider` 与 `PushPayloadFields` 规范透传字段构造器 |
+| `DeviceTokenService` & `PushScheduledTasks` | `postman/service/impl` & `task` | 维护设备 Token 与 Android OEM `vendor` 映射、换号自动解绑、6 小时节流活跃续期，以及每 6 小时 Cluster 兼容 `SCAN` + `200` 批 `multiGet` 清理 |
+| `PushProvider` 实现集 | `postman/provider` | `ApnsPushProvider`、`FcmPushProvider`、`HuaweiPushProvider`、`XiaomiPushProvider`、`JPushProvider` 与 `PushPayloadFields` 规范透传字段构造器 |
 | `PostManDiagnosticsProvider` | `postman/ops` | 只读诊断接口，按脱敏掩码输出用户已注册推送设备平台与 OEM 厂商标签 |
 
 ```mermaid
@@ -46,7 +46,7 @@ classDiagram
         -findUsersRoutes(userIds)
         -dispatchPush(event)
     }
-    class MessagePushServiceImpl {
+    class MessagePushService {
         +pushOffline(event) PushResult
         +cancelPending(serverMsgId, userId)
         +recordDeliveryState(serverMsgId, userId, state)
@@ -73,7 +73,7 @@ classDiagram
         -dispatchAcrossProviders(userId, pushMessages, phase, results)
         -selectPushProvider(platform, vendor) PushProvider
     }
-    class DeviceTokenServiceImpl {
+    class DeviceTokenService {
         +saveDeviceToken(userId, platformId, token, vendor)
         +findUserDeviceTokenEntries(userId)
         +removeDeviceToken(userId, platformId)
@@ -86,22 +86,22 @@ classDiagram
         +supportsPlatform(platformType) boolean
         +isAvailable() boolean
     }
-    class APNsPushProvider
-    class FCMPushProvider
+    class ApnsPushProvider
+    class FcmPushProvider
     class HuaweiPushProvider
     class XiaomiPushProvider
     class JPushProvider
 
-    OfflinePushEventListener --> MessagePushServiceImpl : 并发编排批次
-    MessagePushServiceImpl --> PushStateStore : 租约申请与围栏提交
-    MessagePushServiceImpl --> PushDecisionService : 资格裁决
-    MessagePushServiceImpl --> OfflinePushServiceImpl : 派发与迟到回调
+    OfflinePushEventListener --> MessagePushService : 并发编排批次
+    MessagePushService --> PushStateStore : 租约申请与围栏提交
+    MessagePushService --> PushDecisionService : 资格裁决
+    MessagePushService --> OfflinePushServiceImpl : 派发与迟到回调
     RedisPushStateStore ..|> PushStateStore
-    OfflinePushServiceImpl --> DeviceTokenServiceImpl : 查设备 / 摘除坏 Token
+    OfflinePushServiceImpl --> DeviceTokenService : 查设备 / 摘除坏 Token
     OfflinePushServiceImpl --> PushStateStore : 日配额预占与归还
     OfflinePushServiceImpl --> PushProvider : 舱壁隔离多端调用
-    APNsPushProvider ..|> PushProvider
-    FCMPushProvider ..|> PushProvider
+    ApnsPushProvider ..|> PushProvider
+    FcmPushProvider ..|> PushProvider
     HuaweiPushProvider ..|> PushProvider
     XiaomiPushProvider ..|> PushProvider
     JPushProvider ..|> PushProvider
@@ -120,7 +120,7 @@ sequenceDiagram
     participant L as OfflinePushEventListener
     participant OR as Redis (OnlineRouteService)
     participant BP as offlinePushBatchExecutor
-    participant MPS as MessagePushServiceImpl
+    participant MPS as MessagePushService
     participant ST as RedisPushStateStore (Lua)
     participant OPS as OfflinePushServiceImpl (offlinePushExecutor)
     participant VP as PushProvider (单厂商 Semaphore)
@@ -217,8 +217,8 @@ stateDiagram-v2
 flowchart LR
     K["Kafka push-offline\n(默认 3 / 集群 8 并发)"] --> BPOOL["offlinePushBatchExecutor\n(64~128 线程, 队列 1024, AbortPolicy)\n批次内事件并发编排"]
     BPOOL --> VPOOL["offlinePushExecutor\n(64~128 线程, 队列 512, AbortPolicy)\n多用户/多设备派发"]
-    VPOOL --> S1["Semaphore(64)\nAPNs 舱壁"] --> P1["APNsPushProvider"]
-    VPOOL --> S2["Semaphore(64)\nFCM 舱壁"] --> P2["FCMPushProvider"]
+    VPOOL --> S1["Semaphore(64)\nAPNs 舱壁"] --> P1["ApnsPushProvider"]
+    VPOOL --> S2["Semaphore(64)\nFCM 舱壁"] --> P2["FcmPushProvider"]
     VPOOL --> S3["Semaphore(64)\nHuawei 舱壁"] --> P3["HuaweiPushProvider"]
     VPOOL --> S4["Semaphore(64)\nXiaomi 舱壁"] --> P4["XiaomiPushProvider"]
     VPOOL --> S5["Semaphore(64)\nJPush 舱壁"] --> P5["JPushProvider"]
@@ -248,19 +248,19 @@ flowchart LR
 
 | 厂商通道 | 实现类 | 适用平台 | 连接与超时约束 | 可重试 / 模糊分类 | 失效 Token 自动摘除触发条件 |
 | --- | --- | --- | --- | --- | --- |
-| **APNs** | `APNsPushProvider` | iOS | Pushy HTTP/2 长连接（默认 `concurrent-connections=16`，最小 4），单次等待 `5s`，停机显式 `close().get(5s)` | 可重试：`TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`；<br/>超时/执行异常/中断归 `AMBIGUOUS` | `BadDeviceToken`、`Unregistered`、`DeviceTokenNotForTopic` |
-| **FCM** | `FCMPushProvider` | Android | Firebase Admin SDK，显式配置 `connectTimeout=5s`、`readTimeout=8s` | 可重试：`INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / 空码；<br/>`SocketTimeoutException` / `TimeoutException` 归 `AMBIGUOUS` | `UNREGISTERED` |
+| **APNs** | `ApnsPushProvider` | iOS | Pushy HTTP/2 长连接（默认 `concurrent-connections=16`，最小 4），单次等待 `5s`，停机显式 `close().get(5s)` | 可重试：`TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`；<br/>超时/执行异常/中断归 `AMBIGUOUS` | `BadDeviceToken`、`Unregistered`、`DeviceTokenNotForTopic` |
+| **FCM** | `FcmPushProvider` | Android | Firebase Admin SDK，显式配置 `connectTimeout=5s`、`readTimeout=8s` | 可重试：`INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / 空码；<br/>`SocketTimeoutException` / `TimeoutException` 归 `AMBIGUOUS` | `UNREGISTERED` |
 | **Huawei Push Kit** | `HuaweiPushProvider` | Android (OEM) | OAuth2 `client_credentials` 令牌提前 5 分钟刷新；`80200003` 在 `tokenRefreshLock` 内执行 **CAS 匹配失效**防并发误清 | 可重试：`81000001`、`82000005`、`80200003`；读超时归 `AMBIGUOUS` | `80300007` |
 | **Xiaomi Push** | `XiaomiPushProvider` | Android (OEM) | 表单 `extra.<key>` 展平透传；按 `floorMod(messageID.hashCode(), 100_000)` 生成独立 `notify_id` 防通知栏槽位覆盖 | 可重试：`20302`、`66001`；读超时归 `AMBIGUOUS` | `20301`（归类终态并触发摘除） |
 | **JPush** | `JPushProvider` | iOS / Android | 显式 `connectTimeout=3s`、`readTimeout=5s`、`maxRetryTimes=0`（重试权收口状态机） | HTTP `>=500` / `429` 或 `2002` 可重试；`APIConnectionException.isReadTimedout()` 归 `AMBIGUOUS` | `1011` |
 
-当厂商返回上述失效 Token 拒绝特征时，`OfflinePushServiceImpl` 立即调用 `DeviceTokenServiceImpl.removeDeviceToken` 摘除死 Token，阻断后续无效公网请求循环。
+当厂商返回上述失效 Token 拒绝特征时，`OfflinePushServiceImpl` 立即调用 `DeviceTokenService.removeDeviceToken` 摘除死 Token，阻断后续无效公网请求循环。
 
 ---
 
 ## 6. 设备 Token 全生命周期治理
 
-`DeviceTokenServiceImpl` 在 Redis 中维护三键索引，覆盖**注册换号解绑、读路径节流续期、厂商报错自愈摘除与定时过期清理**完整生命周期：
+`DeviceTokenService` 在 Redis 中维护三键索引，覆盖**注册换号解绑、读路径节流续期、厂商报错自愈摘除与定时过期清理**完整生命周期：
 
 | Redis Key | 类型 | TTL | 存储内容与用途 |
 | --- | --- | --- | --- |

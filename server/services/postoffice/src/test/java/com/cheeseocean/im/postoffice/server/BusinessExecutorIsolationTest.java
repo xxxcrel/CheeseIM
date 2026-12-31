@@ -14,7 +14,7 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoMessage;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -53,7 +53,7 @@ class BusinessExecutorIsolationTest {
 
     @Test
     void blockingStatusCommandShouldNotHeadOfLineBlockChatSendOnSameChannel() throws Exception {
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getBusiness().setThreads(1);
         props.getBusiness().setQueueCapacity(16);
         props.getBusiness().setStatusThreads(2);
@@ -122,7 +122,7 @@ class BusinessExecutorIsolationTest {
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
         when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
 
-        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new ServerProperties());
+        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new PostOfficeProperties());
 
         byte[] deliveryBytes = ProtoClientEnvelope.newBuilder()
                 .setCommand(CommandType.CHAT_DELIVERY.getCode())
@@ -157,7 +157,7 @@ class BusinessExecutorIsolationTest {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         Metrics.addRegistry(registry);
 
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getBusiness().setThreads(2);
         props.getBusiness().setQueueCapacity(10);
         props.getBusiness().setStatusThreads(1);
@@ -261,7 +261,7 @@ class BusinessExecutorIsolationTest {
             when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
             when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
 
-            WsServerHandler wsHandler = new WsServerHandler(manager, registry, executor, new ServerProperties());
+            WsServerHandler wsHandler = new WsServerHandler(manager, registry, executor, new PostOfficeProperties());
 
             byte[] authBytes = ProtoClientEnvelope.newBuilder()
                     .setCommand(CommandType.AUTH.getCode())

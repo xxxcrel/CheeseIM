@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postoffice.delivery;
 
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.micrometer.core.instrument.Metrics;
@@ -242,7 +242,7 @@ class LocalDeliveryDedupStoreTest {
                 emptyProvider(),
                 provider(store),
                 nodeIdentity,
-                new ServerProperties(),
+                new PostOfficeProperties(),
                 emptyProvider(),
                 emptyProvider());
 

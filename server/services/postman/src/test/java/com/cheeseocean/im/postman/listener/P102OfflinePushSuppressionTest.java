@@ -16,8 +16,8 @@ import com.cheeseocean.im.postman.entity.PushMessage;
 import com.cheeseocean.im.postman.provider.PushProvider;
 import com.cheeseocean.im.postman.service.OfflinePushService;
 import com.cheeseocean.im.postman.service.PushDecisionService;
-import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
-import com.cheeseocean.im.postman.service.impl.MessagePushServiceImpl;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
+import com.cheeseocean.im.postman.service.MessagePushService;
 import com.cheeseocean.im.postman.service.impl.OfflinePushServiceImpl;
 import com.cheeseocean.im.postman.state.PushStateStore;
 import io.micrometer.core.instrument.Metrics;
@@ -97,7 +97,7 @@ class P102OfflinePushSuppressionTest {
                     return ok;
                 });
 
-        MessagePushServiceImpl messagePushService = new MessagePushServiceImpl(
+        MessagePushService messagePushService = new MessagePushService(
                 offlinePushService, new PushDecisionService(), store);
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -134,7 +134,7 @@ class P102OfflinePushSuppressionTest {
         when(routeService.findByUsers(anyCollection())).thenReturn(Map.of(
                 "u-online", List.of(new RouteSnapshot()),
                 "u-off", List.of()));
-        MessagePushServiceImpl messagePushService = mock(MessagePushServiceImpl.class);
+        MessagePushService messagePushService = mock(MessagePushService.class);
         when(messagePushService.pushOffline(any(OfflinePushEvent.class)))
                 .thenReturn(PushResultHelper.ok("u-off"));
 
@@ -158,13 +158,13 @@ class P102OfflinePushSuppressionTest {
     @Test
     @SuppressWarnings("unchecked")
     void saturatedSlowVendorBulkheadShouldIsolateHealthyVendorAndReleaseDailyQuota() throws Exception {
-        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService tokenService = mock(DeviceTokenService.class);
         when(tokenService.findUserDeviceTokenEntries("u-apns-1")).thenReturn(Optional.of(List.of(
-                new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.IOS.getCode(), "apns-tok-1", "APNs"))));
+                new DeviceTokenService.DeviceTokenEntry(PlatformType.IOS.getCode(), "apns-tok-1", "APNs"))));
         when(tokenService.findUserDeviceTokenEntries("u-apns-2")).thenReturn(Optional.of(List.of(
-                new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.IOS.getCode(), "apns-tok-2", "APNs"))));
+                new DeviceTokenService.DeviceTokenEntry(PlatformType.IOS.getCode(), "apns-tok-2", "APNs"))));
         when(tokenService.findUserDeviceTokenEntries("u-fcm")).thenReturn(Optional.of(List.of(
-                new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "fcm-tok-1", "FCM"))));
+                new DeviceTokenService.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "fcm-tok-1", "FCM"))));
 
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);

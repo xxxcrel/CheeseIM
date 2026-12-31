@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoGatewayPushFrameMapper;
 import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.gateway.GatewayPushEndpointRegistry;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.server.NettyTransportSupport;
 import io.netty.bootstrap.Bootstrap;
@@ -90,7 +90,7 @@ class GatewayPushServerTest {
         properties.setPort(0);
         properties.setAuthToken("secret-token");
 
-        ServerProperties serverProperties = new ServerProperties();
+        PostOfficeProperties serverProperties = new PostOfficeProperties();
         transportSupport = new NettyTransportSupport(serverProperties);
 
         OnlineDispatcher onlineDispatcher = mock(OnlineDispatcher.class);
@@ -192,7 +192,7 @@ class GatewayPushServerTest {
         properties.setEnabled(true);
         properties.setRequireAuthToken(true);
         properties.setAuthToken("");
-        transportSupport = new NettyTransportSupport(new ServerProperties());
+        transportSupport = new NettyTransportSupport(new PostOfficeProperties());
         @SuppressWarnings("unchecked")
         ObjectProvider<GatewayPushEndpointRegistry> registryProvider = mock(ObjectProvider.class);
         GatewayPushServer unauthServer = new GatewayPushServer(

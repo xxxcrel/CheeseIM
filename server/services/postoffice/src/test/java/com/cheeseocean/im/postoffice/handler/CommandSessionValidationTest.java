@@ -27,7 +27,7 @@ import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.connection.LoginLeaseHeartbeatBuffer;
 import com.cheeseocean.im.postoffice.connection.RouteHeartbeatBuffer;
@@ -70,7 +70,7 @@ import static org.mockito.Mockito.when;
 class CommandSessionValidationTest {
     private static final String CONVERSATION = "s:user-1:user-2";
     private final ImTokenAuthenticator authenticator = mock(ImTokenAuthenticator.class);
-    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), provider(authenticator));
+    private final ConnectionSessionGuard guard = new ConnectionSessionGuard(new PostOfficeProperties(), provider(authenticator));
     private final GatewayMessageSender sender = mock(GatewayMessageSender.class);
     private final ReadStateService reads = mock(ReadStateService.class);
     private final MessageMutationService mutations = mock(MessageMutationService.class);
@@ -238,7 +238,7 @@ class CommandSessionValidationTest {
 
     private MessageHandler handler(CommandType command) {
         return switch (command) {
-            case CHAT_SEND -> new ChatSendMessageHandler(guard, new ServerProperties(), sender, null, null);
+            case CHAT_SEND -> new ChatSendMessageHandler(guard, new PostOfficeProperties(), sender, null, null);
             case CHAT_READ -> inject(new ChatReadMessageHandler(guard), "readStateService", reads);
             case CHAT_REVOKE -> inject(new ChatRevokeMessageHandler(guard), "messageMutationService", mutations);
             case CHAT_TYPING -> inject(new ChatTypingMessageHandler(guard), "typingStateService", typing);

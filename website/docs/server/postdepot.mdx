@@ -29,7 +29,7 @@ description: 包裹仓（媒体生命周期与对象存储管理服务）：预�
 | 核心组件 | 所在位置 | 职责边界 |
 | --- | --- | --- |
 | `MediaServiceImpl` | `postdepot/service` | 导出 `@DubboService MediaService`：创建单传/分片上传会话、签发分片授权、幂等完成确认、签发短期 `attachmentToken`、单条/批量下载授权与媒体删除 |
-| `ImConversationMediaAccessAuthorizer` | `postdepot/service` | 双段 fail-closed 下载鉴权器：联合 `postmaster` 查附件归属与撤回态、联合 `postbook` 实时校验会话权限 |
+| `ConversationMediaAccessAuthorizer` | `postdepot/service` | 双段 fail-closed 下载鉴权器：联合 `postmaster` 查附件归属与撤回态、联合 `postbook` 实时校验会话权限 |
 | `MagicBytesDetector` | `postdepot/service` | 仅读取对象头部 `16 KiB` 字节探测真实 MIME（PNG / JPEG / GIF / WebP / BMP / HEIC / AVIF / MP4 / WebM / OGG / MP3 / WAV / FLAC / PDF / ZIP / GZIP），拦截 HTML/SVG/Script 伪装攻击 |
 | `MediaTaskWorkerService` | `postdepot/service` | 多实例水平扩展的异步媒体加工 worker：数据库原子租约认领、缩略图变体生成、指数退避重试与 `DEAD` 收敛 |
 | `ImageThumbnailGenerator` | `postdepot/service` | 纯 JDK 无头缩放器（`java.awt.headless=true`），解码前先校验像素总数防解压炸弹，保留 Alpha 透明通道 |
@@ -53,7 +53,7 @@ classDiagram
         <<interface>>
         +authorizeBatch(tenant, user, objects) Map~String, Boolean~
     }
-    class ImConversationMediaAccessAuthorizer {
+    class ConversationMediaAccessAuthorizer {
         -historyQueryService: MessageHistoryQueryService
         -conversationPermissionService: ConversationPermissionService
     }
@@ -102,7 +102,7 @@ classDiagram
     MediaServiceImpl --> AttachmentTokenSigner : 签发短期附件令牌
     MediaServiceImpl --> MediaAccessAuthorizer : 批量下载鉴权
     MediaServiceImpl --> MediaTaskWorkerService : 上传完成入队缩略图
-    ImConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
+    ConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
     MediaBackgroundScheduler --> MediaTaskWorkerService : 5s 轮询 (DB 租约)
     MediaBackgroundScheduler --> MediaOrphanCleanupService : 60s 清理 (分布式锁)
     MediaBackgroundScheduler --> MediaReconciliationService : 60s 孤儿 / 300s 对账
@@ -188,7 +188,7 @@ sequenceDiagram
     participant C as IM Client
     participant PD as postdesk
     participant DEP as postdepot (MediaServiceImpl)
-    participant AUTH as ImConversationMediaAccessAuthorizer
+    participant AUTH as ConversationMediaAccessAuthorizer
     participant PM as postmaster (MessageHistoryQueryService)
     participant PB as postbook (ConversationPermissionService)
     participant S as ObjectStorageProvider

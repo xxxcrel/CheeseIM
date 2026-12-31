@@ -6,8 +6,8 @@ import com.cheeseocean.im.common.core.queue.dlt.DltRedriveAuditStore;
 import com.cheeseocean.im.infra.queue.chronicle.ChronicleQueueAdapter;
 import com.cheeseocean.im.infra.queue.dlt.KafkaDltOperations;
 import com.cheeseocean.im.infra.queue.kafka.KafkaQueueAdapter;
-import com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration;
-import com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration;
+import com.cheeseocean.im.infra.queue.kafka.KafkaQueueAutoConfiguration;
+import com.cheeseocean.im.infra.queue.kafka.KafkaTopicAutoConfiguration;
 import com.cheeseocean.im.infra.queue.processor.QueueListenerBeanPostProcessor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -25,7 +25,7 @@ import org.springframework.kafka.core.KafkaTemplate;
  *
  * @author xxxcrel
  */
-@AutoConfiguration(after = {KafkaQueueConfiguration.class, KafkaTopicConfiguration.class})
+@AutoConfiguration(after = {KafkaQueueAutoConfiguration.class, KafkaTopicAutoConfiguration.class})
 @EnableConfigurationProperties(QueueProperties.class)
 public class QueueInfrastructureAutoConfiguration {
 

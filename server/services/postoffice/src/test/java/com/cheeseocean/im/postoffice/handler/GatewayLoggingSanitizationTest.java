@@ -20,7 +20,7 @@ import com.cheeseocean.im.common.api.dispatch.OnlineDispatcher;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.push.GatewayPushServerHandler;
@@ -93,7 +93,7 @@ class GatewayLoggingSanitizationTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         ChatSendMessageHandler sendHandler = new ChatSendMessageHandler(
-                guard, new ServerProperties(), mock(GatewayMessageSender.class), null, null);
+                guard, new PostOfficeProperties(), mock(GatewayMessageSender.class), null, null);
         UserConnection authConn = authenticatedConn("u1", "conn-parse-2");
 
         ClientEnvelope badSend = new ClientEnvelope();
@@ -125,7 +125,7 @@ class GatewayLoggingSanitizationTest {
                 new RuntimeException("SENSITIVE_OUTER_MSG", cause)));
 
         ChatSendMessageHandler sendHandler = new ChatSendMessageHandler(
-                guard, new ServerProperties(), sendService, null, null);
+                guard, new PostOfficeProperties(), sendService, null, null);
         UserConnection conn = authenticatedConn("u-send", "conn-send-1");
 
         ProtoMessage protoMsg = ProtoMessage.newBuilder()

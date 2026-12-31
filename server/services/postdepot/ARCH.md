@@ -14,7 +14,7 @@
 | 组件 | 路径 | 职责 |
 | --- | --- | --- |
 | `MediaServiceImpl` | `service/MediaServiceImpl.java` | 导出 `@DubboService MediaService`，承接上传会话创建、分片授权、完成确认、短期 `attachmentToken` 签发与批量下载 URL 授权 |
-| `ImConversationMediaAccessAuthorizer` | `service/ImConversationMediaAccessAuthorizer.java` | 联合 `postmaster` 附件归属/撤回态快照与 `postbook` 会话权限，对媒体下载执行 fail-closed 鉴权 |
+| `ConversationMediaAccessAuthorizer` | `service/ConversationMediaAccessAuthorizer.java` | 联合 `postmaster` 附件归属/撤回态快照与 `postbook` 会话权限，对媒体下载执行 fail-closed 鉴权 |
 | `MagicBytesDetector` | `service/MagicBytesDetector.java` | 读取对象头部魔数校验真实 MIME 类型，防止伪造 `Content-Type` |
 | `MediaTaskWorkerService` | `service/MediaTaskWorkerService.java` | 租约化异步媒体加工 worker（驱动 `ImageThumbnailGenerator` 生成受控尺寸缩略图并指数退避重试） |
 | `MediaOrphanCleanupService` | `service/MediaOrphanCleanupService.java` | 定时清理超期未引用与失败/过期对象（先删对象存储再置 `DELETED`） |

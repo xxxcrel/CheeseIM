@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.core.concurrent.HashMix;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -40,7 +40,7 @@ public class LoginLeaseHeartbeatBuffer {
     public LoginLeaseHeartbeatBuffer(
             ObjectProvider<LoginLeaseStore> storeProvider,
             ConnectionManager connectionManager,
-            ServerProperties properties) {
+            PostOfficeProperties properties) {
         this.store = storeProvider.getIfAvailable();
         this.connectionManager = connectionManager;
         this.enforce = properties.getLoginLease().isEnforce();

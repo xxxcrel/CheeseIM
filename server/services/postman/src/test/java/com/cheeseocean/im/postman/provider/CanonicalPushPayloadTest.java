@@ -14,8 +14,8 @@ import com.cheeseocean.im.common.core.push.OfflinePushEventFactory;
 import com.cheeseocean.im.postman.entity.PushAttempt;
 import com.cheeseocean.im.postman.entity.PushMessage;
 import com.cheeseocean.im.postman.service.PushDecisionService;
-import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
-import com.cheeseocean.im.postman.service.impl.MessagePushServiceImpl;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
+import com.cheeseocean.im.postman.service.MessagePushService;
 import com.cheeseocean.im.postman.service.impl.OfflinePushServiceImpl;
 import com.cheeseocean.im.postman.state.PushStateStore;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -43,7 +43,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * R10 端到端代码验收测试：覆盖 s:/g:/n:/ng: 四类离线事件经 Factory → Protobuf → MessagePushServiceImpl
+ * R10 端到端代码验收测试：覆盖 s:/g:/n:/ng: 四类离线事件经 Factory → Protobuf → MessagePushService
  * → OfflinePushServiceImpl → 全部 5 家 PushProvider 负载构造，验证规范会话 ID、seq 与群 ID 原样保留，
  * 且绝不拼装旧 {@code single_} 或 {@code group_null}，也不泄漏内部队列属性。
  *
@@ -81,7 +81,7 @@ class CanonicalPushPayloadTest {
 
     @Test
     void incompleteGroupOrPrivateMessageShouldNeverSynthesizeSingleOrGroupNull() {
-        OfflinePushServiceImpl service = createOfflinePushService(List.of(), mock(DeviceTokenServiceImpl.class));
+        OfflinePushServiceImpl service = createOfflinePushService(List.of(), mock(DeviceTokenService.class));
 
         Message missingGroupId = new Message();
         missingGroupId.setServerMsgId("srv-bad-group");
@@ -119,7 +119,7 @@ class CanonicalPushPayloadTest {
         byte[] wireBytes = ProtoOfflinePushEventMapper.toProto(createdEvent).toByteArray();
         OfflinePushEvent decodedEvent = ProtoOfflinePushEventMapper.parse(wireBytes);
 
-        // 模拟 OfflinePushEventListener 清理 triggerReason 后进入 MessagePushServiceImpl -> OfflinePushServiceImpl
+        // 模拟 OfflinePushEventListener 清理 triggerReason 后进入 MessagePushService -> OfflinePushServiceImpl
         decodedEvent.setTriggerReason(null);
 
         AtomicReference<PushMessage> capturedIos = new AtomicReference<>();
@@ -127,14 +127,14 @@ class CanonicalPushPayloadTest {
         PushProvider iosCapture = captureProvider(PlatformType.IOS, "APNs", capturedIos);
         PushProvider androidCapture = captureProvider(PlatformType.ANDROID, "FCM", capturedAndroid);
 
-        DeviceTokenServiceImpl deviceTokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService deviceTokenService = mock(DeviceTokenService.class);
         when(deviceTokenService.getUserDeviceTokens(targetUserId)).thenReturn(Map.of(
                 PlatformType.IOS.getCode(), "ios-token-abcdef123456",
                 PlatformType.ANDROID.getCode(), "android-token-abcdef123456"));
 
         OfflinePushServiceImpl offlinePushService = createOfflinePushService(
                 List.of(iosCapture, androidCapture), deviceTokenService);
-        MessagePushServiceImpl messagePushService = new MessagePushServiceImpl(
+        MessagePushService messagePushService = new MessagePushService(
                 offlinePushService, new PushDecisionService(), new AcceptingPushStateStore());
 
         assertTrue(messagePushService.pushOffline(decodedEvent).isSuccess());
@@ -149,7 +149,7 @@ class CanonicalPushPayloadTest {
         assertEquals(sourceMessage.getServerMsgId(), captured.getMessageID());
 
         // 1. APNs payload
-        APNsPushProvider apns = new APNsPushProvider();
+        ApnsPushProvider apns = new ApnsPushProvider();
         String apnsJson = apns.buildPayload(captured);
         assertNoLegacyBrokenIdentity(apnsJson);
         Map<String, Object> apnsMap = OBJECT_MAPPER.readValue(apnsJson, new TypeReference<>() {});
@@ -163,7 +163,7 @@ class CanonicalPushPayloadTest {
         assertEquals(expectedConversationType, ((Number) apnsMap.get("conversationType")).intValue());
 
         // 2. FCM data payload
-        FCMPushProvider fcm = new FCMPushProvider();
+        FcmPushProvider fcm = new FcmPushProvider();
         Map<String, String> fcmData = fcm.buildDataPayload(captured);
         assertStringPayload(fcmData, sourceMessage.getServerMsgId(), expectedConversationId,
                 expectedGroupId, expectedSeq, expectedConversationType);
@@ -269,7 +269,7 @@ class CanonicalPushPayloadTest {
     @SuppressWarnings("unchecked")
     private static OfflinePushServiceImpl createOfflinePushService(
             List<PushProvider> providers,
-            DeviceTokenServiceImpl deviceTokenService) {
+            DeviceTokenService deviceTokenService) {
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
         when(redisTemplate.opsForHash()).thenReturn(hashOps);

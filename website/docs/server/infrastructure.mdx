@@ -23,7 +23,7 @@ description: 队列适配运行时（Kafka / Chronicle）、毒消息隔离、Re
 - `ingress`、`group-fanout`、`offlinepush` 各有对应 `.DLT`。通过 `distro/create-im-topics.sh` 创建主题，集群启动时校验分区和副本。
 - **单条毒消息精准隔离**：批次中出现不可重试格式错误或状态冲突时，抛出实现 `NonRetryableQueueFailure` 的 `BatchMessageProcessingException.nonRetryable(...)`，仅将异常下标单条转入 `.DLT`，不阻断同批健康消息。
 - `ingress` 的错误处理区分可隔离坏记录和系统故障。`group-fanout` 的内存成员游标只在本次消费有效，失败重放从首个成员页开始。
-- **事务开关安全边界**：`KafkaQueueConfiguration` 仅在显式 `transactional-send: true` 时设置 `transactionIdPrefix`，并为 Producer 配置有界 `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms`。
+- **事务开关安全边界**：`KafkaQueueAutoConfiguration` 仅在显式 `transactional-send: true` 时设置 `transactionIdPrefix`，并为 Producer 配置有界 `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms`。
 
 ## `infra-state`：Redis 状态与缓存层
 

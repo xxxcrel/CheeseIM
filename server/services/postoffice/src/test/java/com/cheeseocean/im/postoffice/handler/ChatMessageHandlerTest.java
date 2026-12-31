@@ -11,7 +11,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
 
@@ -81,7 +81,7 @@ class ChatMessageHandlerTest {
     void oversizedTextContentShouldBeRejectedWithoutSending() {
         GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
-        ServerProperties properties = properties();
+        PostOfficeProperties properties = properties();
         properties.getMessageLimits().setMaxTextBytes(4);
 
         MessageHandler.HandleResult result = handler(sendService, guard, properties)
@@ -95,7 +95,7 @@ class ChatMessageHandlerTest {
     void oversizedEnvelopeBodyShouldBeRejectedBeforeProtobufParsing() {
         GatewayMessageSender sendService = mock(GatewayMessageSender.class);
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
-        ServerProperties properties = properties();
+        PostOfficeProperties properties = properties();
         properties.getMessageLimits().setMaxEnvelopeBodyBytes(1);
 
         MessageHandler.HandleResult result = handler(sendService, guard, properties)
@@ -138,12 +138,12 @@ class ChatMessageHandlerTest {
 
     private static ChatSendMessageHandler handler(
             GatewayMessageSender sendService, ConnectionSessionGuard guard,
-            ServerProperties properties) {
+            PostOfficeProperties properties) {
         return new ChatSendMessageHandler(guard, properties, sendService, null, null);
     }
 
-    private static ServerProperties properties() {
-        return new ServerProperties();
+    private static PostOfficeProperties properties() {
+        return new PostOfficeProperties();
     }
 
     private static ClientEnvelope envelope(Message message) {

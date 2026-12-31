@@ -86,7 +86,7 @@ classDiagram
         +ConversationFacade + ConversationDisplayEnricher
         +GroupFacade / FriendFacade / MediaFacade / UserFacade
     }
-    class ApiServerConsumerConfiguration {
+    class ConsumerConfiguration {
         <<15 Primary ReferenceBeans>>
         +all retries=0
         +read/control actives=100, security actives=50
@@ -102,7 +102,7 @@ classDiagram
     ApiUserRateLimitInterceptor --> RedisFixedWindowRateLimiter : userId 固定窗口限流
     ApiIdempotencyInterceptor --> AccessTokenSessionResolver : 复用 SessionPrincipal
     Controllers --> Facades : 参数校验与路由委派
-    Facades --> ApiServerConsumerConfiguration : Dubbo RPC (retries=0)
+    Facades --> ConsumerConfiguration : Dubbo RPC (retries=0)
     Controllers ..> ApiExceptionHandler : 统一错误出口
 ```
 
@@ -232,7 +232,7 @@ flowchart TD
 
 ### 5.3 15 个共享 Dubbo 引用全量禁重试与并发舱壁
 
-`ApiServerConsumerConfiguration` 为全部 15 个 `common-api` 契约提供唯一 `@Primary` `ReferenceBean`（`check = false`）：
+`ConsumerConfiguration` 为全部 15 个 `common-api` 契约提供唯一 `@Primary` `ReferenceBean`（`check = false`）：
 
 - **全量 `retries = 0`**：所有读写契约均禁用 Dubbo 自动重试，防止下游慢抖或重连风暴期间超时触发 3 倍重试放大并打满 Tomcat `200` 工作线程。
 - **客户端 `actives` 并发舱壁**：高频读取与控制面契约（`FriendRelationService`、`UserInfoService`、`ConversationService`、`ConversationSyncService`、`ReadStateService`、`MessageHistoryQueryService`、`GroupMembershipQueryService`、`MediaService`、`OnlineRouteQueryService`）配置 `actives = 100`，`UserSecurityService` 配置 `actives = 50`，在调用端提前隔离慢依赖。

@@ -29,7 +29,7 @@ description: Media lifecycle and object-storage management service featuring pre
 | Component | Location | Responsibility |
 | --- | --- | --- |
 | `MediaServiceImpl` | `postdepot/service` | `@DubboService MediaService`: upload session creation (PUT/Multipart), part presigning, idempotent completion, `attachmentToken` issuance, single/batch download grants, and media deletion |
-| `ImConversationMediaAccessAuthorizer` | `postdepot/service` | Two-stage fail-closed download authorizer combining `postmaster` attachment/revoke snapshots with live `postbook` `ConversationPermissionService` checks |
+| `ConversationMediaAccessAuthorizer` | `postdepot/service` | Two-stage fail-closed download authorizer combining `postmaster` attachment/revoke snapshots with live `postbook` `ConversationPermissionService` checks |
 | `MagicBytesDetector` | `postdepot/service` | Inspects only the first `16 KiB` header bytes to verify true MIME type (PNG / JPEG / GIF / WebP / BMP / HEIC / AVIF / MP4 / WebM / OGG / MP3 / WAV / FLAC / PDF / ZIP / GZIP) and block spoofed HTML/SVG/Script payloads |
 | `MediaTaskWorkerService` | `postdepot/service` | Horizontally scalable async worker using DB atomic lease claims for thumbnail variant generation, exponential backoff retry, and `DEAD` convergence |
 | `ImageThumbnailGenerator` | `postdepot/service` | Pure-JDK headless resizer (`java.awt.headless=true`) checking pixel count prior to decoding to defeat decompression bombs while preserving alpha transparency |
@@ -53,7 +53,7 @@ classDiagram
         <<interface>>
         +authorizeBatch(tenant, user, objects) Map~String, Boolean~
     }
-    class ImConversationMediaAccessAuthorizer {
+    class ConversationMediaAccessAuthorizer {
         -historyQueryService: MessageHistoryQueryService
         -conversationPermissionService: ConversationPermissionService
     }
@@ -102,7 +102,7 @@ classDiagram
     MediaServiceImpl --> AttachmentTokenSigner : Short-lived attachment token
     MediaServiceImpl --> MediaAccessAuthorizer : Batch download auth
     MediaServiceImpl --> MediaTaskWorkerService : Enqueue thumbnail task
-    ImConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
+    ConversationMediaAccessAuthorizer ..|> MediaAccessAuthorizer
     MediaBackgroundScheduler --> MediaTaskWorkerService : 5s poll (DB lease)
     MediaBackgroundScheduler --> MediaOrphanCleanupService : 60s cleanup (distributed lock)
     MediaBackgroundScheduler --> MediaReconciliationService : 60s orphan / 300s reconcile
@@ -188,7 +188,7 @@ sequenceDiagram
     participant C as IM Client
     participant PD as postdesk
     participant DEP as postdepot (MediaServiceImpl)
-    participant AUTH as ImConversationMediaAccessAuthorizer
+    participant AUTH as ConversationMediaAccessAuthorizer
     participant PM as postmaster (MessageHistoryQueryService)
     participant PB as postbook (ConversationPermissionService)
     participant S as ObjectStorageProvider

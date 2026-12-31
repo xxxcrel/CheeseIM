@@ -10,7 +10,7 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.common.core.ops.OpsConstants;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.netty.channel.ChannelFuture;
@@ -43,7 +43,7 @@ public class OnlineDispatcherImpl implements AsyncOnlineDispatcher {
 
     public OnlineDispatcherImpl(
             ConnectionManager connectionManager,
-            ServerProperties serverProperties) {
+            PostOfficeProperties serverProperties) {
         this.connectionManager = connectionManager;
         this.writeTimeoutMs = Math.max(1L, serverProperties.getDelivery().getWriteTimeoutMs());
     }

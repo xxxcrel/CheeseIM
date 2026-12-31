@@ -23,7 +23,7 @@ description: Queue adapter runtime (Kafka / Chronicle), poison-message isolation
 - `ingress`, `group-fanout` and `offlinepush` each have a matching `.DLT`. Run `distro/create-im-topics.sh` to create them. Cluster startup checks partitions and replicas.
 - **Fine-Grained Single Poison-Message Isolation**: When a batch encounters a non-retryable format error or state conflict, throwing `BatchMessageProcessingException.nonRetryable(...)` (which implements `NonRetryableQueueFailure`) routes only the failing index to `.DLT` without blocking healthy messages in the same batch.
 - The `ingress` handler distinguishes bad records from infrastructure failures. The in-memory `group-fanout` cursor lives for one consumption attempt. Replay starts at the first member page.
-- **Transactional Send Safety Boundary**: `KafkaQueueConfiguration` configures `transactionIdPrefix` only when `transactional-send: true` is explicitly enabled, and sets bounded `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms` on Producers.
+- **Transactional Send Safety Boundary**: `KafkaQueueAutoConfiguration` configures `transactionIdPrefix` only when `transactional-send: true` is explicitly enabled, and sets bounded `request.timeout.ms` / `delivery.timeout.ms` / `max.block.ms` on Producers.
 
 ## `infra-state`: Redis State & Cache Layer
 

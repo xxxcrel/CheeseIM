@@ -6,11 +6,11 @@
 它只扫描 `com.cheeseocean.im.postdesk`，编译期仅通过 non-transitive `common-core` 依赖认证与幂等 port，`infra-state` 作为 `runtimeOnly` 经 `IdempotencyStoreAutoConfiguration` 与 `ImTokenAuthAutoConfiguration` 自动装配最小 Redis 幂等与撤销态 adapter，并设置 `cheeseim.state.auto-config-enabled=false`；禁止改回扫描
 `com.cheeseocean.im.common` 或启用完整 state runtime，否则会把 conversation/seq 等完整状态运行时装入无状态 API。
 
-`ApiServerConsumerConfiguration` 集中提供 common-api 契约的唯一 `ReferenceBean`（含 `UserSecurityService`、`GroupMembershipCommandService`、`MessageSender`、`KickoffCommandService` 等），
+`ConsumerConfiguration` 集中提供 common-api 契约的唯一 `ReferenceBean`（含 `UserSecurityService`、`GroupMembershipCommandService`、`MessageSender`、`KickoffCommandService` 等），
 Controller、Facade 和鉴权 resolver 全部构造器注入；引用显式 `check=false`，
 全部契约统一设置 `retries=0`（防止重连风暴下超时 3x 放大打满 Tomcat 线程），高扇出只读契约额外配置 `actives=100` 并发上限。
 引用标记 Primary，使 standalone 中 HTTP 入口也消费同一配置代理；injvm/远程选择由部署配置决定。
-`ApiServerConsumerContextTest` 启动真实 consumer-only Spring/Dubbo MVC context，
+`PostDeskConsumerContextTest` 启动真实 consumer-only Spring/Dubbo MVC context，
 检查依赖代理、引用唯一性、无 provider 和写重试配置；注册中心/预连接关闭，Redis IO 使用 mock。
 
 ## 1. Controller 总览

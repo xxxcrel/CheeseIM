@@ -18,5 +18,5 @@ dependencies {
 }
 
 springBoot {
-    mainClass = 'com.cheeseocean.im.opscenter.OpsCenterApplication'
+    mainClass = 'com.cheeseocean.im.opscenter.OpsCenter'
 }

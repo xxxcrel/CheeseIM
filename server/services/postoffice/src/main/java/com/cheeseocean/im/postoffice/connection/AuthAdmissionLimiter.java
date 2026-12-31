@@ -1,6 +1,6 @@
 package com.cheeseocean.im.postoffice.connection;
 
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -20,7 +20,7 @@ public class AuthAdmissionLimiter {
 
     private static final double NANOS_PER_SECOND = 1_000_000_000.0;
 
-    private final ServerProperties.ConnectionConfig connectionConfig;
+    private final PostOfficeProperties.ConnectionConfig connectionConfig;
     private final LongSupplier nanoClock;
     private volatile int lastRatePerSecond;
     private int lastBurstCapacity;
@@ -28,11 +28,11 @@ public class AuthAdmissionLimiter {
     private long lastRefillNanos;
 
     @Autowired
-    public AuthAdmissionLimiter(ServerProperties serverProperties) {
+    public AuthAdmissionLimiter(PostOfficeProperties serverProperties) {
         this(serverProperties, System::nanoTime);
     }
 
-    private AuthAdmissionLimiter(ServerProperties serverProperties, LongSupplier nanoClock) {
+    private AuthAdmissionLimiter(PostOfficeProperties serverProperties, LongSupplier nanoClock) {
         this.connectionConfig = serverProperties == null ? null : serverProperties.getConnection();
         this.nanoClock = nanoClock == null ? System::nanoTime : nanoClock;
         int initialRate = currentRatePerSecond();
@@ -43,7 +43,7 @@ public class AuthAdmissionLimiter {
         this.lastRefillNanos = this.nanoClock.getAsLong();
     }
 
-    static AuthAdmissionLimiter withClock(ServerProperties serverProperties, LongSupplier nanoClock) {
+    static AuthAdmissionLimiter withClock(PostOfficeProperties serverProperties, LongSupplier nanoClock) {
         return new AuthAdmissionLimiter(serverProperties, nanoClock);
     }
 

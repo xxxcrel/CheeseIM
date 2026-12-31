@@ -9,7 +9,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.route.RouteUnregister;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
 import org.junit.jupiter.api.AfterEach;
@@ -74,7 +74,7 @@ class ConnectionManagerConcurrencyTest {
             return null;
         }).when(routeService).unregister(anyString(), anyString(), anyString(), anyString());
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         manager = new ConnectionManager(
                 provider(routeService),
                 provider(null),
@@ -120,7 +120,7 @@ class ConnectionManagerConcurrencyTest {
             return new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 7L, List.of());
         });
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         manager = new ConnectionManager(
                 provider(routeService),
@@ -167,7 +167,7 @@ class ConnectionManagerConcurrencyTest {
                 .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1L, List.of()))
                 .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.REJECTED_LIMIT, 0L, List.of()));
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         properties.getConnection().setMaxConnectionsPerUser(1);
         properties.getConnection().setMultiLoginStrategy("DEFAULT_NOT_KICK");
@@ -196,7 +196,7 @@ class ConnectionManagerConcurrencyTest {
 
         // 切到关闭全局租约模式验证本地上限拒绝同样不污染索引。
         manager.destroy();
-        ServerProperties localProps = new ServerProperties();
+        PostOfficeProperties localProps = new PostOfficeProperties();
         localProps.getLoginLease().setEnforce(false);
         localProps.getConnection().setMaxConnectionsPerUser(1);
         localProps.getConnection().setMultiLoginStrategy("DEFAULT_NOT_KICK");
@@ -231,7 +231,7 @@ class ConnectionManagerConcurrencyTest {
             throw new IllegalStateException("route down");
         }).when(routeService).register(any());
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         manager = new ConnectionManager(
                 provider(routeService),
@@ -267,7 +267,7 @@ class ConnectionManagerConcurrencyTest {
                 .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 5L, List.of()));
         doThrow(new IllegalStateException("redis down")).when(leaseStore).releaseBatch(any());
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         manager = new ConnectionManager(
                 provider(routeService),
@@ -312,7 +312,7 @@ class ConnectionManagerConcurrencyTest {
             return null;
         }).when(routeService).unregisterBatch(anyList());
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         properties.getConnection().setCleanupThreads(1);
         properties.getConnection().setCleanupLingerMs(5L);
@@ -348,7 +348,7 @@ class ConnectionManagerConcurrencyTest {
         when(leaseStore.claim(any(), anyString(), anyInt()))
                 .thenReturn(new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1L, List.of()));
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         manager = new ConnectionManager(
                 provider(routeService),

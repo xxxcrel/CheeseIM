@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.EventLoopGroup;
@@ -51,7 +51,7 @@ public class NettyTransportSupport {
     private volatile EventLoopGroup bossGroup;
     private volatile EventLoopGroup workerGroup;
 
-    public NettyTransportSupport(ServerProperties properties) {
+    public NettyTransportSupport(PostOfficeProperties properties) {
         this.mode = detectTransportMode();
         this.bossThreads = Math.max(1, Math.max(
                 properties.getTcp().getBossThreads(),

@@ -10,7 +10,7 @@ import com.cheeseocean.im.common.api.enums.ContentType;
 import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoServerEnvelope;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.micrometer.core.instrument.Metrics;
@@ -312,7 +312,7 @@ class OnlineDispatcherImplTest {
         when(manager.commitDeliveryAsync(claim)).thenReturn(null);
         when(manager.commitDelivery(claim)).thenReturn(true);
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getDelivery().setWriteTimeoutMs(10L);
         OnlineDispatcherImpl dispatcher = new OnlineDispatcherImpl(manager, properties);
 
@@ -339,11 +339,11 @@ class OnlineDispatcherImplTest {
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
                 "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
         return new ConnectionManager(emptyProvider(), emptyProvider(), nodeIdentity,
-                new ServerProperties(), emptyProvider(), emptyProvider());
+                new PostOfficeProperties(), emptyProvider(), emptyProvider());
     }
 
     private static OnlineDispatcherImpl dispatcher(ConnectionManager connectionManager) {
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         return new OnlineDispatcherImpl(connectionManager, properties);
     }
 

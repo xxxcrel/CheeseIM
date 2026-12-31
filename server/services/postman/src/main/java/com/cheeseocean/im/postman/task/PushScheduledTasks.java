@@ -2,7 +2,7 @@ package com.cheeseocean.im.postman.task;
 
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
-import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
@@ -23,7 +23,7 @@ public class PushScheduledTasks {
 
     private static final Logger logger = CommonLoggers.POSTMAN;
 
-    private final DeviceTokenServiceImpl deviceTokenService;
+    private final DeviceTokenService deviceTokenService;
 
     /**
      * 定期清理过期设备 Token。

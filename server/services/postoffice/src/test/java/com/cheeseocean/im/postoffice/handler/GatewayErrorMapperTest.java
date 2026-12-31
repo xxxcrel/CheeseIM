@@ -15,7 +15,7 @@ import com.cheeseocean.im.common.api.protocol.proto.ProtoChatRevokeCommand;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.node.LifecycleStateProvider;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.connection.LoginLeaseHeartbeatBuffer;
@@ -86,9 +86,9 @@ class GatewayErrorMapperTest {
         unauth.setConnectionId("conn-unauth");
         unauth.setState(ConnectionState.PENDING);
 
-        ConnectionSessionGuard guard = new ConnectionSessionGuard(new ServerProperties(), null);
+        ConnectionSessionGuard guard = new ConnectionSessionGuard(new PostOfficeProperties(), null);
         ChatSendMessageHandler sendHandler = new ChatSendMessageHandler(
-                guard, new ServerProperties(), mock(GatewayMessageSender.class), null, null);
+                guard, new PostOfficeProperties(), mock(GatewayMessageSender.class), null, null);
         ChatReadMessageHandler readHandler = new ChatReadMessageHandler(guard);
         ChatDeliveryMessageHandler deliveryHandler = new ChatDeliveryMessageHandler(guard);
         ChatTypingMessageHandler typingHandler = new ChatTypingMessageHandler(guard);
@@ -114,7 +114,7 @@ class GatewayErrorMapperTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         GatewayMessageSender sendService = mock(GatewayMessageSender.class);
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getMessageLimits().setMaxEnvelopeBodyBytes(4);
         ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, props, sendService, null, null);
 
@@ -229,7 +229,7 @@ class GatewayErrorMapperTest {
         when(channel.isWritable()).thenReturn(true);
         when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
 
-        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new ServerProperties());
+        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new PostOfficeProperties());
         // 损坏帧无法提取 requestId 时不伪造 "system"
         wsHandler.channelRead(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(new byte[]{0x01, 0x02, (byte) 0xFF})));
 
@@ -247,7 +247,7 @@ class GatewayErrorMapperTest {
         // 业务队列满载时返回 1902 SERVICE_UNAVAILABLE 而非 503
         when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
         when(executor.submit(any(Channel.class), any(Runnable.class))).thenReturn(false);
-        TcpServerHandler tcpHandler = new TcpServerHandler(manager, factory, executor, new ServerProperties());
+        TcpServerHandler tcpHandler = new TcpServerHandler(manager, factory, executor, new PostOfficeProperties());
         ClientEnvelope req = new ClientEnvelope();
         req.setCommand(CommandType.CHAT_SEND);
         req.setRequestId("req-busy-1");

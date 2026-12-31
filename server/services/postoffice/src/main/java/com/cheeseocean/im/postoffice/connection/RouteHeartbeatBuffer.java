@@ -4,7 +4,7 @@ import com.cheeseocean.im.common.core.concurrent.HashMix;
 import com.cheeseocean.im.common.core.logging.CommonLoggers;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteHeartbeatWriter;
 import com.cheeseocean.im.common.core.store.route.RouteHeartbeat;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.springframework.beans.factory.ObjectProvider;
@@ -34,7 +34,7 @@ public class RouteHeartbeatBuffer {
 
     public RouteHeartbeatBuffer(
             OnlineRouteHeartbeatWriter writer,
-            ServerProperties properties,
+            PostOfficeProperties properties,
             ObjectProvider<ConnectionManager> connectionManagerProvider) {
         this.persistIntervalMillis = Math.max(
                 30_000L, properties.getRouteHeartbeat().getPersistIntervalMs());

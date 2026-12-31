@@ -5,7 +5,7 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.core.i18n.DisplayMessageResolver;
 import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.util.IdGenerator;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
@@ -26,7 +26,7 @@ public class TcpServerHandler extends AbstractGatewayChannelHandler<ClientEnvelo
             ConnectionManager connectionManager,
             MessageHandlerRegistry messageHandlerRegistry,
             BusinessMessageExecutor businessMessageExecutor,
-            ServerProperties serverProperties) {
+            PostOfficeProperties serverProperties) {
         super(connectionManager, messageHandlerRegistry, businessMessageExecutor,
                 () -> serverProperties.getTcp().getAuthTimeoutSeconds());
     }

@@ -19,7 +19,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.store.route.RouteUnregister;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.delivery.DeliveryDedupStore;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
@@ -72,7 +72,7 @@ public class ConnectionManager {
     private final DeliveryDedupStore deliveryDedupStore;
 
     private final NodeIdentityProvider nodeIdentityProvider;
-    private final ServerProperties.ConnectionConfig connectionConfig;
+    private final PostOfficeProperties.ConnectionConfig connectionConfig;
     private final boolean loginLeaseEnforced;
     private final LoginLeaseStore loginLeaseStore;
     private final NodeCommandPublisher nodeCommandPublisher;
@@ -92,13 +92,13 @@ public class ConnectionManager {
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             ObjectProvider<DeliveryDedupStore> deliveryDedupStoreProvider,
             NodeIdentityProvider nodeIdentityProvider,
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             ObjectProvider<LoginLeaseStore> loginLeaseStoreProvider,
             ObjectProvider<NodeCommandPublisher> nodeCommandPublisherProvider) {
         this.onlineRouteService = onlineRouteServiceProvider.getIfAvailable();
         this.deliveryDedupStore = deliveryDedupStoreProvider.getIfAvailable();
         this.nodeIdentityProvider = nodeIdentityProvider;
-        ServerProperties.ConnectionConfig config = serverProperties.getConnection();
+        PostOfficeProperties.ConnectionConfig config = serverProperties.getConnection();
         this.connectionConfig = config;
         // 启动期立即校验配置的策略名合法性，避免非法配置潜伏到首次认证才暴露。
         resolveMultiLoginStrategy(config.getMultiLoginStrategy());

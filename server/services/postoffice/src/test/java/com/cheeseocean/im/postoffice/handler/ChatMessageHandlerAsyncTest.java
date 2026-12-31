@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.api.protocol.QueueMessageMapper;
 import com.cheeseocean.im.common.core.queue.QueueAdapter;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import org.junit.jupiter.api.Test;
@@ -59,7 +59,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
 
@@ -100,7 +100,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new ServerProperties(), localSend, null, null);
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new PostOfficeProperties(), localSend, null, null);
         UserConnection conn = connection();
 
         try {
@@ -127,7 +127,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getMessageLimits().setMaxInflightSendsPerConn(1);
         ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, properties, localSend, null, null);
         UserConnection conn = connection();
@@ -158,7 +158,7 @@ class ChatMessageHandlerAsyncTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
 
-        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new ServerProperties(), rejectingSender, null, null);
+        ChatSendMessageHandler handler = new ChatSendMessageHandler(guard, new PostOfficeProperties(), rejectingSender, null, null);
         UserConnection conn = connection();
 
         MessageHandler.HandleResult result = handler.handleAsync(conn, envelope(message("user-2", "c-rej-1"))).join();
@@ -185,7 +185,7 @@ class ChatMessageHandlerAsyncTest {
             return ack;
         });
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         // 解除单连接 16 条上限以测试单连接/多连接累计 2000 条并发在途突发释放，同时设置极小的历史 completion 配置验证已无影响
         properties.getMessageLimits().setMaxInflightSendsPerConn(burstSize);
         properties.getBusiness().setSendCompletionThreads(1);
@@ -234,12 +234,12 @@ class ChatMessageHandlerAsyncTest {
     }
 
     private static GatewayMessageSender createGatewayMessageSender(QueueAdapter queueAdapter) {
-        return createGatewayMessageSender(queueAdapter, new ServerProperties());
+        return createGatewayMessageSender(queueAdapter, new PostOfficeProperties());
     }
 
     private static GatewayMessageSender createGatewayMessageSender(
             QueueAdapter queueAdapter,
-            ServerProperties properties) {
+            PostOfficeProperties properties) {
         GatewayMessageSender service = new GatewayMessageSender(
                 queueAdapter,
                 properties,

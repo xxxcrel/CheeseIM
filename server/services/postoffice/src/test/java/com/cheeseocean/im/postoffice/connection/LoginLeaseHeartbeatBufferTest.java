@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.connection;
 
 import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
@@ -34,7 +34,7 @@ class LoginLeaseHeartbeatBufferTest {
         ObjectProvider<LoginLeaseStore> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(store);
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         properties.getLoginLease().setRenewIntervalMs(60_000L);
         properties.getLoginLease().setTtlMs(180_000L);
@@ -75,7 +75,7 @@ class LoginLeaseHeartbeatBufferTest {
         ObjectProvider<LoginLeaseStore> provider = mock(ObjectProvider.class);
         when(provider.getIfAvailable()).thenReturn(store);
 
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(true);
         properties.getLoginLease().setRenewIntervalMs(10_000L);
         properties.getLoginLease().setTtlMs(30_000L);

@@ -32,7 +32,7 @@ class StateAutoConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(
-                    StateStoreAutoConfigurer.class,
+                    StateStoreAutoConfiguration.class,
                     IdempotencyStoreAutoConfiguration.class))
             .withBean(StringRedisTemplate.class, () -> mock(StringRedisTemplate.class))
             .withBean(ObjectMapper.class, ObjectMapper::new);

@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.api.protocol.ProtoMessageMapper;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenProperties;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -104,7 +104,7 @@ class ChatMessageHandlerAttachmentTokenTest {
         ConnectionSessionGuard guard = mock(ConnectionSessionGuard.class);
         doNothing().when(guard).ensureSessionActive(any(UserConnection.class));
         return new ChatSendMessageHandler(
-                guard, new ServerProperties(), sendService, provider(signer),
+                guard, new PostOfficeProperties(), sendService, provider(signer),
                 provider(new SimpleMeterRegistry()));
     }
 

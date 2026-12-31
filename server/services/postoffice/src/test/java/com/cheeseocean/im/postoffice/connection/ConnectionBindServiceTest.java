@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseClaim;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.kickoff.NodeCommandPublisher;
 import io.netty.channel.Channel;
@@ -272,7 +272,7 @@ class ConnectionBindServiceTest {
 
     @Test
     void runtimeMaxConnectionsUpdateShouldTakeEffectImmediately() {
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getConnection().setMaxConnections(1);
         NodeIdentityProvider nodeIdentity = new NodeIdentityProvider(
                 "test-node", "cheese-im-postoffice", "default", "dev", "unknown", "", "");
@@ -306,7 +306,7 @@ class ConnectionBindServiceTest {
     }
 
     private void setup(boolean enforceLease) {
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getLoginLease().setEnforce(enforceLease);
         when(leases.claim(any(), any(), anyInt())).thenReturn(
                 new LoginLeaseClaim(LoginLeaseClaim.Status.ACCEPTED, 1, List.of()));

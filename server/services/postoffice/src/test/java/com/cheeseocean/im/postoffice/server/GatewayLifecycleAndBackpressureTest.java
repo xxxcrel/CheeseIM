@@ -13,7 +13,7 @@ import com.cheeseocean.im.common.core.store.login.LoginLeaseRenewal;
 import com.cheeseocean.im.common.core.store.login.LoginLeaseStore;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.common.core.node.NodeIdentityProvider;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -97,7 +97,7 @@ class GatewayLifecycleAndBackpressureTest {
             }
         };
 
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getConnection().setCleanupThreads(1);
         props.getConnection().setCleanupQueueCapacity(4);
         ConnectionManager manager = new ConnectionManager(
@@ -255,7 +255,7 @@ class GatewayLifecycleAndBackpressureTest {
             }
         };
 
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getConnection().setMaxConnections(3);
         props.getConnection().setCleanupThreads(1);
         props.getConnection().setCleanupQueueCapacity(1);
@@ -362,7 +362,7 @@ class GatewayLifecycleAndBackpressureTest {
             return null;
         }).when(guardedLeases).release(any(LoginLeaseRenewal.class));
 
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getLoginLease().setEnforce(true);
         props.getConnection().setCleanupThreads(2);
         ConnectionManager manager = new ConnectionManager(
@@ -405,7 +405,7 @@ class GatewayLifecycleAndBackpressureTest {
 
     @Test
     void unwritableTcpAndWsChannelsRejectResponsesReleaseBuffersAndCloseConsistently() throws Exception {
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         props.getBusiness().setThreads(1);
         props.getBusiness().setQueueCapacity(1);
         ConnectionManager manager = new ConnectionManager(

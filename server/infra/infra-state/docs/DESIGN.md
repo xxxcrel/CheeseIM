@@ -25,7 +25,7 @@
 | `conv:maxSeq:{cid}` / `conv:pubState:{cid}` | STRING | `7d` | `RedisConversationStateStore` | < 1 GB |
 | `cheese_im:auth:rev:{tag}` | HASH | `7d`（封禁 `PERSIST`） | `RedisTokenRevocationStore` | < 0.2 GB |
 | `cheese_im:push_state:{serverMsgId}` | HASH | `300s` | `RedisPushStateStore` | ~0.2 GB |
-| `cheese_im:user_device_token:{uid}` / `token_active_time:*` | HASH / STRING | `30d` / `37d` | `DeviceTokenServiceImpl` | ~1 GB |
+| `cheese_im:user_device_token:{uid}` / `token_active_time:*` | HASH / STRING | `30d` / `37d` | `DeviceTokenService` | ~1 GB |
 
 估算容量时分别采样活跃用户会话对、路由、拒收记录和离线推送状态的键数与单键大小，再计入副本和碎片开销。Redis Cluster 使用 `database=0`。
 
@@ -33,7 +33,7 @@
 
 ## 三、类型化缓存防击穿与集群启动守卫
 
-`StateStoreAutoConfigurer` 在 `cheeseim.state.redis.share-native-connection` 未设置或为 `false` 时注册 `LettuceShareNativeConnectionPostProcessor`。它只对 `LettucePoolingClientConfiguration` 关闭原生连接共享。连接池开关和实际连接数应随压测结果一起记录。
+`StateStoreAutoConfiguration` 在 `cheeseim.state.redis.share-native-connection` 未设置或为 `false` 时注册 `LettuceShareNativeConnectionPostProcessor`。它只对 `LettucePoolingClientConfiguration` 关闭原生连接共享。连接池开关和实际连接数应随压测结果一起记录。
 
 - **`RedisCacheRegion` 防击穿/雪崩**：
   - `getOrLoad(key, loader)` 内置进程内 `ConcurrentHashMap<String, CompletableFuture<T>>` single-flight，合并热 key 失效时的并发回源；

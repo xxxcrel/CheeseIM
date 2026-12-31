@@ -37,7 +37,7 @@ import com.cheeseocean.im.postbook.service.group.GroupPermissionMetadataCache;
 import com.cheeseocean.im.postbook.service.group.GroupRealtimeNotifier;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceImpl;
 import com.cheeseocean.im.postbook.service.permission.ConversationPermissionServiceTestFactory;
-import com.cheeseocean.im.postbook.service.user.UserServiceImpl;
+import com.cheeseocean.im.postbook.service.user.UserInfoServiceImpl;
 import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
@@ -365,7 +365,7 @@ class ConversationSyncAndTransactionTest {
             assertDoesNotThrow(() -> groupService.addMembers("g1", List.of(added)));
             assertEquals(3, invalidator.pendingCount());
 
-            // 3) UserServiceImpl
+            // 3) UserInfoServiceImpl
             CacheStore userStore = mock(CacheStore.class);
             CacheRegion<Object> userInfo = namedRegion(RedisKeys.USER_INFO_PREFIX);
             CacheRegion<Object> userOpt = namedRegion(RedisKeys.USER_RECEIVE_OPTIONS_PREFIX);
@@ -377,7 +377,7 @@ class ConversationSyncAndTransactionTest {
                     .thenReturn((CacheRegion) userOpt);
             doThrow(new RuntimeException("redis down")).when(userInfo).evict("u1");
 
-            UserServiceImpl userService = new UserServiceImpl(mock(UserRepository.class), userStore, invalidator);
+            UserInfoServiceImpl userService = new UserInfoServiceImpl(mock(UserRepository.class), userStore, invalidator);
             UpdateUserInfoRequest updateReq = new UpdateUserInfoRequest();
             updateReq.setNickname("alice");
             assertDoesNotThrow(() -> userService.updateUserInfo("u1", updateReq));

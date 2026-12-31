@@ -1,6 +1,6 @@
 package com.cheeseocean.im.postoffice.server;
 
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.socket.SocketChannel;
@@ -25,7 +25,7 @@ public class WsServer extends AbstractNettyGatewayServer {
     private final WsServerHandler wsServerHandler;
 
     public WsServer(
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             WsServerHandler wsServerHandler,
             NettyTransportSupport transportSupport) {
         super(serverProperties, transportSupport);
@@ -43,7 +43,7 @@ public class WsServer extends AbstractNettyGatewayServer {
     }
 
     @Override
-    protected ServerProperties.BaseTransportConfig transportConfig() {
+    protected PostOfficeProperties.BaseTransportConfig transportConfig() {
         return serverProperties.getWebsocket();
     }
 
@@ -54,7 +54,7 @@ public class WsServer extends AbstractNettyGatewayServer {
 
     @Override
     protected void logStarted() {
-        ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
+        PostOfficeProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
         log.info("event=ws_server_listening scheme={} port={} path={} transport={} workers={} maxConn={}",
                 websocketConfig.getSsl().isEnabled() ? "wss" : "ws",
                 websocketConfig.getPort(),
@@ -74,7 +74,7 @@ public class WsServer extends AbstractNettyGatewayServer {
 
         @Override
         protected void initChannel(SocketChannel ch) throws Exception {
-            ServerProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
+            PostOfficeProperties.WebSocketConfig websocketConfig = serverProperties.getWebsocket();
             ChannelPipeline pipeline = ch.pipeline();
 
             if (sslContext != null) {

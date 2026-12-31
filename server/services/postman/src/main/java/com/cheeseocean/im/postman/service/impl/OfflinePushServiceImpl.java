@@ -15,6 +15,7 @@ import com.cheeseocean.im.postman.entity.OfflinePushConfig;
 import com.cheeseocean.im.postman.entity.OfflinePushResult;
 import com.cheeseocean.im.postman.entity.PushMessage;
 import com.cheeseocean.im.postman.provider.PushProvider;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
 import com.cheeseocean.im.postman.service.OfflinePushService;
 import com.cheeseocean.im.postman.state.PushStateStore;
 import org.slf4j.Logger;
@@ -62,7 +63,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     private static final int PHASE_ABORTED = 2;
 
     private final List<PushProvider> pushProviders;
-    private final DeviceTokenServiceImpl deviceTokenService;
+    private final DeviceTokenService deviceTokenService;
     private final StringRedisTemplate redisTemplate;
     private final PushStateStore pushStateStore;
     private final Executor offlinePushExecutor;
@@ -76,7 +77,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
     @Autowired
     public OfflinePushServiceImpl(
             List<PushProvider> pushProviders,
-            DeviceTokenServiceImpl deviceTokenService,
+            DeviceTokenService deviceTokenService,
             StringRedisTemplate redisTemplate,
             PushStateStore pushStateStore,
             @Qualifier("offlinePushExecutor") Executor offlinePushExecutor,
@@ -97,7 +98,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     public OfflinePushServiceImpl(
             List<PushProvider> pushProviders,
-            DeviceTokenServiceImpl deviceTokenService,
+            DeviceTokenService deviceTokenService,
             StringRedisTemplate redisTemplate,
             PushStateStore pushStateStore,
             Executor offlinePushExecutor,
@@ -119,7 +120,7 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     public OfflinePushServiceImpl(
             List<PushProvider> pushProviders,
-            DeviceTokenServiceImpl deviceTokenService,
+            DeviceTokenService deviceTokenService,
             StringRedisTemplate redisTemplate,
             PushStateStore pushStateStore,
             Executor offlinePushExecutor,
@@ -675,12 +676,12 @@ public class OfflinePushServiceImpl implements OfflinePushService {
 
     private List<PushMessage> createPushMessagesForUser(String userID, String title, String content, Message originalMessage) {
         List<PushMessage> pushMessages = new ArrayList<>();
-        Optional<List<DeviceTokenServiceImpl.DeviceTokenEntry>> optionalEntries =
+        Optional<List<DeviceTokenService.DeviceTokenEntry>> optionalEntries =
                 deviceTokenService.findUserDeviceTokenEntries(userID);
         if (optionalEntries != null && optionalEntries.isPresent()) {
-            List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = optionalEntries.get();
+            List<DeviceTokenService.DeviceTokenEntry> entries = optionalEntries.get();
             if (entries != null && !entries.isEmpty()) {
-                for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
+                for (DeviceTokenService.DeviceTokenEntry entry : entries) {
                     PushMessage pushMessage = createPushMessageForPlatform(
                             userID, entry.platformId(), title, content, originalMessage);
                     if (pushMessage != null) {
@@ -692,9 +693,9 @@ public class OfflinePushServiceImpl implements OfflinePushService {
             }
             return pushMessages;
         }
-        List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userID);
+        List<DeviceTokenService.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userID);
         if (entries != null && !entries.isEmpty()) {
-            for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
+            for (DeviceTokenService.DeviceTokenEntry entry : entries) {
                 PushMessage pushMessage = createPushMessageForPlatform(
                         userID, entry.platformId(), title, content, originalMessage);
                 if (pushMessage != null) {

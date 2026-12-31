@@ -7,7 +7,7 @@ import com.cheeseocean.im.common.api.protocol.ServerEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoClientEnvelope;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.codec.TcpEnvelopeEncoder;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.HeartbeatMessageHandler;
@@ -50,7 +50,7 @@ class HeartbeatFastPathTest {
         BusinessMessageExecutor businessExecutor = mock(BusinessMessageExecutor.class);
         RouteHeartbeatBuffer routeBuffer = mock(RouteHeartbeatBuffer.class);
         LoginLeaseHeartbeatBuffer leaseBuffer = mock(LoginLeaseHeartbeatBuffer.class);
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         ConnectionSessionGuard guard = new ConnectionSessionGuard(properties, null);
         HeartbeatMessageHandler heartbeatHandler = new HeartbeatMessageHandler(routeBuffer, guard, leaseBuffer);
         when(factory.getHandler(CommandType.HEARTBEAT)).thenReturn(heartbeatHandler);
@@ -99,7 +99,7 @@ class HeartbeatFastPathTest {
         MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
         BusinessMessageExecutor businessExecutor = mock(BusinessMessageExecutor.class);
         when(businessExecutor.submit(any(), any())).thenReturn(true);
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         ConnectionSessionGuard guard = new ConnectionSessionGuard(properties, null);
         HeartbeatMessageHandler heartbeatHandler = new HeartbeatMessageHandler(
                 mock(RouteHeartbeatBuffer.class), guard, mock(LoginLeaseHeartbeatBuffer.class));
@@ -126,7 +126,7 @@ class HeartbeatFastPathTest {
 
     @Test
     void transportDefaultsAndSharableHandlersShouldMatchMillionScaleBudget() {
-        ServerProperties props = new ServerProperties();
+        PostOfficeProperties props = new PostOfficeProperties();
         assertEquals(0, props.getTcp().getReceiveBufferSize());
         assertEquals(0, props.getTcp().getSendBufferSize());
         assertEquals(16_384, props.getTcp().getBacklog());

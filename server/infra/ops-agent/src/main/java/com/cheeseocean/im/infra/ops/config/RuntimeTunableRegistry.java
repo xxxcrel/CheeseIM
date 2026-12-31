@@ -104,7 +104,7 @@ public class RuntimeTunableRegistry {
                     }
                     continue;
                 }
-                // 嵌套配置对象常以 private final 声明（如 ServerProperties.connection），必须继续下钻扫描
+                // 嵌套配置对象常以 private final 声明（如 PostOfficeProperties.connection），必须继续下钻扫描
                 Class<?> fieldType = field.getType();
                 if (isNestedPropertiesType(fieldType)) {
                     try {

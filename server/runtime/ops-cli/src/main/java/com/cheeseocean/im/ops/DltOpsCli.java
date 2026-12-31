@@ -1,6 +1,6 @@
 package com.cheeseocean.im.ops;
 
-import com.cheeseocean.im.common.core.config.CommonJacksonConfig;
+import com.cheeseocean.im.common.core.config.CommonJacksonConfiguration;
 import com.cheeseocean.im.common.core.queue.dlt.DltOperations;
 import com.cheeseocean.im.common.core.queue.dlt.DltRedriveCommand;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -24,7 +24,7 @@ import java.util.Map;
  */
 @SpringBootApplication
 @Import({
-        CommonJacksonConfig.class
+        CommonJacksonConfiguration.class
 })
 public class DltOpsCli {
 

@@ -30,12 +30,12 @@ description: Zero-DB standalone offline push service with three-tier false-push 
 | Component | Location | Responsibility |
 | --- | --- | --- |
 | `OfflinePushEventListener` | `postman/listener` | Batch consumer for `OFFLINE_PUSH` (`group=push-offline`, `batchSize=100, batchIntervalMs=5, groupByKey=false`): in-batch dedup, pre-send online route re-check, concurrent orchestration on `offlinePushBatchExecutor`, and index-accurate failure isolation |
-| `MessagePushServiceImpl` | `postman/service/impl` | Orchestration entry point driving `PushStateStore.claimPush`, `PushDecisionService`, attribute sanitization, `LateSettlementCallback` registration, and `ownerToken`-fenced terminal settlement |
+| `MessagePushService` | `postman/service/impl` | Orchestration entry point driving `PushStateStore.claimPush`, `PushDecisionService`, attribute sanitization, `LateSettlementCallback` registration, and `ownerToken`-fenced terminal settlement |
 | `PushDecisionService` | `postman/service` | Maps `PushClaim` delivery and attempt statuses into execution approval or `SUPPRESSED` / `RETRYABLE_FAILED` / `AMBIGUOUS` / `TERMINAL_FAILED` |
 | `RedisPushStateStore` | `postman/state` | Single-key Redis HASH (`cheese_im:push_state:{serverMsgId}`) atomic Lua lease state machine and UTC daily quota store (`cheese_im:push_daily_quota:{date}:{userId}`) |
 | `OfflinePushServiceImpl` | `postman/service/impl` | Checks user push settings and quiet hours, reserves/releases daily quotas, dispatches to all devices on `offlinePushExecutor` under per-vendor `Semaphore` bulkheads, enforces two-phase timeout guards, and evicts invalid tokens |
-| `DeviceTokenServiceImpl` & `PushScheduledTasks` | `postman/service/impl` & `task` | Manages device tokens and Android OEM `vendor` tags, cross-account unbinding on device switch, 6-hour throttled active TTL renewal, and 6-hourly Cluster-compatible `SCAN` + `200`-key `multiGet` cleanup |
-| `PushProvider` implementations | `postman/provider` | `APNsPushProvider`, `FCMPushProvider`, `HuaweiPushProvider`, `XiaomiPushProvider`, `JPushProvider`, plus canonical payload builder `PushPayloadFields` |
+| `DeviceTokenService` & `PushScheduledTasks` | `postman/service/impl` & `task` | Manages device tokens and Android OEM `vendor` tags, cross-account unbinding on device switch, 6-hour throttled active TTL renewal, and 6-hourly Cluster-compatible `SCAN` + `200`-key `multiGet` cleanup |
+| `PushProvider` implementations | `postman/provider` | `ApnsPushProvider`, `FcmPushProvider`, `HuaweiPushProvider`, `XiaomiPushProvider`, `JPushProvider`, plus canonical payload builder `PushPayloadFields` |
 | `PostManDiagnosticsProvider` | `postman/ops` | Read-only diagnostics listing masked device tokens, platform IDs, and OEM vendor tags for a user |
 
 ```mermaid
@@ -46,7 +46,7 @@ classDiagram
         -findUsersRoutes(userIds)
         -dispatchPush(event)
     }
-    class MessagePushServiceImpl {
+    class MessagePushService {
         +pushOffline(event) PushResult
         +cancelPending(serverMsgId, userId)
         +recordDeliveryState(serverMsgId, userId, state)
@@ -73,7 +73,7 @@ classDiagram
         -dispatchAcrossProviders(userId, pushMessages, phase, results)
         -selectPushProvider(platform, vendor) PushProvider
     }
-    class DeviceTokenServiceImpl {
+    class DeviceTokenService {
         +saveDeviceToken(userId, platformId, token, vendor)
         +findUserDeviceTokenEntries(userId)
         +removeDeviceToken(userId, platformId)
@@ -86,22 +86,22 @@ classDiagram
         +supportsPlatform(platformType) boolean
         +isAvailable() boolean
     }
-    class APNsPushProvider
-    class FCMPushProvider
+    class ApnsPushProvider
+    class FcmPushProvider
     class HuaweiPushProvider
     class XiaomiPushProvider
     class JPushProvider
 
-    OfflinePushEventListener --> MessagePushServiceImpl : Concurrent batch orchestration
-    MessagePushServiceImpl --> PushStateStore : Lease claim & fenced commit
-    MessagePushServiceImpl --> PushDecisionService : Eligibility decision
-    MessagePushServiceImpl --> OfflinePushServiceImpl : Dispatch & late callback
+    OfflinePushEventListener --> MessagePushService : Concurrent batch orchestration
+    MessagePushService --> PushStateStore : Lease claim & fenced commit
+    MessagePushService --> PushDecisionService : Eligibility decision
+    MessagePushService --> OfflinePushServiceImpl : Dispatch & late callback
     RedisPushStateStore ..|> PushStateStore
-    OfflinePushServiceImpl --> DeviceTokenServiceImpl : Lookup & dead-token eviction
+    OfflinePushServiceImpl --> DeviceTokenService : Lookup & dead-token eviction
     OfflinePushServiceImpl --> PushStateStore : Daily quota reserve & release
     OfflinePushServiceImpl --> PushProvider : Bulkhead-isolated vendor calls
-    APNsPushProvider ..|> PushProvider
-    FCMPushProvider ..|> PushProvider
+    ApnsPushProvider ..|> PushProvider
+    FcmPushProvider ..|> PushProvider
     HuaweiPushProvider ..|> PushProvider
     XiaomiPushProvider ..|> PushProvider
     JPushProvider ..|> PushProvider
@@ -120,7 +120,7 @@ sequenceDiagram
     participant L as OfflinePushEventListener
     participant OR as Redis (OnlineRouteService)
     participant BP as offlinePushBatchExecutor
-    participant MPS as MessagePushServiceImpl
+    participant MPS as MessagePushService
     participant ST as RedisPushStateStore (Lua)
     participant OPS as OfflinePushServiceImpl (offlinePushExecutor)
     participant VP as PushProvider (Per-Vendor Semaphore)
@@ -217,8 +217,8 @@ stateDiagram-v2
 flowchart LR
     K["Kafka push-offline\n(default 3 / cluster 8 concurrency)"] --> BPOOL["offlinePushBatchExecutor\n(64~128 threads, queue 1024, AbortPolicy)\nBatch item orchestration"]
     BPOOL --> VPOOL["offlinePushExecutor\n(64~128 threads, queue 512, AbortPolicy)\nPer-user / multi-device dispatch"]
-    VPOOL --> S1["Semaphore(64)\nAPNs bulkhead"] --> P1["APNsPushProvider"]
-    VPOOL --> S2["Semaphore(64)\nFCM bulkhead"] --> P2["FCMPushProvider"]
+    VPOOL --> S1["Semaphore(64)\nAPNs bulkhead"] --> P1["ApnsPushProvider"]
+    VPOOL --> S2["Semaphore(64)\nFCM bulkhead"] --> P2["FcmPushProvider"]
     VPOOL --> S3["Semaphore(64)\nHuawei bulkhead"] --> P3["HuaweiPushProvider"]
     VPOOL --> S4["Semaphore(64)\nXiaomi bulkhead"] --> P4["XiaomiPushProvider"]
     VPOOL --> S5["Semaphore(64)\nJPush bulkhead"] --> P5["JPushProvider"]
@@ -247,19 +247,19 @@ flowchart LR
 
 | Vendor | Implementation | Platform | Transport & Timeouts | Retryable / Ambiguous Rules | Auto-Evict Invalid Token Triggers |
 | --- | --- | --- | --- | --- | --- |
-| **APNs** | `APNsPushProvider` | iOS | Pushy HTTP/2 pool (default `concurrent-connections=16`, min 4), `5s` send wait, explicit `close().get(5s)` on shutdown | Retryable: `TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`;<br/>Timeout / Execution / Interrupt → `AMBIGUOUS` | `BadDeviceToken`, `Unregistered`, `DeviceTokenNotForTopic` |
-| **FCM** | `FCMPushProvider` | Android | Firebase Admin SDK with explicit `connectTimeout=5s`, `readTimeout=8s` | Retryable: `INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / null code;<br/>`SocketTimeoutException` / `TimeoutException` → `AMBIGUOUS` | `UNREGISTERED` |
+| **APNs** | `ApnsPushProvider` | iOS | Pushy HTTP/2 pool (default `concurrent-connections=16`, min 4), `5s` send wait, explicit `close().get(5s)` on shutdown | Retryable: `TooManyRequests` / `InternalServerError` / `ServiceUnavailable` / `Shutdown` / `ExpiredProviderToken`;<br/>Timeout / Execution / Interrupt → `AMBIGUOUS` | `BadDeviceToken`, `Unregistered`, `DeviceTokenNotForTopic` |
+| **FCM** | `FcmPushProvider` | Android | Firebase Admin SDK with explicit `connectTimeout=5s`, `readTimeout=8s` | Retryable: `INTERNAL` / `UNAVAILABLE` / `QUOTA_EXCEEDED` / null code;<br/>`SocketTimeoutException` / `TimeoutException` → `AMBIGUOUS` | `UNREGISTERED` |
 | **Huawei Push Kit** | `HuaweiPushProvider` | Android (OEM) | OAuth2 `client_credentials` refreshed 5 minutes before expiry; `80200003` invalidates via locked CAS (`invalidateAccessTokenIfMatches`) | Retryable: `81000001`, `82000005`, `80200003`; read timeout → `AMBIGUOUS` | `80300007` |
 | **Xiaomi Push** | `XiaomiPushProvider` | Android (OEM) | Flattened `extra.<key>` form fields; per-message `notify_id = floorMod(messageID.hashCode(), 100_000)` prevents notification slot overwrite | Retryable: `20302`, `66001`; read timeout → `AMBIGUOUS` | `20301` (classified terminal to trigger eviction) |
 | **JPush** | `JPushProvider` | iOS / Android | Explicit `connectTimeout=3s`, `readTimeout=5s`, `maxRetryTimes=0` | HTTP `>=500` / `429` or code `2002` retryable; `APIConnectionException.isReadTimedout()` → `AMBIGUOUS` | `1011` |
 
-When any vendor returns the invalid-token markers above, `OfflinePushServiceImpl` immediately calls `DeviceTokenServiceImpl.removeDeviceToken` to stop repeated failing calls.
+When any vendor returns the invalid-token markers above, `OfflinePushServiceImpl` immediately calls `DeviceTokenService.removeDeviceToken` to stop repeated failing calls.
 
 ---
 
 ## 6. Device-Token Lifecycle Management
 
-`DeviceTokenServiceImpl` maintains a three-key Redis index covering registration/re-binding, throttled active renewal, dead-token eviction, and scheduled expiration cleanup:
+`DeviceTokenService` maintains a three-key Redis index covering registration/re-binding, throttled active renewal, dead-token eviction, and scheduled expiration cleanup:
 
 | Redis Key | Type | TTL | Contents & Purpose |
 | --- | --- | --- | --- |

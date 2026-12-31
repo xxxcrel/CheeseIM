@@ -12,7 +12,7 @@ import com.cheeseocean.im.common.core.queue.BatchMessageProcessingException;
 import com.cheeseocean.im.common.core.queue.annotation.QueueListener;
 import com.cheeseocean.im.common.core.store.route.OnlineRouteService;
 import com.cheeseocean.im.postman.entity.PushResult;
-import com.cheeseocean.im.postman.service.impl.MessagePushServiceImpl;
+import com.cheeseocean.im.postman.service.MessagePushService;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -40,7 +40,7 @@ import java.util.concurrent.Executor;
 @Component
 public class OfflinePushEventListener {
 
-    private final MessagePushServiceImpl messagePushService;
+    private final MessagePushService messagePushService;
     private final OnlineRouteService onlineRouteService;
     private final Executor offlinePushExecutor;
 
@@ -48,7 +48,7 @@ public class OfflinePushEventListener {
     private OnlineRouteQueryService onlineRouteQueryService;
 
     public OfflinePushEventListener(
-            MessagePushServiceImpl messagePushService,
+            MessagePushService messagePushService,
             ObjectProvider<OnlineRouteService> onlineRouteServiceProvider,
             @Qualifier("offlinePushBatchExecutor") ObjectProvider<Executor> offlinePushExecutorProvider) {
         this.messagePushService = messagePushService;
@@ -240,7 +240,7 @@ public class OfflinePushEventListener {
     }
 
     private void dispatchPush(OfflinePushEvent event) {
-        // 委派 MessagePushServiceImpl 串联租约抢占与 ownerToken 围栏、频控/抑制决策、多厂商分发及回执状态推进。
+        // 委派 MessagePushService 串联租约抢占与 ownerToken 围栏、频控/抑制决策、多厂商分发及回执状态推进。
         PushResult result = messagePushService.pushOffline(event);
         if (result == null || result.isSuccess() || result.isSuppressed()) {
             return;

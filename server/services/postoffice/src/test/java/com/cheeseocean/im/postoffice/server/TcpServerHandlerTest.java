@@ -3,7 +3,7 @@ package com.cheeseocean.im.postoffice.server;
 import com.cheeseocean.im.common.api.enums.CommandType;
 import com.cheeseocean.im.common.api.enums.ConnectionState;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
@@ -44,7 +44,7 @@ class TcpServerHandlerTest {
         BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
         ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
         when(executor.submit(any(Channel.class), task.capture())).thenReturn(true);
-        TcpServerHandler serverHandler = new TcpServerHandler(manager, factory, executor, new ServerProperties());
+        TcpServerHandler serverHandler = new TcpServerHandler(manager, factory, executor, new PostOfficeProperties());
         ClientEnvelope envelope = new ClientEnvelope();
         envelope.setCommand(CommandType.CHAT_SEND);
         envelope.setRequestId("tcp-1");

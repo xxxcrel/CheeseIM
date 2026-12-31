@@ -5,7 +5,7 @@ import com.cheeseocean.im.common.api.enums.ErrorCode;
 import com.cheeseocean.im.common.api.protocol.ClientEnvelope;
 import com.cheeseocean.im.common.api.protocol.proto.ProtoAuthRequest;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.handler.AuthMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -60,7 +60,7 @@ class AuthAdmissionLimiterTest {
     @Test
     void runtimeAuthRateLimitUpdatesShouldTakeEffectImmediately() {
         AtomicLong clock = new AtomicLong(1_000_000_000L);
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getConnection().setAuthRateLimitPerSecond(10);
         properties.getConnection().setAuthRateLimitBurst(5);
         AuthAdmissionLimiter limiter = AuthAdmissionLimiter.withClock(properties, clock::get);
@@ -147,7 +147,7 @@ class AuthAdmissionLimiterTest {
     }
 
     private static AuthAdmissionLimiter limiter(int ratePerSecond, int burst, java.util.function.LongSupplier clock) {
-        ServerProperties properties = new ServerProperties();
+        PostOfficeProperties properties = new PostOfficeProperties();
         properties.getConnection().setAuthRateLimitPerSecond(ratePerSecond);
         properties.getConnection().setAuthRateLimitBurst(burst);
         return AuthAdmissionLimiter.withClock(properties, clock);

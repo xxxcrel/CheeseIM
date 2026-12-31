@@ -9,7 +9,7 @@ import com.cheeseocean.im.common.api.permission.GroupMessageSendPermissionServic
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionRequest;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionResult;
 import com.cheeseocean.im.common.api.permission.MessageSendPermissionService;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Constructor;
@@ -67,7 +67,7 @@ class P007GatewayGroupPermissionCacheTest {
         when(remote.check(argThat(req -> req != null && List.of("A", "B").equals(req.getSenderIds()))))
                 .thenReturn(v11Full);
 
-        ServerProperties.SendPermissionCacheConfig config = new ServerProperties.SendPermissionCacheConfig();
+        PostOfficeProperties.SendPermissionCacheConfig config = new PostOfficeProperties.SendPermissionCacheConfig();
         config.setEnabled(true);
         config.setTtlMs(5_000L);
         config.setMaxEntries(1_000);
@@ -102,7 +102,7 @@ class P007GatewayGroupPermissionCacheTest {
                 GroupMessageSendPermissionDecision.of("A", GroupSendPermissionCode.ALLOWED, 0L)));
         when(groupRemote.check(any())).thenReturn(groupAllowed);
 
-        ServerProperties.SendPermissionCacheConfig config = new ServerProperties.SendPermissionCacheConfig();
+        PostOfficeProperties.SendPermissionCacheConfig config = new PostOfficeProperties.SendPermissionCacheConfig();
         config.setEnabled(true);
         config.setTtlMs(5_000L);
         config.setMaxEntries(1_000);
@@ -156,11 +156,11 @@ class P007GatewayGroupPermissionCacheTest {
 
     private static GroupMessageSendPermissionService newGroupProxy(
             GroupMessageSendPermissionService remote,
-            ServerProperties.SendPermissionCacheConfig config) throws Exception {
+            PostOfficeProperties.SendPermissionCacheConfig config) throws Exception {
         Class<?> proxyClass = Class.forName(
                 "com.cheeseocean.im.postoffice.handler.GatewayMessageSender$ShortTtlGroupChatPermissionProxy");
         Constructor<?> ctor = proxyClass.getDeclaredConstructor(
-                Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
+                Supplier.class, PostOfficeProperties.SendPermissionCacheConfig.class);
         ctor.setAccessible(true);
         return (GroupMessageSendPermissionService) ctor.newInstance(
                 (Supplier<GroupMessageSendPermissionService>) () -> remote, config);
@@ -168,11 +168,11 @@ class P007GatewayGroupPermissionCacheTest {
 
     private static MessageSendPermissionService newSingleProxy(
             MessageSendPermissionService remote,
-            ServerProperties.SendPermissionCacheConfig config) throws Exception {
+            PostOfficeProperties.SendPermissionCacheConfig config) throws Exception {
         Class<?> proxyClass = Class.forName(
                 "com.cheeseocean.im.postoffice.handler.GatewayMessageSender$ShortTtlSingleChatPermissionProxy");
         Constructor<?> ctor = proxyClass.getDeclaredConstructor(
-                Supplier.class, ServerProperties.SendPermissionCacheConfig.class);
+                Supplier.class, PostOfficeProperties.SendPermissionCacheConfig.class);
         ctor.setAccessible(true);
         return (MessageSendPermissionService) ctor.newInstance(
                 (Supplier<MessageSendPermissionService>) () -> remote, config);

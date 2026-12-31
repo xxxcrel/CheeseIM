@@ -16,8 +16,6 @@ import com.cheeseocean.im.postman.entity.PushMessage;
 import com.cheeseocean.im.postman.listener.OfflinePushDeliveryException;
 import com.cheeseocean.im.postman.listener.OfflinePushEventListener;
 import com.cheeseocean.im.postman.provider.PushProvider;
-import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
-import com.cheeseocean.im.postman.service.impl.MessagePushServiceImpl;
 import com.cheeseocean.im.postman.service.impl.OfflinePushServiceImpl;
 import com.cheeseocean.im.postman.state.PushStateStore;
 import org.junit.jupiter.api.Test;
@@ -409,7 +407,7 @@ class OfflinePushRecoveryTest {
         final LeaseInMemoryPushStateStore    store;
         final Map<String, List<RouteSnapshot>> onlineRoutes;
         final Map<Object, Object>            userPushConfig;
-        final MessagePushServiceImpl         messagePushService;
+        final MessagePushService         messagePushService;
         final OfflinePushEventListener       listener;
 
         private TestHarness(
@@ -417,7 +415,7 @@ class OfflinePushRecoveryTest {
                 LeaseInMemoryPushStateStore store,
                 Map<String, List<RouteSnapshot>> onlineRoutes,
                 Map<Object, Object> userPushConfig,
-                MessagePushServiceImpl messagePushService,
+                MessagePushService messagePushService,
                 OfflinePushEventListener listener) {
             this.nowMillis = nowMillis;
             this.store = store;
@@ -440,7 +438,7 @@ class OfflinePushRecoveryTest {
             AtomicLong nowMillis = new AtomicLong(1_700_000_000_000L);
             LeaseInMemoryPushStateStore store = new LeaseInMemoryPushStateStore(nowMillis, leaseMillis, maxAttempts);
 
-            DeviceTokenServiceImpl deviceTokenService = mock(DeviceTokenServiceImpl.class);
+            DeviceTokenService deviceTokenService = mock(DeviceTokenService.class);
             when(deviceTokenService.getUserDeviceTokens(anyString()))
                     .thenReturn(Map.of(PlatformType.IOS.getCode(), "ios-token-1234567890"));
 
@@ -485,7 +483,7 @@ class OfflinePushRecoveryTest {
                     executor,
                     10,
                     batchTimeoutMillis);
-            MessagePushServiceImpl messagePushService = new MessagePushServiceImpl(
+            MessagePushService messagePushService = new MessagePushService(
                     offlinePushService,
                     new PushDecisionService(),
                     store);

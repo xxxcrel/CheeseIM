@@ -33,7 +33,7 @@ description: 用户关系、会话可见性、版本同步与账号回执。
 | `ConversationPermissionServiceImpl` | 会话访问权限唯一提供者：零正授权缓存、实时 fail-closed 校验 `s:/n:` 归属与 `g:/ng:` 当前群成员及 `group_member_epoch` 可见区间 |
 | `MessageSendPermissionServiceImpl` / `GroupMessageSendPermissionServiceImpl` | 发送权限聚合：单聊进程内聚合黑名单与接收选项；群聊基于 L1 + single-flight + L2 版本化缓存批量校验群状态、成员资格、禁言与群扩散类型 |
 | `GroupMembershipCommandServiceImpl` / `GroupMembershipQueryServiceImpl` | 群生命周期与版本化成员统一写/读入口；同事务维护成员、`group_member_epoch`、`membershipVersion` 与普通群初始视图，超阈值自动升格 `SUPER_GROUP` |
-| `FriendRelationServiceImpl` / `UserServiceImpl` / `UserSecurityServiceImpl` | 双向好友写扩散、单向黑名单、用户资料/全局接收选项与账号封禁/撤销水位维护 |
+| `FriendRelationServiceImpl` / `UserInfoServiceImpl` / `UserSecurityServiceImpl` | 双向好友写扩散、单向黑名单、用户资料/全局接收选项与账号封禁/撤销水位维护 |
 | `PostBookDiagnosticsProvider` | 只读诊断提供者，返回用户安全水位（封禁态、`tokenVersion`、`revokedBeforeMs`），零明文泄漏 |
 
 ```mermaid

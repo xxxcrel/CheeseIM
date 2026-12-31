@@ -5,7 +5,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.common.api.exception.BusinessException;
 import com.cheeseocean.im.common.core.auth.ImTokenAuthenticator;
 import com.cheeseocean.im.common.core.auth.ImTokenPrincipal;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
@@ -24,7 +24,7 @@ public class ConnectionSessionGuard {
     private final long validationIntervalMillis;
 
     public ConnectionSessionGuard(
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             ObjectProvider<ImTokenAuthenticator> imTokenAuthenticatorProvider) {
         this.imTokenAuthenticator = imTokenAuthenticatorProvider == null
                 ? null

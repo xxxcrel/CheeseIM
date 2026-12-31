@@ -16,7 +16,7 @@ import com.cheeseocean.im.common.core.logging.SafeLogSanitizer;
 import com.cheeseocean.im.common.core.objectstorage.ObjectStorageException;
 import com.cheeseocean.im.common.core.objectstorage.token.AttachmentTokenSigner;
 import com.cheeseocean.im.common.core.util.MediaContentPreviewUtil;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionSessionGuard;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -43,14 +43,14 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
     private static final Logger log = CommonLoggers.POSTOFFICE;
 
     private final ConnectionSessionGuard connectionSessionGuard;
-    private final ServerProperties.MessageLimitsConfig messageLimits;
+    private final PostOfficeProperties.MessageLimitsConfig messageLimits;
     private final GatewayMessageSender gatewayMessageSender;
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MeterRegistry meterRegistry;
 
     public ChatSendMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             GatewayMessageSender gatewayMessageSender,
             ObjectProvider<AttachmentTokenSigner> attachmentTokenSignerProvider,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {

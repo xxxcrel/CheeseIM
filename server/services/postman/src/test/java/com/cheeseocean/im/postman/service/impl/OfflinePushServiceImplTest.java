@@ -5,6 +5,7 @@ import com.cheeseocean.im.common.api.enums.PlatformType;
 import com.cheeseocean.im.postman.entity.OfflinePushResult;
 import com.cheeseocean.im.postman.entity.PushMessage;
 import com.cheeseocean.im.postman.provider.PushProvider;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
 import com.cheeseocean.im.postman.state.PushStateStore;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -92,7 +93,7 @@ class OfflinePushServiceImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void vendorDispatchShouldRecordLowCardinalityMicrometerSuccessAndRetryableMetrics() {
-        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService tokenService = mock(DeviceTokenService.class);
         when(tokenService.getUserDeviceTokens("user-1"))
                 .thenReturn(Map.of(PlatformType.ANDROID.getCode(), "fcm-token"));
 
@@ -139,9 +140,9 @@ class OfflinePushServiceImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void vendorRoutingShouldMatchTaggedAndroidOemProviderOverDefault() {
-        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService tokenService = mock(DeviceTokenService.class);
         when(tokenService.getUserDeviceTokenEntries("user-hw"))
-                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                .thenReturn(List.of(new DeviceTokenService.DeviceTokenEntry(
                         PlatformType.ANDROID.getCode(), "hw-tok", "Huawei")));
 
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
@@ -189,15 +190,15 @@ class OfflinePushServiceImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void vendorBulkheadShouldRejectSaturatedVendorWithoutBlockingHealthyVendor() throws Exception {
-        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService tokenService = mock(DeviceTokenService.class);
         when(tokenService.getUserDeviceTokenEntries("u-slow-1"))
-                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                .thenReturn(List.of(new DeviceTokenService.DeviceTokenEntry(
                         PlatformType.ANDROID.getCode(), "tok-1", "SlowVendor")));
         when(tokenService.getUserDeviceTokenEntries("u-slow-2"))
-                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                .thenReturn(List.of(new DeviceTokenService.DeviceTokenEntry(
                         PlatformType.ANDROID.getCode(), "tok-2", "SlowVendor")));
         when(tokenService.getUserDeviceTokenEntries("u-fast"))
-                .thenReturn(List.of(new DeviceTokenServiceImpl.DeviceTokenEntry(
+                .thenReturn(List.of(new DeviceTokenService.DeviceTokenEntry(
                         PlatformType.IOS.getCode(), "tok-3", "APNs")));
 
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
@@ -264,11 +265,11 @@ class OfflinePushServiceImplTest {
     @Test
     @SuppressWarnings("unchecked")
     void multiDeviceUserShouldDispatchAllDevicesAndEvictInvalidSecondaryToken() {
-        DeviceTokenServiceImpl tokenService = mock(DeviceTokenServiceImpl.class);
+        DeviceTokenService tokenService = mock(DeviceTokenService.class);
         when(tokenService.findUserDeviceTokenEntries("user-multi"))
                 .thenReturn(Optional.of(List.of(
-                        new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.IOS.getCode(), "ios-tok", "APNs"),
-                        new DeviceTokenServiceImpl.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "mi-dead-tok", "Xiaomi"))));
+                        new DeviceTokenService.DeviceTokenEntry(PlatformType.IOS.getCode(), "ios-tok", "APNs"),
+                        new DeviceTokenService.DeviceTokenEntry(PlatformType.ANDROID.getCode(), "mi-dead-tok", "Xiaomi"))));
 
         StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
         HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
@@ -318,7 +319,7 @@ class OfflinePushServiceImplTest {
     private OfflinePushServiceImpl service(Executor executor, long timeoutMillis) {
         return new OfflinePushServiceImpl(
                 List.of(),
-                mock(DeviceTokenServiceImpl.class),
+                mock(DeviceTokenService.class),
                 mock(StringRedisTemplate.class),
                 mock(PushStateStore.class),
                 executor,

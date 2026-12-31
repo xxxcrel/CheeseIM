@@ -86,7 +86,7 @@ classDiagram
         +ConversationFacade + ConversationDisplayEnricher
         +GroupFacade / FriendFacade / MediaFacade / UserFacade
     }
-    class ApiServerConsumerConfiguration {
+    class ConsumerConfiguration {
         <<15 Primary ReferenceBeans>>
         +all retries=0
         +read/control actives=100, security actives=50
@@ -102,7 +102,7 @@ classDiagram
     ApiUserRateLimitInterceptor --> RedisFixedWindowRateLimiter : Per-user fixed-window limiter
     ApiIdempotencyInterceptor --> AccessTokenSessionResolver : Reuse SessionPrincipal
     Controllers --> Facades : Validation & routing
-    Facades --> ApiServerConsumerConfiguration : Dubbo RPC (retries=0)
+    Facades --> ConsumerConfiguration : Dubbo RPC (retries=0)
     Controllers ..> ApiExceptionHandler : Unified safe error output
 ```
 
@@ -227,7 +227,7 @@ flowchart TD
 
 ### 5.3 Fifteen Zero-Retry Shared Dubbo Consumers
 
-`ApiServerConsumerConfiguration` declares one `@Primary` `ReferenceBean` (`check = false`) for each of the 15 `common-api` contracts:
+`ConsumerConfiguration` declares one `@Primary` `ReferenceBean` (`check = false`) for each of the 15 `common-api` contracts:
 
 - **Universal `retries = 0`**: Eliminates 3x timeout retry storms from saturating Tomcat's `200` worker threads during reconnect spikes.
 - **Client-side `actives` bulkheads**: High-fanout read/control contracts configure `actives = 100` (`UserSecurityService` uses `actives = 50`) to isolate slow dependencies at the caller boundary.

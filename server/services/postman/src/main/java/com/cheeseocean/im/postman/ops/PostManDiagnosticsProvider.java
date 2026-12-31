@@ -1,7 +1,7 @@
 package com.cheeseocean.im.postman.ops;
 
 import com.cheeseocean.im.common.core.ops.OpsDiagnosticsProvider;
-import com.cheeseocean.im.postman.service.impl.DeviceTokenServiceImpl;
+import com.cheeseocean.im.postman.service.DeviceTokenService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
@@ -18,9 +18,9 @@ import java.util.Map;
 @Component
 public class PostManDiagnosticsProvider implements OpsDiagnosticsProvider {
 
-    private final DeviceTokenServiceImpl deviceTokenService;
+    private final DeviceTokenService deviceTokenService;
 
-    public PostManDiagnosticsProvider(ObjectProvider<DeviceTokenServiceImpl> deviceTokenServiceProvider) {
+    public PostManDiagnosticsProvider(ObjectProvider<DeviceTokenService> deviceTokenServiceProvider) {
         this.deviceTokenService = deviceTokenServiceProvider.getIfAvailable();
     }
 
@@ -29,9 +29,9 @@ public class PostManDiagnosticsProvider implements OpsDiagnosticsProvider {
         if (deviceTokenService == null) {
             return Map.of();
         }
-        List<DeviceTokenServiceImpl.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userId);
+        List<DeviceTokenService.DeviceTokenEntry> entries = deviceTokenService.getUserDeviceTokenEntries(userId);
         List<Map<String, Object>> views = new ArrayList<>(entries.size());
-        for (DeviceTokenServiceImpl.DeviceTokenEntry entry : entries) {
+        for (DeviceTokenService.DeviceTokenEntry entry : entries) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("platformId", entry.platformId());
             item.put("vendor", entry.vendor());

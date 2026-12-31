@@ -42,12 +42,12 @@ class ZeroMongoStorageWiringTest {
             "org.springframework.boot.webmvc.autoconfigure.WebMvcAutoConfiguration",
             "org.apache.dubbo.spring.boot.autoconfigure.DubboAutoConfiguration",
             "org.apache.dubbo.spring.boot.autoconfigure.DubboRelaxedBinding2AutoConfiguration",
-            "com.cheeseocean.im.infra.state.config.StateStoreAutoConfigurer",
+            "com.cheeseocean.im.infra.state.config.StateStoreAutoConfiguration",
             "com.cheeseocean.im.infra.state.config.IdempotencyStoreAutoConfiguration",
             "com.cheeseocean.im.infra.state.config.ImTokenAuthAutoConfiguration",
-            "com.cheeseocean.im.infra.state.cache.config.CacheAutoConfigurer",
-            "com.cheeseocean.im.infra.queue.kafka.KafkaQueueConfiguration",
-            "com.cheeseocean.im.infra.queue.kafka.KafkaTopicConfiguration",
+            "com.cheeseocean.im.infra.state.cache.config.CacheAutoConfiguration",
+            "com.cheeseocean.im.infra.queue.kafka.KafkaQueueAutoConfiguration",
+            "com.cheeseocean.im.infra.queue.kafka.KafkaTopicAutoConfiguration",
             "com.cheeseocean.im.infra.queue.config.QueueInfrastructureAutoConfiguration"
     );
 

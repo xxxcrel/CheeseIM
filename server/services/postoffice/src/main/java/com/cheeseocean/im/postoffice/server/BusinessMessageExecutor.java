@@ -2,7 +2,7 @@ package com.cheeseocean.im.postoffice.server;
 
 import com.cheeseocean.im.common.core.concurrent.DaemonThreadFactory;
 import com.cheeseocean.im.common.core.metrics.ImMetrics;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import io.netty.channel.Channel;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
@@ -32,8 +32,8 @@ public class BusinessMessageExecutor {
     private final ThreadPoolExecutor authExecutor;
     private final int authCapacity;
 
-    public BusinessMessageExecutor(ServerProperties serverProperties) {
-        ServerProperties.BusinessConfig businessConfig = serverProperties.getBusiness();
+    public BusinessMessageExecutor(PostOfficeProperties serverProperties) {
+        PostOfficeProperties.BusinessConfig businessConfig = serverProperties.getBusiness();
         int shardCount = businessConfig.getActualThreads();
         int queueCapacity = Math.max(1, businessConfig.getQueueCapacity());
         int queueCapacityPerShard = Math.max(1, (queueCapacity + shardCount - 1) / shardCount);

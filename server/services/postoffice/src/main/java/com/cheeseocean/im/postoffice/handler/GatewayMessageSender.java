@@ -18,7 +18,7 @@ import com.cheeseocean.im.common.core.queue.QueueAdapter;
 import com.cheeseocean.im.common.core.send.IngressMessagePublisher;
 import com.cheeseocean.im.common.core.send.MessageContentFilter;
 import com.cheeseocean.im.common.core.send.MessageSendPipeline;
-import com.cheeseocean.im.postoffice.config.ServerProperties;
+import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import jakarta.annotation.PreDestroy;
 import org.apache.dubbo.config.annotation.DubboReference;
 import org.springframework.beans.factory.ObjectProvider;
@@ -59,10 +59,10 @@ public class GatewayMessageSender {
 
     public GatewayMessageSender(
             QueueAdapter queueAdapter,
-            ServerProperties serverProperties,
+            PostOfficeProperties serverProperties,
             ObjectProvider<MessageContentFilter> messageContentFilterProvider,
             ObjectProvider<OpsEmergencyGuard> emergencyGuardProvider) {
-        ServerProperties.SendPermissionCacheConfig cacheConfig = serverProperties == null
+        PostOfficeProperties.SendPermissionCacheConfig cacheConfig = serverProperties == null
                 ? null
                 : serverProperties.getSendPermissionCache();
         MessageSendPermissionService cachedPermissionProxy = new ShortTtlSingleChatPermissionProxy(
@@ -93,9 +93,9 @@ public class GatewayMessageSender {
         prepareExecutor.shutdown();
     }
 
-    private static ThreadPoolExecutor createPreparePool(ServerProperties serverProperties) {
-        ServerProperties.BusinessConfig business = serverProperties == null
-                ? new ServerProperties.BusinessConfig()
+    private static ThreadPoolExecutor createPreparePool(PostOfficeProperties serverProperties) {
+        PostOfficeProperties.BusinessConfig business = serverProperties == null
+                ? new PostOfficeProperties.BusinessConfig()
                 : serverProperties.getBusiness();
         int threads = business.getActualSendPrepareThreads();
         int capacity = Math.max(1000, business.getSendPrepareQueueCapacity());
@@ -115,14 +115,14 @@ public class GatewayMessageSender {
     private static final class ShortTtlSingleChatPermissionProxy implements MessageSendPermissionService {
 
         private final Supplier<MessageSendPermissionService> delegateSupplier;
-        private final ServerProperties.SendPermissionCacheConfig config;
+        private final PostOfficeProperties.SendPermissionCacheConfig config;
         private final BoundedLocalCache<String, MessageSendPermissionResult> cache;
         private final ConcurrentHashMap<String, CompletableFuture<MessageSendPermissionResult>> inFlight =
                 new ConcurrentHashMap<>();
 
         private ShortTtlSingleChatPermissionProxy(
                 Supplier<MessageSendPermissionService> delegateSupplier,
-                ServerProperties.SendPermissionCacheConfig config) {
+                PostOfficeProperties.SendPermissionCacheConfig config) {
             this.delegateSupplier = delegateSupplier;
             this.config = config;
             int maxEntries = config != null && config.getMaxEntries() > 0 ? config.getMaxEntries() : 100_000;
@@ -185,12 +185,12 @@ public class GatewayMessageSender {
     private static final class ShortTtlGroupChatPermissionProxy implements GroupMessageSendPermissionService {
 
         private final Supplier<GroupMessageSendPermissionService> delegateSupplier;
-        private final ServerProperties.SendPermissionCacheConfig config;
+        private final PostOfficeProperties.SendPermissionCacheConfig config;
         private final BoundedLocalCache<String, CachedGroupPermission> cache;
 
         private ShortTtlGroupChatPermissionProxy(
                 Supplier<GroupMessageSendPermissionService> delegateSupplier,
-                ServerProperties.SendPermissionCacheConfig config) {
+                PostOfficeProperties.SendPermissionCacheConfig config) {
             this.delegateSupplier = delegateSupplier;
             this.config = config;
             int maxEntries = config != null && config.getMaxEntries() > 0 ? config.getMaxEntries() : 100_000;
@@ -320,11 +320,11 @@ public class GatewayMessageSender {
         }
     }
 
-    private static boolean isCacheDisabled(ServerProperties.SendPermissionCacheConfig config) {
+    private static boolean isCacheDisabled(PostOfficeProperties.SendPermissionCacheConfig config) {
         return config == null || !config.isEnabled() || config.getTtlMs() <= 0L || config.getMaxEntries() <= 0;
     }
 
-    private static long activeTtlMillis(ServerProperties.SendPermissionCacheConfig config) {
+    private static long activeTtlMillis(PostOfficeProperties.SendPermissionCacheConfig config) {
         return isCacheDisabled(config) ? 0L : config.getTtlMs();
     }
 
