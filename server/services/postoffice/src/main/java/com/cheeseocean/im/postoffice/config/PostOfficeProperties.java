@@ -75,6 +75,8 @@ public class PostOfficeProperties {
         private int maxDefaultBytes = 32768;
         /** 单连接允许同时在途的异步 CHAT_SEND 上限，防止慢下游时单连接无限积压内存；<=0 表示不限制。 */
         private int maxInflightSendsPerConn = 16;
+        /** 单连接允许同时在途的异步状态回执（CHAT_DELIVERY / CHAT_READ）上限；<=0 表示不限制。 */
+        private int maxInflightStatusPerConn = 32;
     }
 
     /** 长连接命令处理线程池配置，独立于 Netty EventLoop。 */
@@ -100,6 +102,18 @@ public class PostOfficeProperties {
         private int sendCompletionThreads = 0;
         /** 异步 CHAT_SEND 回调线程池队列容量。 */
         private int sendCompletionQueueCapacity = 50000;
+        /** 是否启用网关侧 CHAT_DELIVERY / CHAT_READ 异步微批聚合。 */
+        private boolean statusBatchEnabled = true;
+        /** 状态回执单批最大聚合条数。 */
+        private int statusBatchSize = 256;
+        /** 状态回执聚拢等待窗口（毫秒）。 */
+        private long statusBatchLingerMs = 8L;
+        /** 单类型状态回执有界聚合队列容量。 */
+        private int statusBatchQueueCapacity = 8_000;
+        /** 单类型状态回执最大并发在途批量 RPC 数。 */
+        private int statusBatchMaxInflight = 16;
+        /** 状态回执在聚合队列中的最大允许等待时长（毫秒）；<=0 表示不启用超时保护。 */
+        private long statusBatchMaxWaitMs = 1_500L;
 
         public int getActualThreads() {
             return threads <= 0

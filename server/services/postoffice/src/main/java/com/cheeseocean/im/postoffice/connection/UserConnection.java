@@ -28,6 +28,8 @@ public class UserConnection implements Serializable {
     private final AtomicLong recvMsgCount = new AtomicLong(0);
     /** 当前在途异步 CHAT_SEND 计数，用于单连接背压限流。 */
     private final AtomicInteger inflightSends = new AtomicInteger(0);
+    /** 当前在途异步状态回执（CHAT_DELIVERY / CHAT_READ）计数，用于单连接背压限流。 */
+    private final AtomicInteger inflightStatuses = new AtomicInteger(0);
     /** 连接全局唯一标识。 */
     private String connectionId;
     /** 已认证归属用户 ID；未完成认证前为 null。 */
@@ -153,6 +155,33 @@ public class UserConnection implements Serializable {
 
     public int getInflightSendCount() {
         return inflightSends.get();
+    }
+
+    /**
+     * 尝试占用一个单连接在途状态回执名额；当 {@code limit <= 0} 时不限额。
+     */
+    public boolean tryAcquireInflightStatus(int limit) {
+        if (limit <= 0) {
+            inflightStatuses.incrementAndGet();
+            return true;
+        }
+        while (true) {
+            int current = inflightStatuses.get();
+            if (current >= limit) {
+                return false;
+            }
+            if (inflightStatuses.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    public void releaseInflightStatus() {
+        inflightStatuses.updateAndGet(current -> Math.max(0, current - 1));
+    }
+
+    public int getInflightStatusCount() {
+        return inflightStatuses.get();
     }
 
     public String getPlatformName() {

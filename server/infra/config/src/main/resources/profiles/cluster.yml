@@ -100,6 +100,12 @@ cheeseim:
       send-prepare-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_QUEUE_CAPACITY:8000}
       send-prepare-max-wait-ms: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_MAX_WAIT_MS:1500}
       send-completion-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_QUEUE_CAPACITY:50000}
+      status-batch-enabled: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_ENABLED:true}
+      status-batch-size: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_SIZE:256}
+      status-batch-linger-ms: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_LINGER_MS:8}
+      status-batch-queue-capacity: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_QUEUE_CAPACITY:8000}
+      status-batch-max-inflight: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_INFLIGHT:16}
+      status-batch-max-wait-ms: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_WAIT_MS:1500}
     login-lease:
       enforce: ${CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE:true}
     send-permission-cache:
@@ -108,6 +114,7 @@ cheeseim:
       max-entries: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_MAX_ENTRIES:100000}
     message-limits:
       max-inflight-sends-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_SENDS_PER_CONN:16}
+      max-inflight-status-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_STATUS_PER_CONN:32}
     direct-push:
       enabled: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_ENABLED:true}
       port: ${CHEESEIM_POSTOFFICE_DIRECT_PUSH_PORT:5149}

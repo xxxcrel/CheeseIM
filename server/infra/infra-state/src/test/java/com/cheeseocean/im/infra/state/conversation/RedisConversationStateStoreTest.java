@@ -3,9 +3,13 @@ package com.cheeseocean.im.infra.state.conversation;
 import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.conversation.ConversationStateStore;
 import io.lettuce.core.RedisFuture;
+import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisClusterConnection;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisScriptingCommands;
+import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -15,6 +19,8 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -26,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -151,6 +159,147 @@ class RedisConversationStateStoreTest {
         assertTrue(lua.contains("if not currentReadSeq then return {-1, 0, 0} end"));
         assertTrue(lua.contains("redis.call('HSET', stateKey, 'r', nextReadSeq)"));
         assertTrue(lua.contains("redis.call('EXPIRE', stateKey, ttlSeconds)"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getConversationPublishedBatchShouldFetchPubStateAndMaxSeqInSingleRttAndMergeSemantics() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        Map<String, String> kv = Map.of(
+                RedisKeys.convPublishedState("g:equal"), "100:4",
+                RedisKeys.convMaxSeq("g:equal"), "100",
+                RedisKeys.convPublishedState("g:stale"), "80:3",
+                RedisKeys.convMaxSeq("g:stale"), "95",
+                RedisKeys.convMaxSeq("s:u1:u2"), "42",
+                RedisKeys.convPublishedState("g:pubOnly"), "55:7"
+        );
+        when(async.get(any(byte[].class))).thenAnswer(inv -> {
+            byte[] keyBytes = inv.getArgument(0);
+            String key = new String(keyBytes, StandardCharsets.UTF_8);
+            String val = kv.get(key);
+            return wrapFuture(CompletableFuture.completedFuture(
+                    val == null ? null : val.getBytes(StandardCharsets.UTF_8)));
+        });
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L);
+        Map<String, ConversationStateStore.PublishedProgress> result = store.getConversationPublishedBatch(
+                Arrays.asList("g:equal", "g:stale", "s:u1:u2", "g:pubOnly", "g:missing", "g:equal", "  ", null));
+
+        assertEquals(Map.of(
+                "g:equal", new ConversationStateStore.PublishedProgress(100L, 4L),
+                "g:stale", new ConversationStateStore.PublishedProgress(95L, 0L),
+                "s:u1:u2", new ConversationStateStore.PublishedProgress(42L, 0L),
+                "g:pubOnly", new ConversationStateStore.PublishedProgress(55L, 7L)
+        ), result);
+        verify(redisTemplate, times(1)).execute(any(RedisCallback.class));
+        verify(async, times(10)).get(any(byte[].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void advanceReadSeqIfPresentBatchShouldHandleHotHitsColdMissesNullSlotsAndMixedElementTypes() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisClusterConnection clusterConn = mock(RedisClusterConnection.class);
+        RedisClusterAsyncCommands<byte[], byte[]> async = mock(RedisClusterAsyncCommands.class);
+        when(clusterConn.getNativeConnection()).thenReturn(async);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(clusterConn);
+        });
+
+        RedisFuture<Object> hotHit = wrapFuture(CompletableFuture.completedFuture(List.of(50L, 10L, 1L)));
+        RedisFuture<Object> coldMiss = wrapFuture(CompletableFuture.completedFuture(List.of(-1L, 0L, 0L)));
+        RedisFuture<Object> bytesHit = wrapFuture(CompletableFuture.completedFuture(List.of(
+                "30".getBytes(StandardCharsets.UTF_8),
+                "0".getBytes(StandardCharsets.UTF_8),
+                "0".getBytes(StandardCharsets.UTF_8))));
+        when(async.evalsha(anyString(), eq(ScriptOutputType.MULTI), any(byte[][].class), any(byte[][].class)))
+                .thenReturn(hotHit, coldMiss, bytesHit);
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L);
+        List<ConversationStateStore.ReadState> results = store.advanceReadSeqIfPresentBatch(Arrays.asList(
+                new ConversationStateStore.ReadAdvanceIfPresentInput("u1", "g:1", 50L, 60L),
+                null,
+                new ConversationStateStore.ReadAdvanceIfPresentInput("u2", "g:2", 40L, 60L),
+                new ConversationStateStore.ReadAdvanceIfPresentInput("u3", "g:3", 30L, 30L)));
+
+        assertEquals(4, results.size());
+        assertEquals(new ConversationStateStore.ReadState(50L, 10, true), results.get(0));
+        assertNull(results.get(1));
+        assertNull(results.get(2));
+        assertEquals(new ConversationStateStore.ReadState(30L, 0, false), results.get(3));
+        verify(redisTemplate, times(1)).execute(any(RedisCallback.class));
+        verify(async, times(3)).evalsha(anyString(), eq(ScriptOutputType.MULTI), any(byte[][].class), any(byte[][].class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void advanceReadSeqBatchSingleItemShouldDelegateToSingleFastPath() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        List<String> keys = List.of(RedisKeys.userConvState("u1", "g:crew"));
+        when(redisTemplate.execute(any(), eq(keys), eq("50"), eq("60"), eq("604800")))
+                .thenReturn(List.of(-1L, 0L, 0L));
+        when(redisTemplate.execute(any(), eq(keys), eq("50"), eq("20"), eq("60"), eq("604800")))
+                .thenReturn(List.of("50", "10", "1"));
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L);
+        List<ConversationStateStore.ReadState> singleMiss = store.advanceReadSeqIfPresentBatch(
+                List.of(new ConversationStateStore.ReadAdvanceIfPresentInput("u1", "g:crew", 50L, 60L)));
+        assertEquals(1, singleMiss.size());
+        assertNull(singleMiss.get(0));
+
+        List<ConversationStateStore.ReadState> singleOnly = store.advanceReadSeqOnlyBatch(
+                List.of(new ConversationStateStore.ReadAdvanceOnlyInput("u1", "g:crew", 50L, 20L, 60L)));
+        assertEquals(List.of(new ConversationStateStore.ReadState(50L, 10, true)), singleOnly);
+        verify(redisTemplate, never()).execute(any(RedisCallback.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void advanceReadSeqOnlyBatchShouldUseStandalonePipelineAndChunkOverFiveHundred() {
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+        RedisConnection standaloneConn = mock(RedisConnection.class);
+        RedisScriptingCommands scripting = mock(RedisScriptingCommands.class);
+        when(standaloneConn.scriptingCommands()).thenReturn(scripting);
+        when(redisTemplate.execute(any(RedisCallback.class))).thenAnswer(inv -> {
+            RedisCallback<?> callback = inv.getArgument(0);
+            return callback.doInRedis(standaloneConn);
+        });
+
+        List<Object> firstChunkResults = new ArrayList<>(500);
+        for (int i = 0; i < 500; i++) {
+            firstChunkResults.add(List.of((long) (i + 1), 2L, 1L));
+        }
+        when(standaloneConn.closePipeline()).thenReturn(firstChunkResults);
+        when(scripting.evalSha(anyString(), eq(ReturnType.MULTI), anyInt(), any(byte[][].class)))
+                .thenReturn(List.of(
+                        "501".getBytes(StandardCharsets.UTF_8),
+                        "0".getBytes(StandardCharsets.UTF_8),
+                        "1".getBytes(StandardCharsets.UTF_8)));
+
+        List<ConversationStateStore.ReadAdvanceOnlyInput> inputs = new ArrayList<>(501);
+        for (int i = 0; i < 501; i++) {
+            inputs.add(new ConversationStateStore.ReadAdvanceOnlyInput("u" + i, "g:" + i, i + 1L, i, i + 3L));
+        }
+
+        RedisConversationStateStore store = new RedisConversationStateStore(redisTemplate, 604_800L);
+        List<ConversationStateStore.ReadState> results = store.advanceReadSeqOnlyBatch(inputs);
+
+        assertEquals(501, results.size());
+        assertEquals(new ConversationStateStore.ReadState(1L, 2, true), results.get(0));
+        assertEquals(new ConversationStateStore.ReadState(500L, 2, true), results.get(499));
+        assertEquals(new ConversationStateStore.ReadState(501L, 0, true), results.get(500));
+        verify(redisTemplate, times(2)).execute(any(RedisCallback.class));
+        verify(standaloneConn, times(1)).openPipeline();
+        verify(scripting, times(501)).evalSha(anyString(), eq(ReturnType.MULTI), eq(1), any(byte[][].class));
     }
 
     @SuppressWarnings("unchecked")

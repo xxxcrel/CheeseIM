@@ -10,6 +10,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +34,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
     public static final long DEFAULT_TTL_SECONDS = 604_800L;
 
     static final String FIELD_READ_SEQ = "r";
+    static final int MAX_BATCH_CHUNK_SIZE = 500;
 
     private static final DefaultRedisScript<List<?>> ADVANCE_READ_SEQ_ONLY_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript(advanceReadSeqOnlyLua());
@@ -218,14 +220,21 @@ public class RedisConversationStateStore implements ConversationStateStore {
         if (valid.isEmpty()) {
             return Map.of();
         }
-        List<String> pubKeys = valid.stream().map(RedisKeys::convPublishedState).toList();
-        List<String> rawPubs = RedisClusterSafeBatchExecutor.executeGets(redisTemplate, pubKeys);
-        Map<String, Long> maxSeqs = getConversationMaxSeqBatch(valid);
-        Map<String, PublishedProgress> result = new LinkedHashMap<>(valid.size());
-        for (int i = 0; i < valid.size(); i++) {
+        int count = valid.size();
+        List<String> combinedKeys = new ArrayList<>(count * 2);
+        for (String convId : valid) {
+            combinedKeys.add(RedisKeys.convPublishedState(convId));
+        }
+        for (String convId : valid) {
+            combinedKeys.add(RedisKeys.convMaxSeq(convId));
+        }
+        List<String> rawValues = RedisClusterSafeBatchExecutor.executeGets(redisTemplate, combinedKeys);
+        Map<String, PublishedProgress> result = new LinkedHashMap<>(count);
+        for (int i = 0; i < count; i++) {
             String convId = valid.get(i);
-            PublishedProgress parsed = i < rawPubs.size() ? parsePublishedProgress(rawPubs.get(i)) : null;
-            Long maxSeq = maxSeqs.get(convId);
+            PublishedProgress parsed = i < rawValues.size() ? parsePublishedProgress(rawValues.get(i)) : null;
+            int maxIndex = count + i;
+            Long maxSeq = maxIndex < rawValues.size() ? parseLong(rawValues.get(maxIndex)) : null;
             if (parsed != null && (maxSeq == null || parsed.seq() >= maxSeq)) {
                 result.put(convId, parsed);
             } else if (maxSeq != null && maxSeq > 0L) {
@@ -263,16 +272,7 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 String.valueOf(requestedReadSeq),
                 String.valueOf(Math.max(knownMaxSeq, 0L)),
                 String.valueOf(Math.max(0L, ttlSeconds)));
-        if (result == null || result.size() < 3) {
-            throw new IllegalStateException("Redis advance read seq if present returned an invalid result");
-        }
-        long readSeq = Long.parseLong(String.valueOf(result.get(0)));
-        if (readSeq < 0L) {
-            return null;
-        }
-        long unread = Long.parseLong(String.valueOf(result.get(1)));
-        boolean changed = Long.parseLong(String.valueOf(result.get(2))) == 1L;
-        return new ReadState(readSeq, (int) Math.min(Integer.MAX_VALUE, Math.max(0L, unread)), changed);
+        return parseReadState(result, true);
     }
 
     @Override
@@ -290,13 +290,153 @@ public class RedisConversationStateStore implements ConversationStateStore {
                 String.valueOf(Math.max(knownReadSeq, 0L)),
                 String.valueOf(Math.max(knownMaxSeq, 0L)),
                 String.valueOf(Math.max(0L, ttlSeconds)));
-        if (result == null || result.size() < 3) {
-            throw new IllegalStateException("Redis advance read seq only returned an invalid result");
+        return parseReadState(result, false);
+    }
+
+    @Override
+    public List<ReadState> advanceReadSeqIfPresentBatch(List<ReadAdvanceIfPresentInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
         }
-        long readSeq = Long.parseLong(String.valueOf(result.get(0)));
-        long unread = Long.parseLong(String.valueOf(result.get(1)));
-        boolean changed = Long.parseLong(String.valueOf(result.get(2))) == 1L;
+        if (inputs.size() == 1) {
+            ReadAdvanceIfPresentInput single = inputs.get(0);
+            if (single == null) {
+                return Collections.singletonList(null);
+            }
+            return Collections.singletonList(advanceReadSeqIfPresent(
+                    single.userId(),
+                    single.conversationId(),
+                    single.requestedReadSeq(),
+                    single.knownMaxSeq()));
+        }
+        List<ReadState> results = new ArrayList<>(Collections.nCopies(inputs.size(), null));
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        int initialChunkCapacity = Math.min(inputs.size(), MAX_BATCH_CHUNK_SIZE);
+        List<Integer> positions = new ArrayList<>(initialChunkCapacity);
+        List<LuaInvocation> chunk = new ArrayList<>(initialChunkCapacity);
+        for (int i = 0; i < inputs.size(); i++) {
+            ReadAdvanceIfPresentInput input = inputs.get(i);
+            if (input == null) {
+                continue;
+            }
+            positions.add(i);
+            chunk.add(new LuaInvocation(
+                    List.of(RedisKeys.userConvState(input.userId(), input.conversationId())),
+                    List.of(
+                            String.valueOf(input.requestedReadSeq()),
+                            String.valueOf(Math.max(input.knownMaxSeq(), 0L)),
+                            ttlArg)));
+            if (chunk.size() >= MAX_BATCH_CHUNK_SIZE) {
+                executeReadAdvanceBatchChunk(
+                        ADVANCE_READ_SEQ_IF_PRESENT_SCRIPT, true, positions, chunk, results);
+                positions.clear();
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) {
+            executeReadAdvanceBatchChunk(
+                    ADVANCE_READ_SEQ_IF_PRESENT_SCRIPT, true, positions, chunk, results);
+        }
+        return results;
+    }
+
+    @Override
+    public List<ReadState> advanceReadSeqOnlyBatch(List<ReadAdvanceOnlyInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        if (inputs.size() == 1) {
+            ReadAdvanceOnlyInput single = inputs.get(0);
+            if (single == null) {
+                return Collections.singletonList(null);
+            }
+            return Collections.singletonList(advanceReadSeqOnly(
+                    single.userId(),
+                    single.conversationId(),
+                    single.requestedReadSeq(),
+                    single.knownReadSeq(),
+                    single.knownMaxSeq()));
+        }
+        List<ReadState> results = new ArrayList<>(Collections.nCopies(inputs.size(), null));
+        String ttlArg = String.valueOf(Math.max(0L, ttlSeconds));
+        int initialChunkCapacity = Math.min(inputs.size(), MAX_BATCH_CHUNK_SIZE);
+        List<Integer> positions = new ArrayList<>(initialChunkCapacity);
+        List<LuaInvocation> chunk = new ArrayList<>(initialChunkCapacity);
+        for (int i = 0; i < inputs.size(); i++) {
+            ReadAdvanceOnlyInput input = inputs.get(i);
+            if (input == null) {
+                continue;
+            }
+            positions.add(i);
+            chunk.add(new LuaInvocation(
+                    List.of(RedisKeys.userConvState(input.userId(), input.conversationId())),
+                    List.of(
+                            String.valueOf(input.requestedReadSeq()),
+                            String.valueOf(Math.max(input.knownReadSeq(), 0L)),
+                            String.valueOf(Math.max(input.knownMaxSeq(), 0L)),
+                            ttlArg)));
+            if (chunk.size() >= MAX_BATCH_CHUNK_SIZE) {
+                executeReadAdvanceBatchChunk(
+                        ADVANCE_READ_SEQ_ONLY_SCRIPT, false, positions, chunk, results);
+                positions.clear();
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) {
+            executeReadAdvanceBatchChunk(
+                    ADVANCE_READ_SEQ_ONLY_SCRIPT, false, positions, chunk, results);
+        }
+        return results;
+    }
+
+    private void executeReadAdvanceBatchChunk(
+            DefaultRedisScript<List<?>> script,
+            boolean allowMissing,
+            List<Integer> positions,
+            List<LuaInvocation> chunk,
+            List<ReadState> results) {
+        List<Object> rawResults = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, script, ReturnType.MULTI, chunk);
+        if (rawResults.size() != chunk.size()) {
+            throw new IllegalStateException("Redis read advance batch returned mismatched result size");
+        }
+        for (int i = 0; i < chunk.size(); i++) {
+            Object raw = rawResults.get(i);
+            if (!(raw instanceof List<?> list)) {
+                throw new IllegalStateException(allowMissing
+                        ? "Redis advance read seq if present returned an invalid result"
+                        : "Redis advance read seq only returned an invalid result");
+            }
+            results.set(positions.get(i), parseReadState(list, allowMissing));
+        }
+    }
+
+    private static ReadState parseReadState(List<?> result, boolean allowMissing) {
+        if (result == null || result.size() < 3) {
+            throw new IllegalStateException(allowMissing
+                    ? "Redis advance read seq if present returned an invalid result"
+                    : "Redis advance read seq only returned an invalid result");
+        }
+        long readSeq = parseLongElement(result.get(0));
+        if (allowMissing && readSeq < 0L) {
+            return null;
+        }
+        long unread = parseLongElement(result.get(1));
+        boolean changed = parseLongElement(result.get(2)) == 1L;
         return new ReadState(readSeq, (int) Math.min(Integer.MAX_VALUE, Math.max(0L, unread)), changed);
+    }
+
+    private static long parseLongElement(Object raw) {
+        if (raw == null) {
+            throw new IllegalStateException("Redis read advance returned a null element");
+        }
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof byte[] bytes) {
+            return Long.parseLong(new String(bytes, StandardCharsets.UTF_8));
+        }
+        return Long.parseLong(String.valueOf(raw));
     }
 
     private Map<String, Long> batchGetLongs(

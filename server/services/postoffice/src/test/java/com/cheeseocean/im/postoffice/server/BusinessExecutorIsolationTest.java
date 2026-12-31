@@ -17,6 +17,7 @@ import com.cheeseocean.im.common.core.metrics.ImMetrics;
 import com.cheeseocean.im.postoffice.config.PostOfficeProperties;
 import com.cheeseocean.im.postoffice.connection.ConnectionManager;
 import com.cheeseocean.im.postoffice.connection.UserConnection;
+import com.cheeseocean.im.postoffice.handler.AsyncMessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandler;
 import com.cheeseocean.im.postoffice.handler.MessageHandlerRegistry;
 import io.micrometer.core.instrument.Metrics;
@@ -26,9 +27,11 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.DefaultChannelId;
 import io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame;
+import io.netty.util.concurrent.EventExecutor;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -150,6 +153,58 @@ class BusinessExecutorIsolationTest {
         verify(executor, never()).submit(any(Channel.class), any(Runnable.class));
         verify(deliveryHandler, times(1)).handle(any(UserConnection.class), any(ClientEnvelope.class));
         verify(readHandler, times(1)).handle(any(UserConnection.class), any(ClientEnvelope.class));
+    }
+
+    @Test
+    void gatewayHandlerShouldExecuteAsyncStatusHandlerWithoutBlockingAuxiliaryExecutor() throws Exception {
+        ConnectionManager manager = mock(ConnectionManager.class);
+        MessageHandlerRegistry factory = mock(MessageHandlerRegistry.class);
+        BusinessMessageExecutor executor = mock(BusinessMessageExecutor.class);
+        AsyncMessageHandler asyncDelivery = mock(AsyncMessageHandler.class);
+        CompletableFuture<MessageHandler.HandleResult> pending = new CompletableFuture<>();
+        when(factory.getHandler(CommandType.CHAT_DELIVERY)).thenReturn(asyncDelivery);
+        when(asyncDelivery.handleAsync(any(UserConnection.class), any(ClientEnvelope.class))).thenReturn(pending);
+        when(executor.submitAuxiliary(any(Channel.class), any(Runnable.class))).thenAnswer(inv -> {
+            inv.<Runnable>getArgument(1).run();
+            return true;
+        });
+
+        Channel channel = mock(Channel.class);
+        ChannelHandlerContext ctx = mock(ChannelHandlerContext.class);
+        EventExecutor eventExecutor = mock(EventExecutor.class);
+        when(ctx.channel()).thenReturn(channel);
+        when(ctx.executor()).thenReturn(eventExecutor);
+        when(ctx.alloc()).thenReturn(io.netty.buffer.ByteBufAllocator.DEFAULT);
+        when(eventExecutor.inEventLoop()).thenReturn(false);
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.<Runnable>getArgument(0).run();
+            return null;
+        }).when(eventExecutor).execute(any(Runnable.class));
+        when(channel.isActive()).thenReturn(true);
+        when(channel.isWritable()).thenReturn(true);
+        when(channel.remoteAddress()).thenReturn(new InetSocketAddress("127.0.0.1", 5147));
+        when(manager.getConnectionByChannel(channel)).thenReturn(authenticatedConnection());
+
+        WsServerHandler wsHandler = new WsServerHandler(manager, factory, executor, new PostOfficeProperties());
+        byte[] deliveryBytes = ProtoClientEnvelope.newBuilder()
+                .setCommand(CommandType.CHAT_DELIVERY.getCode())
+                .setRequestId("del-async-1")
+                .setChatDeliveryAck(ProtoChatDeliveryAckCommand.newBuilder()
+                        .setConversationId("s:u1:u2")
+                        .setMaxDeliveredSeq(10)
+                        .setDeviceId("dev-1")
+                        .setOpId("op-async-1"))
+                .build().toByteArray();
+
+        wsHandler.channelRead0(ctx, new BinaryWebSocketFrame(Unpooled.wrappedBuffer(deliveryBytes)));
+
+        verify(executor, times(1)).submitAuxiliary(any(Channel.class), any(Runnable.class));
+        verify(asyncDelivery, times(1)).handleAsync(any(UserConnection.class), any(ClientEnvelope.class));
+        verify(asyncDelivery, never()).handle(any(UserConnection.class), any(ClientEnvelope.class));
+        verify(eventExecutor, never()).execute(any(Runnable.class));
+
+        pending.complete(MessageHandler.HandleResult.success());
+        verify(eventExecutor, times(1)).execute(any(Runnable.class));
     }
 
     @Test

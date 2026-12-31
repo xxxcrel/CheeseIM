@@ -183,6 +183,42 @@ class ImMetricsTest {
         assertEquals(1D, registry.get("cheeseim.gateway.event").tag("event", "send_prepare_queue_timeout").counter().count());
     }
 
+    @Test
+    void shouldRegisterStatusBatcherGaugesAndRecordStatusBatchMetrics() {
+        ImMetrics.registerStatusBatcherGauges("delivery", () -> 18, () -> 4_096, () -> 3);
+        ImMetrics.registerStatusBatcherGauges("read", () -> 7, () -> 2_048, () -> 1);
+
+        long started = ImMetrics.startTimer();
+        ImMetrics.statusBatch("delivery", 64, started);
+        ImMetrics.statusBatch("read", -5, started);
+        ImMetrics.statusBatch("   ", 9, started);
+
+        assertEquals(18D, registry.get("cheeseim.gateway.status.batcher.queue")
+                .tags("kind", "delivery", "stat", "queued").gauge().value());
+        assertEquals(4_096D, registry.get("cheeseim.gateway.status.batcher.queue")
+                .tags("kind", "delivery", "stat", "capacity").gauge().value());
+        assertEquals(3D, registry.get("cheeseim.gateway.status.batcher.inflight")
+                .tag("kind", "delivery").gauge().value());
+
+        assertEquals(7D, registry.get("cheeseim.gateway.status.batcher.queue")
+                .tags("kind", "read", "stat", "queued").gauge().value());
+        assertEquals(2_048D, registry.get("cheeseim.gateway.status.batcher.queue")
+                .tags("kind", "read", "stat", "capacity").gauge().value());
+        assertEquals(1D, registry.get("cheeseim.gateway.status.batcher.inflight")
+                .tag("kind", "read").gauge().value());
+
+        assertEquals(1D, registry.get("cheeseim.gateway.status.batch").tag("kind", "delivery").counter().count());
+        assertEquals(64D, registry.get("cheeseim.gateway.status.batch.items").tag("kind", "delivery").counter().count());
+        assertEquals(1L, registry.get("cheeseim.gateway.status.batch.latency").tag("kind", "delivery").timer().count());
+
+        assertEquals(1D, registry.get("cheeseim.gateway.status.batch").tag("kind", "read").counter().count());
+        assertEquals(0D, registry.get("cheeseim.gateway.status.batch.items").tag("kind", "read").counter().count());
+        assertEquals(1L, registry.get("cheeseim.gateway.status.batch.latency").tag("kind", "read").timer().count());
+
+        assertEquals(1D, registry.get("cheeseim.gateway.status.batch").tag("kind", "unknown").counter().count());
+        assertEquals(9D, registry.get("cheeseim.gateway.status.batch.items").tag("kind", "unknown").counter().count());
+    }
+
     private static SendMessageReq request() {
         Message message = new Message();
         message.setSenderId("sender");

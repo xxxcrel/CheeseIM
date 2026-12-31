@@ -111,6 +111,14 @@ final class ConversationVisibilityResolver {
         }
     }
 
+    /** 跨用户批量查询使用的 {@code (userId, conversationId)} 复合键。 */
+    record UserConversationKey(String userId, String conversationId) {
+    }
+
+    /** 按会话 ID 与成员可见版本区间归并历史回源请求，避免同群不同成员区间在批查结果 Map 中键冲突。 */
+    private record HistoryRangeKey(String conversationId, List<MemberVersionRange> ranges) {
+    }
+
     private final ConversationStateStore conversationStateStore;
     private final UserConversationSyncPointRepository syncPointRepository;
     private final GroupRepository groupRepository;
@@ -512,6 +520,272 @@ final class ConversationVisibilityResolver {
         }
         long knownReadSeq = includeReadSeq ? resolveReadSeq(userId, conversationId) : 0L;
         return new AckWatermark(true, superGroup, publishedMax, knownReadSeq);
+    }
+
+    /**
+     * 批量解析单聊会话（{@code s:}）的已发布上界：单次批量直读 {@code conv:maxSeq}，
+     * 跳过无效的 {@code conv:pubState} 读取；缺失正数热水位时批量回源持久化历史。
+     */
+    Map<String, Long> resolvePrivateAckWatermarksBatch(
+            Collection<String> conversationIds,
+            MessageHistoryQueryService historyQueryService) {
+        if (conversationIds == null || conversationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinct = new ArrayList<>(new LinkedHashSet<>(conversationIds));
+        distinct.removeIf(ConversationVisibilityResolver::isBlank);
+        if (distinct.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Long> hotMaxSeqs = conversationStateStore == null
+                ? Map.of() : conversationStateStore.getConversationMaxSeqBatch(distinct);
+        Map<String, Long> resolved = new LinkedHashMap<>(distinct.size());
+        List<SeqRangeRequest> fallbackRequests = new ArrayList<>();
+        for (String convId : distinct) {
+            Long hot = hotMaxSeqs == null ? null : hotMaxSeqs.get(convId);
+            if (hot != null && hot > 0L) {
+                resolved.put(convId, hot);
+            } else {
+                SeqRangeRequest req = new SeqRangeRequest();
+                req.setConversationId(convId);
+                req.setVisibleVersionRanges(null);
+                fallbackRequests.add(req);
+            }
+        }
+        if (!fallbackRequests.isEmpty() && historyQueryService != null) {
+            Map<String, Long> persistedHistoryMax =
+                    loadPersistedHistoryMax(historyQueryService, fallbackRequests);
+            for (SeqRangeRequest req : fallbackRequests) {
+                long persisted = Math.max(0L, persistedHistoryMax.getOrDefault(req.getConversationId(), 0L));
+                if (persisted > 0L) {
+                    resolved.put(req.getConversationId(), persisted);
+                }
+            }
+        }
+        return resolved;
+    }
+
+    /**
+     * 批量执行群已读实时 fail-closed 授权检查：在批内去重群元数据与按用户聚合的成员 epoch 查询，
+     * 严格保持与单条 {@link #resolveGroupReadAccess(String, String)} 一致的准入与封顶语义。
+     */
+    Map<UserConversationKey, GroupReadAccess> resolveGroupReadAccessBatch(
+            Collection<UserConversationKey> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return Map.of();
+        }
+        LinkedHashSet<UserConversationKey> distinctKeys = new LinkedHashSet<>(keys);
+        Map<UserConversationKey, GroupReadAccess> accessByKey = new LinkedHashMap<>(distinctKeys.size());
+        Set<String> groupIds = new LinkedHashSet<>();
+        Map<UserConversationKey, String> groupIdByKey = new LinkedHashMap<>(distinctKeys.size());
+        for (UserConversationKey key : distinctKeys) {
+            if (key == null) {
+                continue;
+            }
+            if (isBlank(key.userId()) || isBlank(key.conversationId())) {
+                accessByKey.put(key, GroupReadAccess.UNAUTHORIZED);
+                continue;
+            }
+            String groupId = extractGroupId(key.conversationId());
+            if (groupId == null) {
+                accessByKey.put(key, GroupReadAccess.UNAUTHORIZED);
+                continue;
+            }
+            groupIds.add(groupId);
+            groupIdByKey.put(key, groupId);
+        }
+        if (groupIdByKey.isEmpty() || groupMemberEpochRepository == null) {
+            for (UserConversationKey key : groupIdByKey.keySet()) {
+                accessByKey.put(key, GroupReadAccess.UNAUTHORIZED);
+            }
+            return accessByKey;
+        }
+
+        Map<String, Group> groupsById = loadGroupsById(groupIds);
+        Map<String, Set<String>> groupIdsByUser = new LinkedHashMap<>();
+        for (Map.Entry<UserConversationKey, String> entry : groupIdByKey.entrySet()) {
+            Group group = groupsById.get(entry.getValue());
+            if (!isNormalGroup(group) || group.getGroupType() == null) {
+                accessByKey.put(entry.getKey(), GroupReadAccess.UNAUTHORIZED);
+                continue;
+            }
+            groupIdsByUser.computeIfAbsent(entry.getKey().userId(), ignored -> new LinkedHashSet<>())
+                    .add(entry.getValue());
+        }
+        if (groupIdsByUser.isEmpty()) {
+            return accessByKey;
+        }
+
+        Map<String, Map<String, List<MemberVersionRange>>> epochsByUser = new HashMap<>(groupIdsByUser.size());
+        for (Map.Entry<String, Set<String>> entry : groupIdsByUser.entrySet()) {
+            epochsByUser.put(entry.getKey(), loadEpochsByGroup(entry.getKey(), entry.getValue()));
+        }
+
+        for (Map.Entry<UserConversationKey, String> entry : groupIdByKey.entrySet()) {
+            UserConversationKey key = entry.getKey();
+            if (accessByKey.containsKey(key)) {
+                continue;
+            }
+            String groupId = entry.getValue();
+            Group group = groupsById.get(groupId);
+            long groupVersion = Math.max(0L, group.getMembershipVersion());
+            Map<String, List<MemberVersionRange>> userEpochs = epochsByUser.getOrDefault(key.userId(), Map.of());
+            List<MemberVersionRange> ranges = capOpenEpochs(
+                    userEpochs.getOrDefault(groupId, List.of()),
+                    groupVersion);
+            if (ranges.isEmpty()) {
+                accessByKey.put(key, GroupReadAccess.UNAUTHORIZED);
+                continue;
+            }
+            accessByKey.put(key, new GroupReadAccess(
+                    true,
+                    group.getGroupType() == GroupTypeEnum.SUPER_GROUP,
+                    ranges,
+                    groupVersion));
+        }
+        return accessByKey;
+    }
+
+    /**
+     * 批量解析已通过 {@link #resolveGroupReadAccessBatch(Collection)} 授权的群会话水位：
+     * 单次批量读取 {@code conv:pubState}，按各成员自身版本区间校验热进度归属；
+     * 冷缺失或版本不覆盖的项按无键冲突波次批量回源持久化历史。
+     */
+    Map<UserConversationKey, AckWatermark> resolveGroupAckWatermarksBatch(
+            Map<UserConversationKey, GroupReadAccess> authorizedAccessByKey,
+            MessageHistoryQueryService historyQueryService) {
+        if (authorizedAccessByKey == null || authorizedAccessByKey.isEmpty()) {
+            return Map.of();
+        }
+        Map<UserConversationKey, AckWatermark> results = new LinkedHashMap<>(authorizedAccessByKey.size());
+        List<UserConversationKey> authorizedKeys = new ArrayList<>(authorizedAccessByKey.size());
+        LinkedHashSet<String> distinctConvIds = new LinkedHashSet<>();
+        for (Map.Entry<UserConversationKey, GroupReadAccess> entry : authorizedAccessByKey.entrySet()) {
+            UserConversationKey key = entry.getKey();
+            GroupReadAccess access = entry.getValue();
+            if (key == null) {
+                continue;
+            }
+            if (access == null || !access.authorized() || isBlank(key.conversationId())) {
+                results.put(key, AckWatermark.UNAUTHORIZED);
+                continue;
+            }
+            authorizedKeys.add(key);
+            distinctConvIds.add(key.conversationId());
+        }
+        if (authorizedKeys.isEmpty()) {
+            return results;
+        }
+
+        Map<String, ConversationStateStore.PublishedProgress> publishedByConv = conversationStateStore == null
+                ? Map.of()
+                : conversationStateStore.getConversationPublishedBatch(new ArrayList<>(distinctConvIds));
+
+        Map<HistoryRangeKey, List<UserConversationKey>> fallbackTargetsByRange = new LinkedHashMap<>();
+        for (UserConversationKey key : authorizedKeys) {
+            GroupReadAccess access = authorizedAccessByKey.get(key);
+            ConversationStateStore.PublishedProgress published =
+                    publishedByConv == null ? null : publishedByConv.get(key.conversationId());
+            if (published != null && published.seq() > 0L
+                    && isPublishedVisibleForRanges(published, access.ranges(), access.groupMembershipVersion())) {
+                results.put(key, new AckWatermark(true, access.superGroup(), published.seq(), 0L));
+            } else {
+                HistoryRangeKey rangeKey = new HistoryRangeKey(key.conversationId(), access.ranges());
+                fallbackTargetsByRange.computeIfAbsent(rangeKey, ignored -> new ArrayList<>()).add(key);
+            }
+        }
+
+        if (!fallbackTargetsByRange.isEmpty()) {
+            Map<HistoryRangeKey, Long> persistedMaxByRange = new HashMap<>(fallbackTargetsByRange.size());
+            if (historyQueryService != null) {
+                List<List<HistoryRangeKey>> waves =
+                        partitionNonConflictingHistoryWaves(fallbackTargetsByRange.keySet());
+                for (List<HistoryRangeKey> wave : waves) {
+                    List<SeqRangeRequest> requests = new ArrayList<>(wave.size());
+                    for (HistoryRangeKey rangeKey : wave) {
+                        SeqRangeRequest req = new SeqRangeRequest();
+                        req.setConversationId(rangeKey.conversationId());
+                        req.setVisibleVersionRanges(rangeKey.ranges());
+                        requests.add(req);
+                    }
+                    Map<String, Long> persisted = loadPersistedHistoryMax(historyQueryService, requests);
+                    for (HistoryRangeKey rangeKey : wave) {
+                        long maxSeq = Math.max(0L, persisted.getOrDefault(rangeKey.conversationId(), 0L));
+                        persistedMaxByRange.put(rangeKey, maxSeq);
+                    }
+                }
+            }
+            for (Map.Entry<HistoryRangeKey, List<UserConversationKey>> entry : fallbackTargetsByRange.entrySet()) {
+                long maxSeq = persistedMaxByRange.getOrDefault(entry.getKey(), 0L);
+                for (UserConversationKey key : entry.getValue()) {
+                    GroupReadAccess access = authorizedAccessByKey.get(key);
+                    results.put(key, new AckWatermark(true, access.superGroup(), maxSeq, 0L));
+                }
+            }
+        }
+        return results;
+    }
+
+    /**
+     * 按用户分组批量查询持久化 {@code read_seq} 下界（供冷缺失回源使用）。
+     */
+    Map<UserConversationKey, Long> loadPersistedReadSeqsBatch(
+            Map<String, ? extends Collection<String>> conversationIdsByUser) {
+        if (syncPointRepository == null || conversationIdsByUser == null || conversationIdsByUser.isEmpty()) {
+            return Map.of();
+        }
+        Map<UserConversationKey, Long> persisted = new HashMap<>();
+        for (Map.Entry<String, ? extends Collection<String>> entry : conversationIdsByUser.entrySet()) {
+            String userId = entry.getKey();
+            Collection<String> rawConvIds = entry.getValue();
+            if (isBlank(userId) || rawConvIds == null || rawConvIds.isEmpty()) {
+                continue;
+            }
+            List<String> convIds = new ArrayList<>(new LinkedHashSet<>(rawConvIds));
+            convIds.removeIf(ConversationVisibilityResolver::isBlank);
+            if (convIds.isEmpty()) {
+                continue;
+            }
+            List<UserConversationSyncPoint> syncPoints = syncPointRepository.findByIds(userId, convIds);
+            if (syncPoints == null || syncPoints.isEmpty()) {
+                continue;
+            }
+            for (UserConversationSyncPoint sp : syncPoints) {
+                if (sp != null && !isBlank(sp.getConversationId())) {
+                    persisted.put(
+                            new UserConversationKey(userId, sp.getConversationId()),
+                            Math.max(0L, sp.getReadSeq()));
+                }
+            }
+        }
+        return persisted;
+    }
+
+    private static List<List<HistoryRangeKey>> partitionNonConflictingHistoryWaves(
+            Collection<HistoryRangeKey> keys) {
+        List<List<HistoryRangeKey>> waves = new ArrayList<>();
+        List<Set<String>> seenConvIdsByWave = new ArrayList<>();
+        for (HistoryRangeKey key : keys) {
+            int targetWave = -1;
+            for (int i = 0; i < seenConvIdsByWave.size(); i++) {
+                if (!seenConvIdsByWave.get(i).contains(key.conversationId())) {
+                    targetWave = i;
+                    break;
+                }
+            }
+            if (targetWave < 0) {
+                List<HistoryRangeKey> wave = new ArrayList<>();
+                wave.add(key);
+                waves.add(wave);
+                Set<String> seen = new HashSet<>();
+                seen.add(key.conversationId());
+                seenConvIdsByWave.add(seen);
+            } else {
+                waves.get(targetWave).add(key);
+                seenConvIdsByWave.get(targetWave).add(key.conversationId());
+            }
+        }
+        return waves;
     }
 
     /**

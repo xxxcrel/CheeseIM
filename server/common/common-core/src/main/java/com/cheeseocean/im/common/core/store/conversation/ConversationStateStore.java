@@ -1,5 +1,6 @@
 package com.cheeseocean.im.common.core.store.conversation;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +18,23 @@ public interface ConversationStateStore {
 
     /** 会话热发布进度快照（单调最高已发布 seq 与其绑定的群成员版本；非群会话 version 为 0）。 */
     record PublishedProgress(long seq, long membershipVersion) {
+    }
+
+    /** 批量热态推进已读水位输入。 */
+    record ReadAdvanceIfPresentInput(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownMaxSeq) {
+    }
+
+    /** 批量冷态/兜底推进已读水位输入。 */
+    record ReadAdvanceOnlyInput(
+            String userId,
+            String conversationId,
+            long requestedReadSeq,
+            long knownReadSeq,
+            long knownMaxSeq) {
     }
 
     void setConversationMaxSeq(String conversationId, long seq);
@@ -152,4 +170,51 @@ public interface ConversationStateStore {
             long requestedReadSeq,
             long knownReadSeq,
             long knownMaxSeq);
+
+    /**
+     * 批量热态原子推进已读水位，按入参位置一一对应返回；
+     * 入参为 {@code null} 或对应热键缺失 {@code r} 字段时该位置返回 {@code null}。
+     */
+    default List<ReadState> advanceReadSeqIfPresentBatch(List<ReadAdvanceIfPresentInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        List<ReadState> results = new ArrayList<>(inputs.size());
+        for (ReadAdvanceIfPresentInput input : inputs) {
+            if (input == null) {
+                results.add(null);
+            } else {
+                results.add(advanceReadSeqIfPresent(
+                        input.userId(),
+                        input.conversationId(),
+                        input.requestedReadSeq(),
+                        input.knownMaxSeq()));
+            }
+        }
+        return results;
+    }
+
+    /**
+     * 批量单调推进用户已读水位，按入参位置一一对应返回；
+     * 入参为 {@code null} 时该位置返回 {@code null}。
+     */
+    default List<ReadState> advanceReadSeqOnlyBatch(List<ReadAdvanceOnlyInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        List<ReadState> results = new ArrayList<>(inputs.size());
+        for (ReadAdvanceOnlyInput input : inputs) {
+            if (input == null) {
+                results.add(null);
+            } else {
+                results.add(advanceReadSeqOnly(
+                        input.userId(),
+                        input.conversationId(),
+                        input.requestedReadSeq(),
+                        input.knownReadSeq(),
+                        input.knownMaxSeq()));
+            }
+        }
+        return results;
+    }
 }

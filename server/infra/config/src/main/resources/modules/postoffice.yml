@@ -56,6 +56,12 @@ cheeseim:
       send-prepare-max-wait-ms: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_MAX_WAIT_MS:1500}
       send-completion-threads: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_THREADS:0}
       send-completion-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_QUEUE_CAPACITY:50000}
+      status-batch-enabled: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_ENABLED:true}
+      status-batch-size: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_SIZE:256}
+      status-batch-linger-ms: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_LINGER_MS:8}
+      status-batch-queue-capacity: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_QUEUE_CAPACITY:8000}
+      status-batch-max-inflight: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_INFLIGHT:16}
+      status-batch-max-wait-ms: ${CHEESEIM_POSTOFFICE_STATUS_BATCH_MAX_WAIT_MS:1500}
     send-permission-cache:
       enabled: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_ENABLED:true}
       ttl-ms: ${CHEESEIM_POSTOFFICE_SEND_PERMISSION_CACHE_TTL_MS:5000}
@@ -82,6 +88,8 @@ cheeseim:
       max-custom-bytes: ${CHEESEIM_MESSAGE_MAX_CUSTOM_BYTES:65536}
       max-media-metadata-bytes: ${CHEESEIM_MESSAGE_MAX_MEDIA_METADATA_BYTES:32768}
       max-default-bytes: ${CHEESEIM_MESSAGE_MAX_DEFAULT_BYTES:32768}
+      max-inflight-sends-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_SENDS_PER_CONN:16}
+      max-inflight-status-per-conn: ${CHEESEIM_POSTOFFICE_MAX_INFLIGHT_STATUS_PER_CONN:32}
 
 logging:
   level:

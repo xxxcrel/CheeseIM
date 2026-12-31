@@ -3,6 +3,7 @@ package com.cheeseocean.im.postbook.postbox;
 import com.cheeseocean.im.common.api.business.domain.UserConversation;
 import com.cheeseocean.im.common.api.conversation.ConversationService;
 import com.cheeseocean.im.common.api.conversation.ReadStateService;
+import com.cheeseocean.im.common.api.dto.conversation.ReadAckCommand;
 import com.cheeseocean.im.common.api.dto.conversation.ReadSeqUpdate;
 import com.cheeseocean.im.common.api.enums.ChatType;
 import com.cheeseocean.im.common.api.message.MessageHistoryQueryService;
@@ -15,7 +16,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 已读状态统一实现。
@@ -65,6 +69,20 @@ public class ReadStateServiceImpl implements ReadStateService {
         this.messageHistoryQueryService = messageHistoryQueryService;
     }
 
+    private record PendingBatchRead(
+            ReadAckCommand command,
+            boolean group,
+            ConversationVisibilityResolver.UserConversationKey key,
+            List<String> targets) {
+    }
+
+    private record AdvanceReadCandidate(
+            int index,
+            ReadAckCommand command,
+            long knownMaxSeq,
+            List<String> targets) {
+    }
+
     @Override
     public ReadSeqUpdate acknowledge(String userId, String conversationId, long requestedReadSeq) {
         if (isBlank(userId) || isBlank(conversationId) || requestedReadSeq <= 0) {
@@ -89,6 +107,200 @@ public class ReadStateServiceImpl implements ReadStateService {
                 requestedReadSeq,
                 ChatType.fromCode(conversation.getChatType()),
                 notificationTargets(conversation, userId));
+    }
+
+    @Override
+    public List<ReadSeqUpdate> acknowledgeBatch(List<ReadAckCommand> commands) {
+        if (commands == null || commands.isEmpty()) {
+            return List.of();
+        }
+        if (commands.size() == 1) {
+            ReadAckCommand command = commands.get(0);
+            List<ReadSeqUpdate> single = new ArrayList<>(1);
+            if (command == null) {
+                ImMetrics.readAdvance("invalid");
+                single.add(null);
+            } else {
+                single.add(acknowledge(
+                        command.getUserId(),
+                        command.getConversationId(),
+                        command.getReadSeq()));
+            }
+            return single;
+        }
+
+        int size = commands.size();
+        List<ReadSeqUpdate> results = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            results.add(null);
+        }
+
+        PendingBatchRead[] pendingByIndex = new PendingBatchRead[size];
+        LinkedHashSet<String> distinctPrivateConvIds = new LinkedHashSet<>();
+        LinkedHashSet<ConversationVisibilityResolver.UserConversationKey> distinctGroupKeys =
+                new LinkedHashSet<>();
+
+        for (int i = 0; i < size; i++) {
+            ReadAckCommand cmd = commands.get(i);
+            if (cmd == null
+                    || isBlank(cmd.getUserId())
+                    || isBlank(cmd.getConversationId())
+                    || cmd.getReadSeq() <= 0) {
+                ImMetrics.readAdvance("invalid");
+                continue;
+            }
+            String userId = cmd.getUserId();
+            String convId = cmd.getConversationId();
+            if (convId.startsWith("s:")) {
+                String peerUserId = ConversationIdUtil.peerUser(convId, userId);
+                if (isBlank(peerUserId) || !convId.equals(ConversationIdUtil.single(userId, peerUserId))) {
+                    ImMetrics.readAdvance("not_found");
+                    continue;
+                }
+                List<String> targets = userId.equals(peerUserId)
+                        ? List.of(userId)
+                        : List.of(userId, peerUserId);
+                ConversationVisibilityResolver.UserConversationKey key =
+                        new ConversationVisibilityResolver.UserConversationKey(userId, convId);
+                pendingByIndex[i] = new PendingBatchRead(cmd, false, key, targets);
+                distinctPrivateConvIds.add(convId);
+            } else if (convId.startsWith("g:")) {
+                ConversationVisibilityResolver.UserConversationKey key =
+                        new ConversationVisibilityResolver.UserConversationKey(userId, convId);
+                pendingByIndex[i] = new PendingBatchRead(cmd, true, key, List.of(userId));
+                distinctGroupKeys.add(key);
+            } else {
+                results.set(i, acknowledge(userId, convId, cmd.getReadSeq()));
+            }
+        }
+
+        Map<String, Long> privateWatermarks = distinctPrivateConvIds.isEmpty()
+                ? Map.of()
+                : visibilityResolver.resolvePrivateAckWatermarksBatch(
+                        distinctPrivateConvIds, messageHistoryQueryService);
+
+        Map<ConversationVisibilityResolver.UserConversationKey, ConversationVisibilityResolver.GroupReadAccess> groupAccessByKey =
+                distinctGroupKeys.isEmpty()
+                        ? Map.of()
+                        : visibilityResolver.resolveGroupReadAccessBatch(distinctGroupKeys);
+        Map<ConversationVisibilityResolver.UserConversationKey, ConversationVisibilityResolver.GroupReadAccess> authorizedGroupAccess =
+                new LinkedHashMap<>();
+        for (Map.Entry<ConversationVisibilityResolver.UserConversationKey,
+                ConversationVisibilityResolver.GroupReadAccess> entry : groupAccessByKey.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().authorized()) {
+                authorizedGroupAccess.put(entry.getKey(), entry.getValue());
+            }
+        }
+        Map<ConversationVisibilityResolver.UserConversationKey, ConversationVisibilityResolver.AckWatermark> groupWatermarks =
+                authorizedGroupAccess.isEmpty()
+                        ? Map.of()
+                        : visibilityResolver.resolveGroupAckWatermarksBatch(
+                                authorizedGroupAccess, messageHistoryQueryService);
+
+        List<AdvanceReadCandidate> advanceCandidates = new ArrayList<>(size);
+        List<ConversationStateStore.ReadAdvanceIfPresentInput> hotInputs = new ArrayList<>(size);
+
+        for (int i = 0; i < size; i++) {
+            PendingBatchRead item = pendingByIndex[i];
+            if (item == null) {
+                continue;
+            }
+            ReadAckCommand cmd = item.command();
+            long knownMaxSeq;
+            if (item.group()) {
+                ConversationVisibilityResolver.GroupReadAccess access = groupAccessByKey.get(item.key());
+                if (access == null || !access.authorized()) {
+                    ImMetrics.readAdvance("not_found");
+                    continue;
+                }
+                ConversationVisibilityResolver.AckWatermark watermark = groupWatermarks.get(item.key());
+                if (watermark == null || !watermark.authorized()) {
+                    ImMetrics.readAdvance("not_found");
+                    continue;
+                }
+                knownMaxSeq = watermark.publishedMaxSeq();
+            } else {
+                knownMaxSeq = privateWatermarks.getOrDefault(cmd.getConversationId(), 0L);
+            }
+
+            if (knownMaxSeq <= 0L) {
+                ImMetrics.readAdvance("unchanged");
+                results.set(i, result(cmd.getUserId(), cmd.getConversationId(), 0L, false, List.of()));
+                continue;
+            }
+            advanceCandidates.add(new AdvanceReadCandidate(i, cmd, knownMaxSeq, item.targets()));
+            hotInputs.add(new ConversationStateStore.ReadAdvanceIfPresentInput(
+                    cmd.getUserId(), cmd.getConversationId(), cmd.getReadSeq(), knownMaxSeq));
+        }
+
+        if (advanceCandidates.isEmpty()) {
+            return results;
+        }
+
+        List<ConversationStateStore.ReadState> hotStates =
+                conversationStateStore.advanceReadSeqIfPresentBatch(hotInputs);
+        ConversationStateStore.ReadState[] finalStates =
+                new ConversationStateStore.ReadState[advanceCandidates.size()];
+        List<Integer> coldCandidateIndices = new ArrayList<>();
+        Map<String, LinkedHashSet<String>> coldConvIdsByUser = new LinkedHashMap<>();
+
+        for (int k = 0; k < advanceCandidates.size(); k++) {
+            ConversationStateStore.ReadState hotState =
+                    (hotStates != null && k < hotStates.size()) ? hotStates.get(k) : null;
+            if (hotState != null) {
+                finalStates[k] = hotState;
+            } else {
+                coldCandidateIndices.add(k);
+                ReadAckCommand cmd = advanceCandidates.get(k).command();
+                coldConvIdsByUser.computeIfAbsent(cmd.getUserId(), ignored -> new LinkedHashSet<>())
+                        .add(cmd.getConversationId());
+            }
+        }
+
+        if (!coldCandidateIndices.isEmpty()) {
+            Map<ConversationVisibilityResolver.UserConversationKey, Long> persistedReadSeqs =
+                    visibilityResolver.loadPersistedReadSeqsBatch(coldConvIdsByUser);
+            List<ConversationStateStore.ReadAdvanceOnlyInput> coldInputs =
+                    new ArrayList<>(coldCandidateIndices.size());
+            for (int idx : coldCandidateIndices) {
+                AdvanceReadCandidate candidate = advanceCandidates.get(idx);
+                ReadAckCommand cmd = candidate.command();
+                long knownReadSeq = persistedReadSeqs.getOrDefault(
+                        new ConversationVisibilityResolver.UserConversationKey(
+                                cmd.getUserId(), cmd.getConversationId()),
+                        0L);
+                coldInputs.add(new ConversationStateStore.ReadAdvanceOnlyInput(
+                        cmd.getUserId(),
+                        cmd.getConversationId(),
+                        cmd.getReadSeq(),
+                        knownReadSeq,
+                        candidate.knownMaxSeq()));
+            }
+            List<ConversationStateStore.ReadState> coldStates =
+                    conversationStateStore.advanceReadSeqOnlyBatch(coldInputs);
+            for (int j = 0; j < coldCandidateIndices.size(); j++) {
+                int candidateIndex = coldCandidateIndices.get(j);
+                finalStates[candidateIndex] =
+                        (coldStates != null && j < coldStates.size()) ? coldStates.get(j) : null;
+            }
+        }
+
+        for (int k = 0; k < advanceCandidates.size(); k++) {
+            AdvanceReadCandidate candidate = advanceCandidates.get(k);
+            ConversationStateStore.ReadState state = finalStates[k];
+            if (state == null) {
+                continue;
+            }
+            ReadAckCommand cmd = candidate.command();
+            results.set(candidate.index(), completeAcknowledge(
+                    cmd.getUserId(),
+                    cmd.getConversationId(),
+                    cmd.getReadSeq(),
+                    state,
+                    candidate.knownMaxSeq(),
+                    candidate.targets()));
+        }
+        return results;
     }
 
     private ReadSeqUpdate acknowledgeGroup(String userId, String conversationId, long requestedReadSeq) {

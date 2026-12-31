@@ -4,9 +4,14 @@ import com.cheeseocean.im.common.core.constants.RedisKeys;
 import com.cheeseocean.im.common.core.store.delivery.DeliveryStateStore;
 import com.cheeseocean.im.infra.state.conversation.RedisConversationStateStore;
 import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor;
+import com.cheeseocean.im.infra.state.redis.RedisClusterSafeBatchExecutor.LuaInvocation;
+import org.springframework.data.redis.connection.ReturnType;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -23,6 +28,7 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
 
     public static final long DEFAULT_TTL_SECONDS = RedisConversationStateStore.DEFAULT_TTL_SECONDS;
     static final String FIELD_DELIVERED = "d";
+    static final int MAX_BATCH_CHUNK_SIZE = 500;
 
     private static final DefaultRedisScript<List<?>> ADVANCE_FROM_PERSISTED_SCRIPT =
             RedisClusterSafeBatchExecutor.listScript("""
@@ -93,17 +99,127 @@ public class RedisDeliveryStateStore implements DeliveryStateStore {
         return parseResult(result);
     }
 
+    @Override
+    public List<AdvanceResult> advanceIfPresentBatch(List<DeliveryAdvanceInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        if (inputs.size() == 1) {
+            DeliveryAdvanceInput single = inputs.get(0);
+            if (single == null) {
+                return Collections.singletonList(null);
+            }
+            return Collections.singletonList(
+                    advanceIfPresent(single.userId(), single.conversationId(), single.boundedSeq()));
+        }
+        List<AdvanceResult> results = new ArrayList<>(Collections.nCopies(inputs.size(), null));
+        String ttlArg = String.valueOf(ttlSeconds);
+        int initialChunkCapacity = Math.min(inputs.size(), MAX_BATCH_CHUNK_SIZE);
+        List<Integer> positions = new ArrayList<>(initialChunkCapacity);
+        List<LuaInvocation> chunk = new ArrayList<>(initialChunkCapacity);
+        for (int i = 0; i < inputs.size(); i++) {
+            DeliveryAdvanceInput input = inputs.get(i);
+            if (input == null) {
+                continue;
+            }
+            positions.add(i);
+            chunk.add(new LuaInvocation(
+                    List.of(RedisKeys.userConvState(input.userId(), input.conversationId())),
+                    List.of(String.valueOf(input.boundedSeq()), ttlArg)));
+            if (chunk.size() >= MAX_BATCH_CHUNK_SIZE) {
+                executeAdvanceBatchChunk(ADVANCE_IF_PRESENT_SCRIPT, positions, chunk, results);
+                positions.clear();
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) {
+            executeAdvanceBatchChunk(ADVANCE_IF_PRESENT_SCRIPT, positions, chunk, results);
+        }
+        return results;
+    }
+
+    @Override
+    public List<AdvanceResult> advanceFromPersistedBatch(List<DeliveryPersistedAdvanceInput> inputs) {
+        if (inputs == null || inputs.isEmpty()) {
+            return List.of();
+        }
+        if (inputs.size() == 1) {
+            DeliveryPersistedAdvanceInput single = inputs.get(0);
+            if (single == null) {
+                return Collections.singletonList(null);
+            }
+            return Collections.singletonList(advanceFromPersisted(
+                    single.userId(), single.conversationId(), single.boundedSeq(), single.persistedSeq()));
+        }
+        List<AdvanceResult> results = new ArrayList<>(Collections.nCopies(inputs.size(), null));
+        String ttlArg = String.valueOf(ttlSeconds);
+        int initialChunkCapacity = Math.min(inputs.size(), MAX_BATCH_CHUNK_SIZE);
+        List<Integer> positions = new ArrayList<>(initialChunkCapacity);
+        List<LuaInvocation> chunk = new ArrayList<>(initialChunkCapacity);
+        for (int i = 0; i < inputs.size(); i++) {
+            DeliveryPersistedAdvanceInput input = inputs.get(i);
+            if (input == null) {
+                continue;
+            }
+            positions.add(i);
+            chunk.add(new LuaInvocation(
+                    List.of(RedisKeys.userConvState(input.userId(), input.conversationId())),
+                    List.of(String.valueOf(input.boundedSeq()), String.valueOf(input.persistedSeq()), ttlArg)));
+            if (chunk.size() >= MAX_BATCH_CHUNK_SIZE) {
+                executeAdvanceBatchChunk(ADVANCE_FROM_PERSISTED_SCRIPT, positions, chunk, results);
+                positions.clear();
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) {
+            executeAdvanceBatchChunk(ADVANCE_FROM_PERSISTED_SCRIPT, positions, chunk, results);
+        }
+        return results;
+    }
+
+    private void executeAdvanceBatchChunk(
+            DefaultRedisScript<List<?>> script,
+            List<Integer> positions,
+            List<LuaInvocation> chunk,
+            List<AdvanceResult> results) {
+        List<Object> rawResults = RedisClusterSafeBatchExecutor.executeLuaBatch(
+                redisTemplate, script, ReturnType.MULTI, chunk);
+        if (rawResults.size() != chunk.size()) {
+            throw new IllegalStateException("Redis delivery batch state returned mismatched result size");
+        }
+        for (int i = 0; i < chunk.size(); i++) {
+            Object raw = rawResults.get(i);
+            if (!(raw instanceof List<?> list)) {
+                throw new IllegalStateException("Redis delivery state returned an invalid result");
+            }
+            results.set(positions.get(i), parseResult(list));
+        }
+    }
+
     private static AdvanceResult parseResult(List<?> result) {
         if (result == null || result.size() != 3) {
             throw new IllegalStateException("Redis delivery state returned an invalid result");
         }
-        long deliveredSeq = Long.parseLong(String.valueOf(result.get(0)));
+        long deliveredSeq = parseLongElement(result.get(0));
         if (deliveredSeq < 0L) {
             return null;
         }
         return new AdvanceResult(
                 deliveredSeq,
-                Long.parseLong(String.valueOf(result.get(1))) == 1L,
-                Long.parseLong(String.valueOf(result.get(2))) == 1L);
+                parseLongElement(result.get(1)) == 1L,
+                parseLongElement(result.get(2)) == 1L);
+    }
+
+    private static long parseLongElement(Object raw) {
+        if (raw == null) {
+            throw new IllegalStateException("Redis delivery state returned a null element");
+        }
+        if (raw instanceof Number number) {
+            return number.longValue();
+        }
+        if (raw instanceof byte[] bytes) {
+            return Long.parseLong(new String(bytes, StandardCharsets.UTF_8));
+        }
+        return Long.parseLong(String.valueOf(raw));
     }
 }

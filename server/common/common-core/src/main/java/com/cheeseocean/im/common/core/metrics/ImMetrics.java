@@ -340,6 +340,33 @@ public final class ImMetrics {
     }
 
     /**
+     * 绑定网关状态确认（如 {@code delivery}/{@code read}）批处理器队列深度、容量与在途批次数水位。
+     */
+    public static void registerStatusBatcherGauges(
+            String kind,
+            Supplier<Number> queuedSupplier,
+            Supplier<Number> capacitySupplier,
+            Supplier<Number> inflightBatchesSupplier) {
+        String safeKind = kind == null || kind.isBlank() ? "unknown" : kind;
+        registerSupplierGauge("gateway:status_batcher:queued:" + safeKind,
+                "cheeseim.gateway.status.batcher.queue", queuedSupplier, "kind", safeKind, "stat", "queued");
+        registerSupplierGauge("gateway:status_batcher:capacity:" + safeKind,
+                "cheeseim.gateway.status.batcher.queue", capacitySupplier, "kind", safeKind, "stat", "capacity");
+        registerSupplierGauge("gateway:status_batcher:inflight:" + safeKind,
+                "cheeseim.gateway.status.batcher.inflight", inflightBatchesSupplier, "kind", safeKind);
+    }
+
+    /**
+     * 记录网关状态确认单批执行次数、条目数与耗时。{@code kind} 仅允许低基数枚举值（如 {@code delivery}/{@code read}）。
+     */
+    public static void statusBatch(String kind, int size, long startedAtNanos) {
+        String safeKind = kind == null || kind.isBlank() ? "unknown" : kind;
+        count("cheeseim.gateway.status.batch", "kind", safeKind);
+        count("cheeseim.gateway.status.batch.items", Math.max(0, size), "kind", safeKind);
+        time("cheeseim.gateway.status.batch.latency", System.nanoTime() - startedAtNanos, "kind", safeKind);
+    }
+
+    /**
      * 提交后缓存失效与补偿结果统计。region 为固定前缀，result 仅允许有限状态值。
      */
     public static void cacheInvalidation(String region, String result) {

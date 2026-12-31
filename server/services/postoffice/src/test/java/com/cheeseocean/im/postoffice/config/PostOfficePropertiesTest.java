@@ -53,4 +53,19 @@ class PostOfficePropertiesTest {
         assertEquals(4_096, config.getSendPrepareQueueCapacity());
         assertEquals(500L, config.getSendPrepareMaxWaitMs());
     }
+
+    @Test
+    void statusBatchAndInflightStatusDefaultsShouldBeBounded() {
+        PostOfficeProperties properties = new PostOfficeProperties();
+        PostOfficeProperties.BusinessConfig business = properties.getBusiness();
+        PostOfficeProperties.MessageLimitsConfig limits = properties.getMessageLimits();
+
+        assertEquals(true, business.isStatusBatchEnabled());
+        assertEquals(256, business.getStatusBatchSize());
+        assertEquals(8L, business.getStatusBatchLingerMs());
+        assertEquals(8_000, business.getStatusBatchQueueCapacity());
+        assertEquals(16, business.getStatusBatchMaxInflight());
+        assertEquals(1_500L, business.getStatusBatchMaxWaitMs());
+        assertEquals(32, limits.getMaxInflightStatusPerConn());
+    }
 }
