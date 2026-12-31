@@ -97,7 +97,8 @@ cheeseim:
       queue-capacity: ${CHEESEIM_POSTOFFICE_BUSINESS_QUEUE_CAPACITY:40000}
       auth-threads: ${CHEESEIM_POSTOFFICE_AUTH_THREADS:64}
       auth-queue-capacity: ${CHEESEIM_POSTOFFICE_AUTH_QUEUE_CAPACITY:8000}
-      send-prepare-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_QUEUE_CAPACITY:40000}
+      send-prepare-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_QUEUE_CAPACITY:8000}
+      send-prepare-max-wait-ms: ${CHEESEIM_POSTOFFICE_SEND_PREPARE_MAX_WAIT_MS:1500}
       send-completion-queue-capacity: ${CHEESEIM_POSTOFFICE_SEND_COMPLETION_QUEUE_CAPACITY:50000}
     login-lease:
       enforce: ${CHEESEIM_POSTOFFICE_LOGIN_LEASE_ENFORCE:true}

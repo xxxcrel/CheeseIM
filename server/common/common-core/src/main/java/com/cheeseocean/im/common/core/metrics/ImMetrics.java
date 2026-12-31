@@ -210,7 +210,8 @@ public final class ImMetrics {
     }
 
     /**
-     * 记录网关关键高并发事件（如 heartbeat_fastpath/auth_timeout/cleanup_overflow/business_queue_full）。
+     * 记录网关关键高并发事件（如 heartbeat_fastpath/auth_timeout/cleanup_overflow/business_queue_full/
+     * send_prepare_queue_full/send_prepare_queue_timeout）。
      */
     public static void gatewayEvent(String event) {
         count("cheeseim.gateway.event", "event", event);
@@ -267,6 +268,28 @@ public final class ImMetrics {
         registerSupplierGauge("gateway:biz:status_capacity", "cheeseim.gateway.business_executor.queue", statusCapacity, "stat", "status_capacity");
         registerSupplierGauge("gateway:biz:auth_queued", "cheeseim.gateway.business_executor.queue", authQueued, "stat", "auth_queued");
         registerSupplierGauge("gateway:biz:auth_capacity", "cheeseim.gateway.business_executor.queue", authCapacity, "stat", "auth_capacity");
+    }
+
+    /**
+     * 绑定网关 {@code send-prepare} 线程池队列当前积压与容量水位。
+     */
+    public static void registerSendPrepareQueueGauges(
+            Supplier<Number> queuedSupplier,
+            Supplier<Number> capacitySupplier) {
+        registerSupplierGauge("gateway:send_prepare:queued",
+                "cheeseim.gateway.send.prepare.queue", queuedSupplier, "stat", "queued");
+        registerSupplierGauge("gateway:send_prepare:capacity",
+                "cheeseim.gateway.send.prepare.queue", capacitySupplier, "stat", "capacity");
+    }
+
+    /**
+     * 记录网关 {@code send-prepare} 线程池排队等待耗时（统一 SLO Histogram 桶）。
+     */
+    public static void sendPrepareQueueWait(long waitNanos) {
+        Timer.builder("cheeseim.gateway.send.prepare.wait")
+                .serviceLevelObjectives(STAGE_SLO_BUCKETS)
+                .register(Metrics.globalRegistry)
+                .record(Math.max(0L, waitNanos), TimeUnit.NANOSECONDS);
     }
 
     /**

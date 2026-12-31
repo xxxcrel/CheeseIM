@@ -40,4 +40,17 @@ class PostOfficePropertiesTest {
         config.setCleanupThreads(3);
         assertEquals(3, config.getActualCleanupThreads());
     }
+
+    @Test
+    void businessSendPrepareDefaultsShouldBoundQueueAndWaitDeadline() {
+        PostOfficeProperties.BusinessConfig config = new PostOfficeProperties.BusinessConfig();
+
+        assertEquals(8_000, config.getSendPrepareQueueCapacity());
+        assertEquals(1_500L, config.getSendPrepareMaxWaitMs());
+
+        config.setSendPrepareQueueCapacity(4_096);
+        config.setSendPrepareMaxWaitMs(500L);
+        assertEquals(4_096, config.getSendPrepareQueueCapacity());
+        assertEquals(500L, config.getSendPrepareMaxWaitMs());
+    }
 }

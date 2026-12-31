@@ -25,9 +25,13 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 聊天消息处理器。
@@ -41,12 +45,16 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
     public static final String ATTR_ATTACHMENT_TOKEN = "attachmentToken";
 
     private static final Logger log = CommonLoggers.POSTOFFICE;
+    private static final long OVERLOAD_LOG_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1L);
 
     private final ConnectionSessionGuard connectionSessionGuard;
     private final PostOfficeProperties.MessageLimitsConfig messageLimits;
     private final GatewayMessageSender gatewayMessageSender;
     private final AttachmentTokenSigner attachmentTokenSigner;
     private final MeterRegistry meterRegistry;
+    private final AtomicLong lastOverloadLogNanos =
+            new AtomicLong(System.nanoTime() - OVERLOAD_LOG_INTERVAL_NANOS);
+    private final AtomicLong suppressedOverloadLogs = new AtomicLong(0L);
 
     public ChatSendMessageHandler(
             ConnectionSessionGuard connectionSessionGuard,
@@ -118,10 +126,7 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             return sendFuture.handle((deliveryResult, throwable) -> {
                 try {
                     if (throwable != null) {
-                        log.error("event=chat_send_async_failed requestId={} userId={} connectionId={}",
-                                requestId, connection.getUserId(), connection.getConnectionId(),
-                                SafeLogSanitizer.sanitizeThrowable(throwable));
-                        return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(throwable));
+                        return handleSendFailure(requestId, connection, throwable, true);
                     }
                     return buildSendHandleResult(connection, msgData, requestId, deliveryResult);
                 } finally {
@@ -138,12 +143,62 @@ public class ChatSendMessageHandler implements AsyncMessageHandler {
             if (acquiredInflight) {
                 connection.releaseInflightSend();
             }
-            log.error("event=chat_send_failed requestId={} userId={} connectionId={}",
-                    requestId, connection.getUserId(), connection.getConnectionId(),
-                    SafeLogSanitizer.sanitizeThrowable(e));
-            return CompletableFuture.completedFuture(
-                    GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(e)));
+            return CompletableFuture.completedFuture(handleSendFailure(requestId, connection, e, false));
         }
+    }
+
+    private HandleResult handleSendFailure(
+            String requestId,
+            UserConnection connection,
+            Throwable throwable,
+            boolean async) {
+        Throwable root = GatewayErrorMapper.unwrap(throwable);
+        if (isOverloadThrowable(root)) {
+            logOverloadRateLimited(requestId, connection, root);
+            return GatewayErrorMapper.failure(requestId, ErrorCode.SERVICE_UNAVAILABLE);
+        }
+        String event = async ? "chat_send_async_failed" : "chat_send_failed";
+        log.error("event={} requestId={} userId={} connectionId={}",
+                event, requestId, connection.getUserId(), connection.getConnectionId(),
+                SafeLogSanitizer.sanitizeThrowable(throwable));
+        return GatewayErrorMapper.failure(requestId, GatewayErrorMapper.mapException(throwable));
+    }
+
+    private void logOverloadRateLimited(String requestId, UserConnection connection, Throwable root) {
+        long now = System.nanoTime();
+        long last = lastOverloadLogNanos.get();
+        if (now - last >= OVERLOAD_LOG_INTERVAL_NANOS
+                && lastOverloadLogNanos.compareAndSet(last, now)) {
+            long suppressed = suppressedOverloadLogs.getAndSet(0L);
+            log.warn("event=chat_send_overloaded reason={} suppressed={} requestId={} userId={} connectionId={}",
+                    overloadReason(root),
+                    suppressed,
+                    requestId,
+                    connection.getUserId(),
+                    connection.getConnectionId());
+        } else {
+            suppressedOverloadLogs.incrementAndGet();
+        }
+    }
+
+    private static boolean isOverloadThrowable(Throwable root) {
+        if (root instanceof RejectedExecutionException) {
+            return true;
+        }
+        return root instanceof BusinessException businessException
+                && businessException.getErrorCode() == ErrorCode.SERVICE_UNAVAILABLE;
+    }
+
+    private static String overloadReason(Throwable root) {
+        if (root instanceof RejectedExecutionException) {
+            return "send_prepare_queue_full";
+        }
+        if (root instanceof BusinessException businessException
+                && businessException.getMessage() != null
+                && businessException.getMessage().toLowerCase(Locale.ROOT).contains("timeout")) {
+            return "send_prepare_queue_timeout";
+        }
+        return "service_unavailable";
     }
 
     private HandleResult buildSendHandleResult(

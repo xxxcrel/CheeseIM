@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动 / 停止 / 构建微服务模式（模式 B：5 核心服务 + 可选 postdesk）。
+# 启动 / 停止 / 构建微服务模式（模式 B：5 独立服务：postbook/postmaster/postman/postoffice + 可选 postdesk）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,22 +8,39 @@ source "${SCRIPT_DIR}/common.env"
 
 ACTION="${1:-start}"
 WITH_POSTDESK="${WITH_POSTDESK:-${WITH_API_SERVER:-true}}"
+WITH_POSTDEPOT="${WITH_POSTDEPOT:-false}"
 PID_DIR="${RUNTIME_DIR}/microservices"
+
+POSTBOOK_JVM_OPTS="${POSTBOOK_JVM_OPTS:--Xms512m -Xmx1g}"
+POSTMASTER_JVM_OPTS="${POSTMASTER_JVM_OPTS:--Xms512m -Xmx1g}"
+POSTMAN_JVM_OPTS="${POSTMAN_JVM_OPTS:--Xms384m -Xmx768m}"
+POSTOFFICE_JVM_OPTS="${POSTOFFICE_JVM_OPTS:--Xms1g -Xmx1536m -XX:MaxDirectMemorySize=512m}"
+POSTDESK_JVM_OPTS="${POSTDESK_JVM_OPTS:--Xms256m -Xmx512m}"
 
 # 按依赖顺序编排：名称|模块目录|管理端口|JVM参数
 SERVICES=(
-  "postbook|services/postbook|19085|-Xms512m -Xmx1g"
-  "postmaster|services/postmaster|19081|-Xms512m -Xmx1g"
-  "postman|services/postman|19082|-Xms384m -Xmx768m"
-  "postoffice|services/postoffice|19080|-Xms1g -Xmx1536m -XX:MaxDirectMemorySize=512m"
+  "postbook|services/postbook|19085|${POSTBOOK_JVM_OPTS}"
+  "postmaster|services/postmaster|19081|${POSTMASTER_JVM_OPTS}"
+  "postman|services/postman|19082|${POSTMAN_JVM_OPTS}"
+  "postoffice|services/postoffice|19080|${POSTOFFICE_JVM_OPTS}"
 )
 if [[ "${WITH_POSTDESK}" == "true" ]]; then
-  SERVICES+=("postdesk|services/postdesk|19079|-Xms256m -Xmx512m")
+  SERVICES+=("postdesk|services/postdesk|19079|${POSTDESK_JVM_OPTS}")
 fi
 
 build_jars() {
   echo "=== 构建独立微服务 bootJar ==="
-  (cd "${SERVER_DIR}" && ./gradlew :postbook:bootJar :postmaster:bootJar :postman:bootJar :postoffice:bootJar :postdesk:bootJar :postdepot:bootJar)
+  local java_bin java_home
+  java_bin="$(resolve_java25)" || {
+    echo "[error] 未找到 JDK 25，请先设置 JAVA25_HOME 或执行 ./gradlew compileJava" >&2
+    exit 1
+  }
+  java_home="$(cd "$(dirname "${java_bin}")/.." && pwd)"
+  local tasks=(:postbook:bootJar :postmaster:bootJar :postman:bootJar :postoffice:bootJar :postdesk:bootJar)
+  if [[ "${WITH_POSTDEPOT}" == "true" ]]; then
+    tasks+=(:postdepot:bootJar)
+  fi
+  (cd "${SERVER_DIR}" && JAVA_HOME="${java_home}" ./gradlew "${tasks[@]}")
 }
 
 stop_services() {
@@ -69,8 +86,8 @@ start_services() {
 
   local nofile
   nofile="$(ulimit -n)"
-  if (( nofile < 32768 )); then
-    ulimit -n 65536 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，建议先在终端执行 ulimit -n 65536"
+  if [[ "${nofile}" != "unlimited" ]] && (( nofile < 262144 )); then
+    ulimit -n 262144 2>/dev/null || ulimit -n 131072 2>/dev/null || ulimit -n 65536 2>/dev/null || echo "[warn] 当前 ulimit -n=${nofile}，建议先在终端执行 ulimit -n 65536"
   fi
 
   local java_bin
@@ -138,13 +155,24 @@ start_services() {
       jar="$(find_boot_jar "${mod_dir}")"
     fi
 
-    echo "=== 启动 ${name} (mgmt :${mgmt_port}) ==="
+    local service_args=()
+    if [[ "${name}" == "postoffice" ]]; then
+      service_args+=(
+        --cheeseim.postoffice.connection.max-connections="${CHEESEIM_POSTOFFICE_MAX_CONNECTIONS}"
+        --cheeseim.postoffice.connection.auth-rate-limit-per-second="${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_PER_SECOND}"
+        --cheeseim.postoffice.connection.auth-rate-limit-burst="${CHEESEIM_POSTOFFICE_AUTH_RATE_LIMIT_BURST}"
+        --cheeseim.postoffice.business.queue-capacity="${CHEESEIM_POSTOFFICE_BUSINESS_QUEUE_CAPACITY}"
+      )
+    fi
+
+    echo "=== 启动 ${name} (mgmt :${mgmt_port}, jvm='${jvm_opts}') ==="
     # shellcheck disable=SC2086
     setsid "${java_bin}" \
       ${jvm_opts} \
       -XX:+UseG1GC -XX:MaxGCPauseMillis=50 \
       -jar "${jar}" \
       "${common_args[@]}" \
+      "${service_args[@]}" \
       </dev/null > "${log_file}" 2>&1 &
 
     echo $! > "${pid_file}"

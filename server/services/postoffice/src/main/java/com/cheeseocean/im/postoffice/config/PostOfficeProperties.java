@@ -93,7 +93,9 @@ public class PostOfficeProperties {
         /** 异步 CHAT_SEND 前置 Redis 抢占与权限校验独立线程池大小，避免阻塞网关分片线程。 */
         private int sendPrepareThreads = 0;
         /** 异步 CHAT_SEND 前置校验线程池队列容量。 */
-        private int sendPrepareQueueCapacity = 40_000;
+        private int sendPrepareQueueCapacity = 8_000;
+        /** 异步 CHAT_SEND 前置校验任务在队列中的最大允许等待时长（毫秒）；<=0 表示不启用等待超时保护。 */
+        private long sendPrepareMaxWaitMs = 1_500L;
         /** 异步 CHAT_SEND 取得 broker ACK 后执行 accepted 落盘与回包的回调线程池大小。 */
         private int sendCompletionThreads = 0;
         /** 异步 CHAT_SEND 回调线程池队列容量。 */

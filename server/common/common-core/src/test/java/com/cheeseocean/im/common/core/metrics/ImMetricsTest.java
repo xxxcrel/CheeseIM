@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -165,6 +166,21 @@ class ImMetricsTest {
 
         assertEquals(1D, registry.get("cheeseim.postoffice.cleanup.batch").tag("kind", "unknown").counter().count());
         assertEquals(2D, registry.get("cheeseim.postoffice.cleanup.items").tag("kind", "unknown").counter().count());
+    }
+
+    @Test
+    void shouldRegisterSendPrepareQueueGaugesAndRecordWaitTimerAndOverloadEvents() {
+        ImMetrics.registerSendPrepareQueueGauges(() -> 12, () -> 8_000);
+        ImMetrics.sendPrepareQueueWait(TimeUnit.MILLISECONDS.toNanos(25));
+        ImMetrics.gatewayEvent("send_prepare_queue_full");
+        ImMetrics.gatewayEvent("send_prepare_queue_timeout");
+
+        assertEquals(12D, registry.get("cheeseim.gateway.send.prepare.queue").tag("stat", "queued").gauge().value());
+        assertEquals(8_000D, registry.get("cheeseim.gateway.send.prepare.queue").tag("stat", "capacity").gauge().value());
+        assertEquals(1L, registry.get("cheeseim.gateway.send.prepare.wait").timer().count());
+        assertEquals(25D, registry.get("cheeseim.gateway.send.prepare.wait").timer().totalTime(TimeUnit.MILLISECONDS), 0.1D);
+        assertEquals(1D, registry.get("cheeseim.gateway.event").tag("event", "send_prepare_queue_full").counter().count());
+        assertEquals(1D, registry.get("cheeseim.gateway.event").tag("event", "send_prepare_queue_timeout").counter().count());
     }
 
     private static SendMessageReq request() {

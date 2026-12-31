@@ -122,7 +122,10 @@ public final class GatewayErrorMapper {
         return failureAndClose(requestId, code);
     }
 
-    private static Throwable unwrap(Throwable throwable) {
+    /**
+     * 剥离异步包装异常（{@link CompletionException} / {@link ExecutionException}）以定位根因。
+     */
+    static Throwable unwrap(Throwable throwable) {
         Throwable current = throwable;
         while ((current instanceof CompletionException || current instanceof ExecutionException)
                 && current.getCause() != null) {
