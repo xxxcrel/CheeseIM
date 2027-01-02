@@ -90,6 +90,7 @@ export type UiActionKind =
   | "refreshRoster"
   | "addFriend"
   | "createGroup"
+  | "createAgentThread"
   | "sendAttachment"
   | "shareCommit"
   | "shareDiff"
@@ -364,6 +365,64 @@ export type ReviewAgentChangesMessage = WebviewMessageBase<
   "reviewAgentChanges",
   { paths: string[] }
 >;
+export type AgentPermissionMode = "plan" | "ask" | "auto";
+
+export interface AgentThreadMetaPayload {
+  conversationId: string;
+  title: string;
+  repoRoot: string;
+  worktreePath?: string;
+  branchName?: string;
+  activeAgentId: string;
+  permissionMode: AgentPermissionMode;
+  useWorktree?: boolean;
+}
+
+export interface LiveAgentTurnPayload {
+  taskId: string;
+  conversationId: string;
+  agentName: string;
+  streamingText: string;
+  steps: Array<{ kind: string; label: string }>;
+  pendingPermission?: {
+    nonce: string;
+    toolName: string;
+    summary: string;
+  };
+  status: "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled";
+}
+
+export interface AgentWorkbenchMessage extends HostMessageBase<
+  "agentWorkbench",
+  {
+    threads: AgentThreadMetaPayload[];
+    liveTurns: LiveAgentTurnPayload[];
+    daemonConnected: boolean;
+    hostKind?: "cheesedesk" | "cheeseagentd";
+  }
+> {}
+
+export type UpdateAgentThreadMessage = WebviewMessageBase<
+  "updateAgentThread",
+  {
+    conversationId: string;
+    activeAgentId?: string;
+    permissionMode?: AgentPermissionMode;
+    useWorktree?: boolean;
+  }
+>;
+export type ResetAgentThreadMessage = WebviewMessageBase<
+  "resetAgentThread",
+  { conversationId: string }
+>;
+export type ResolveAgentPermissionMessage = WebviewMessageBase<
+  "resolveAgentPermission",
+  { nonce: string; decision: "once" | "session" | "deny" }
+>;
+export type ThreadWorktreeActionMessage = WebviewMessageBase<
+  "threadWorktreeAction",
+  { conversationId: string; action: "commit" | "merge" | "cleanup" | "diff"; message?: string; force?: boolean }
+>;
 export type ManageTrustedBotMessage = WebviewMessageBase<
   "manageTrustedBot",
   { action: "add" | "remove"; botUserId: string }
@@ -450,6 +509,10 @@ export type WebviewToHostMessage =
   | OpenExternalLinkMessage
   | OpenFileLinkMessage
   | ReviewAgentChangesMessage
+  | UpdateAgentThreadMessage
+  | ResetAgentThreadMessage
+  | ResolveAgentPermissionMessage
+  | ThreadWorktreeActionMessage
   | ManageTrustedBotMessage
   | AgentCommandMessage;
 
@@ -529,6 +592,7 @@ export type HostToWebviewMessage =
   | AttachmentMediaMessage
   | ConversationDetailMessage
   | SettingsStateMessage
+  | AgentWorkbenchMessage
   | HostErrorMessage;
 
 export type ParseResult<T> =
@@ -602,6 +666,7 @@ const UI_ACTIONS: ReadonlySet<string> = new Set<UiActionKind>([
   "refreshRoster",
   "addFriend",
   "createGroup",
+  "createAgentThread",
   "sendAttachment",
   "shareCommit",
   "shareDiff",
@@ -1014,6 +1079,63 @@ export function parseWebviewToHostMessage(
         return fail("reviewAgentChanges payload: invalid paths");
       }
       return { ok: true, value: raw as unknown as ReviewAgentChangesMessage };
+    }
+
+    case "updateAgentThread": {
+      const err = hasOnlyKeys(p, new Set(["conversationId", "activeAgentId", "permissionMode", "useWorktree"]));
+      if (err) return fail(`updateAgentThread payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.conversationId)) {
+        return fail("updateAgentThread payload: invalid conversationId");
+      }
+      if (!isOptionalNonEmptyBoundedString(p, "activeAgentId")) {
+        return fail("updateAgentThread payload: invalid activeAgentId");
+      }
+      if ("permissionMode" in p && p.permissionMode !== undefined && p.permissionMode !== "plan" && p.permissionMode !== "ask" && p.permissionMode !== "auto") {
+        return fail("updateAgentThread payload: invalid permissionMode");
+      }
+      if (!isOptionalBoolean(p, "useWorktree")) {
+        return fail("updateAgentThread payload: invalid useWorktree");
+      }
+      return { ok: true, value: raw as unknown as UpdateAgentThreadMessage };
+    }
+
+    case "resetAgentThread": {
+      const err = hasOnlyKeys(p, new Set(["conversationId"]));
+      if (err) return fail(`resetAgentThread payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.conversationId)) {
+        return fail("resetAgentThread payload: invalid conversationId");
+      }
+      return { ok: true, value: raw as unknown as ResetAgentThreadMessage };
+    }
+
+    case "resolveAgentPermission": {
+      const err = hasOnlyKeys(p, new Set(["nonce", "decision"]));
+      if (err) return fail(`resolveAgentPermission payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.nonce)) {
+        return fail("resolveAgentPermission payload: invalid nonce");
+      }
+      if (p.decision !== "once" && p.decision !== "session" && p.decision !== "deny") {
+        return fail("resolveAgentPermission payload: invalid decision");
+      }
+      return { ok: true, value: raw as unknown as ResolveAgentPermissionMessage };
+    }
+
+    case "threadWorktreeAction": {
+      const err = hasOnlyKeys(p, new Set(["conversationId", "action", "message", "force"]));
+      if (err) return fail(`threadWorktreeAction payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.conversationId)) {
+        return fail("threadWorktreeAction payload: invalid conversationId");
+      }
+      if (p.action !== "commit" && p.action !== "merge" && p.action !== "cleanup" && p.action !== "diff") {
+        return fail("threadWorktreeAction payload: invalid action");
+      }
+      if (!isOptionalBoundedString(p, "message", 512)) {
+        return fail("threadWorktreeAction payload: invalid message");
+      }
+      if (!isOptionalBoolean(p, "force")) {
+        return fail("threadWorktreeAction payload: invalid force");
+      }
+      return { ok: true, value: raw as unknown as ThreadWorktreeActionMessage };
     }
 
     case "manageTrustedBot": {
@@ -2111,6 +2233,29 @@ export function parseHostToWebviewMessage(
         return fail("settingsState payload: invalid notice");
       }
       return { ok: true, value: raw as unknown as SettingsStateMessage };
+    }
+
+    case "agentWorkbench": {
+      const err = hasOnlyKeys(
+        p,
+        new Set(["threads", "liveTurns", "daemonConnected", "hostKind"]),
+      );
+      if (err) return fail(`agentWorkbench payload: ${err}`);
+      if (!Array.isArray(p.threads) || !Array.isArray(p.liveTurns)) {
+        return fail("agentWorkbench payload: invalid lists");
+      }
+      if (typeof p.daemonConnected !== "boolean") {
+        return fail("agentWorkbench payload: invalid daemonConnected");
+      }
+      if (
+        "hostKind" in p &&
+        p.hostKind !== undefined &&
+        p.hostKind !== "cheesedesk" &&
+        p.hostKind !== "cheeseagentd"
+      ) {
+        return fail("agentWorkbench payload: invalid hostKind");
+      }
+      return { ok: true, value: raw as unknown as AgentWorkbenchMessage };
     }
 
     case "error": {

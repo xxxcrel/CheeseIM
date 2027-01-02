@@ -3189,3 +3189,139 @@ body.vscode-high-contrast-light textarea:focus-visible {
   outline: 2px solid var(--vscode-focusBorder, #f38518);
   outline-offset: 1px;
 }
+
+/* Agent Workbench — Live Turn & Capsule Bar */
+.agent-live-turn-card {
+  margin: 6px 12px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 184, 0, 0.36);
+  background: rgba(245, 184, 0, 0.08);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.agent-live-turn-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.agent-live-turn-status {
+  font-size: 11px;
+  color: #f5b800;
+}
+
+body.vscode-light .agent-live-turn-status {
+  color: #b45309;
+}
+
+.agent-live-turn-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0 0 6px;
+}
+
+.agent-live-turn-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 4px 0 6px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.agent-perm-card {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 184, 0, 0.45);
+  background: var(--vscode-editor-background, rgba(0, 0, 0, 0.2));
+}
+
+.agent-perm-summary {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+}
+
+.agent-perm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-perm-btn-allow {
+  background: #f5b800;
+  color: #181404;
+  border: 1px solid rgba(245, 184, 0, 0.8);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.agent-perm-btn-session {
+  background: rgba(245, 184, 0, 0.14);
+  color: inherit;
+  border: 1px solid rgba(245, 184, 0, 0.45);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-perm-btn-deny {
+  background: transparent;
+  color: var(--vscode-errorForeground, #f48771);
+  border: 1px solid rgba(244, 135, 113, 0.45);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-capsule-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px 2px;
+  font-size: 11px;
+}
+
+.agent-capsule-select {
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, rgba(128, 128, 128, 0.35));
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.agent-capsule-btn {
+  background: rgba(245, 184, 0, 0.12);
+  color: inherit;
+  border: 1px solid rgba(245, 184, 0, 0.36);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-capsule-btn:hover {
+  background: rgba(245, 184, 0, 0.22);
+}
+
+.agent-capsule-btn-muted {
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}

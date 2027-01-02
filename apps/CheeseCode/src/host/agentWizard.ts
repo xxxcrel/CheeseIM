@@ -7,27 +7,30 @@ import {
   type ManagedLocalAgentConfig,
 } from "./agentRuntime";
 import type { SessionService } from "./contracts";
+import { AgentDaemonClient } from "./agentDaemonClient";
 import { updateTrustedBotUserId } from "./trustedBots";
 
 interface EnginePickItem extends vscode.QuickPickItem {
-  kindChoice: "existing" | "new";
+  kindChoice: "existing" | "new" | "acp_install";
   existingBotUserId?: string;
   runner?: LocalAgentRunnerKind;
   binaryPath?: string;
   iconPreset?: string;
   defaultName?: string;
+  installHint?: string;
 }
 
 /**
  * 30 秒无感接入向导：
- * 自动探测本机 Claude / Codex / OpenCode / Ollama 或自定义 API Key，
- * 自动调用 POST /api/im/bots 签发托管凭证（写入 SecretStorage）、拉入当前群、加入可信白名单并启动内置 Runtime。
+ * 优先探测本机 ACP 守护进程 `/v1/agents/detect`（缺失 adapter 提供安装命令复制），
+ * 并回退探测本机 Claude / Codex / OpenCode / Ollama CLI 或自定义 API Key。
  */
 export async function runSetupLocalAgentWizard(
   session: SessionService,
   runtime: LocalAgentRuntime,
   targetGroupId?: string,
   globalState?: vscode.Memento,
+  daemonClient?: AgentDaemonClient,
 ): Promise<boolean> {
   const snap = session.getSnapshot();
   if (!session.isConnected() || !snap.userId || !snap.endpoints) {
@@ -40,6 +43,9 @@ export async function runSetupLocalAgentWizard(
   }
 
   const detected = detectLocalAgents();
+  const acpEngines = daemonClient
+    ? await daemonClient.detectEngines().catch(() => [])
+    : [];
   const localConfigs = runtime.getConfigs().filter((c) => c.ownerUserId === snap.userId);
   const picks: EnginePickItem[] = [];
 
@@ -54,7 +60,41 @@ export async function runSetupLocalAgentWizard(
     });
   }
 
-  // 2. 自动探测到的本机 Coding Agent
+  // 2. 守护进程探测到的 ACP 标准引擎（优先展示，缺失 adapter 提供安装命令复制）
+  for (const eng of acpEngines) {
+    if (eng.present) {
+      picks.push({
+        label: `$(sparkle) ACP · ${eng.label}`,
+        description: "已就绪（支持双宿主与真逐字流）",
+        detail: eng.binaryPath || eng.binary || eng.id,
+        kindChoice: "new",
+        runner:
+          eng.id.includes("agy")
+            ? "cli_agy"
+            : eng.id.includes("codex")
+              ? "cli_codex"
+              : eng.id.includes("claude")
+                ? "cli_claude"
+                : eng.id.includes("opencode")
+                  ? "cli_opencode"
+                  : "openai_compat",
+        binaryPath: eng.binaryPath,
+        iconPreset: "agent",
+        defaultName: eng.label,
+      });
+    } else if (eng.installHint) {
+      picks.push({
+        label: `$(cloud-download) ACP · ${eng.label}（未安装）`,
+        description: "点击复制安装命令",
+        detail: eng.installHint,
+        kindChoice: "acp_install",
+        defaultName: eng.label,
+        installHint: eng.installHint,
+      });
+    }
+  }
+
+  // 3. 自动探测到的本机 Coding Agent（离线/兜底）
   for (const item of detected) {
     picks.push({
       label: `${item.present ? "$(sparkle)" : "$(terminal)"} ${item.label}`,
@@ -68,7 +108,7 @@ export async function runSetupLocalAgentWizard(
     });
   }
 
-  // 3. 自定义 OpenAI / Gemini / DeepSeek / vLLM 兼容 API
+  // 4. 自定义 OpenAI / Gemini / DeepSeek / vLLM 兼容 API
   picks.push({
     label: "$(cloud) 自定义 OpenAI / Gemini / 私有模型 API",
     description: "填 Base URL + API Key + Model（Key 仅存系统钥匙串）",
@@ -85,6 +125,14 @@ export async function runSetupLocalAgentWizard(
     ignoreFocusOut: true,
   });
   if (!chosen) return false;
+
+  if (chosen.kindChoice === "acp_install" && chosen.installHint) {
+    await vscode.env.clipboard.writeText(chosen.installHint);
+    void vscode.window.showInformationMessage(
+      `CheeseIM: 已复制 ${chosen.defaultName ?? "ACP"} 安装命令，在终端执行后重新检测即可。`,
+    );
+    return false;
+  }
 
   const endpointKey = `${snap.endpoints.apiBaseUrl}|${snap.endpoints.wsUrl}`;
 

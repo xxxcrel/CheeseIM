@@ -41,7 +41,7 @@ export interface ConversationListViewProps {
   onUiAction: (action: UiActionKind) => void;
 }
 
-type FilterTab = "all" | "unread" | "group" | "contacts";
+type FilterTab = "all" | "unread" | "group" | "agent" | "contacts";
 
 const STATUS_META: Record<ConnectionPhase, { label: string; tone: string }> = {
   connected: { label: "已连接", tone: "ok" },
@@ -141,6 +141,13 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
       }
       if (filter === "group" && c.kind !== "group") {
         return false;
+      }
+      if (filter === "agent") {
+        const isAgentConv =
+          c.title.includes("[CheeseIM Agent Thread]") ||
+          c.lastMessagePreview.includes("[CheeseIM Agent Thread]") ||
+          /\bagent\b/i.test(c.title);
+        if (!isAgentConv) return false;
       }
       if (query) {
         const hay = `${c.title}\n${c.lastMessagePreview}`.toLowerCase();
@@ -450,6 +457,18 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
                     <IconUsers size={13} />
                     <span>创建群聊</span>
                   </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="conv-plus-menu-item"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      onUiAction("createAgentThread");
+                    }}
+                  >
+                    <IconPlus size={13} />
+                    <span>新建 Thread</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -461,6 +480,7 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
               ["all", "全部"],
               ["unread", "未读"],
               ["group", "群聊"],
+              ["agent", "Agent"],
               ["contacts", "通讯录"],
             ] as const
           ).map(([key, label]) => (

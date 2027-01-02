@@ -16,6 +16,8 @@ import React, {
   useState,
 } from "react";
 import type {
+  AgentPermissionMode,
+  AgentThreadMetaPayload,
   AttachmentMediaPayload,
   AttachmentMediaVariant,
   ConnectionPhase,
@@ -24,6 +26,7 @@ import type {
   ConversationProjection,
   FriendRequestActionKind,
   GroupMemberActionKind,
+  LiveAgentTurnPayload,
   MessageDeliveryState,
   MessageProjection,
   ReplyToPayload,
@@ -130,6 +133,23 @@ export interface ChatViewProps {
   onReviewAgentChanges?: (paths: string[]) => void;
   onManageTrustedBot: (action: "add" | "remove", botUserId: string) => void;
   onExecuteAgentCommand?: (command: string, replyToMsgId?: string) => void;
+  agentThreads?: AgentThreadMetaPayload[];
+  liveAgentTurns?: LiveAgentTurnPayload[];
+  agentDaemonConnected?: boolean;
+  onUpdateAgentThread?: (patch: {
+    conversationId: string;
+    activeAgentId?: string;
+    permissionMode?: AgentPermissionMode;
+    useWorktree?: boolean;
+  }) => void;
+  onResetAgentThread?: (conversationId: string) => void;
+  onResolveAgentPermission?: (nonce: string, decision: "once" | "session" | "deny") => void;
+  onThreadWorktreeAction?: (params: {
+    conversationId: string;
+    action: "commit" | "merge" | "cleanup" | "diff";
+    message?: string;
+    force?: boolean;
+  }) => void;
   onLoadAttachmentMedia: (ref: {
     localId: string;
     serverMsgId?: string;
@@ -237,6 +257,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onReviewAgentChanges,
   onManageTrustedBot,
   onExecuteAgentCommand,
+  agentThreads,
+  liveAgentTurns,
+  agentDaemonConnected,
+  onUpdateAgentThread,
+  onResetAgentThread,
+  onResolveAgentPermission,
+  onThreadWorktreeAction,
   onLoadAttachmentMedia,
   onDownloadAttachment,
   onLoadConversationDetail,
@@ -279,6 +306,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
   const useModEnter = session.sendKey === "mod+enter";
   const sendHint = useModEnter ? "Ctrl/Cmd+Enter 发送，Enter 换行" : "Enter 发送，Shift+Enter 换行";
+
+  const activeAgentThread = useMemo(() => {
+    if (!messagesState?.conversationId) return undefined;
+    return (agentThreads ?? []).find(
+      (t) => t.conversationId === messagesState.conversationId,
+    );
+  }, [agentThreads, messagesState?.conversationId]);
+
+  const visibleLiveTurns = useMemo(() => {
+    if (!messagesState?.conversationId || !liveAgentTurns?.length) return [];
+    const terminalTaskIds = new Set<string>();
+    for (const m of messagesState.items) {
+      if (!m.text || m.revoked) continue;
+      if (
+        m.text.includes("status=succeeded") ||
+        m.text.includes("status=failed") ||
+        m.text.includes("status=cancelled")
+      ) {
+        const match = m.text.match(/taskId=([^\s\n]+)/);
+        if (match?.[1]) terminalTaskIds.add(match[1]);
+      }
+    }
+    return liveAgentTurns.filter(
+      (turn) =>
+        turn.conversationId === messagesState.conversationId &&
+        !terminalTaskIds.has(turn.taskId),
+    );
+  }, [liveAgentTurns, messagesState?.conversationId, messagesState?.items]);
 
   useEffect(() => {
     setReplyId(undefined);
@@ -1316,6 +1371,70 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </React.Fragment>
           );
         })}
+        {visibleLiveTurns.map((turn) => (
+          <div key={turn.taskId} className="agent-live-turn-card" role="status">
+            <div className="agent-live-turn-header">
+              <span>{turn.agentName}</span>
+              <span className="agent-live-turn-status">
+                {turn.status === "waiting_approval"
+                  ? "等待审批"
+                  : turn.status === "running"
+                    ? "执行中…"
+                    : turn.status === "succeeded"
+                      ? "已完成"
+                      : turn.status === "cancelled"
+                        ? "已取消"
+                        : "执行失败"}
+              </span>
+            </div>
+            {turn.steps.length > 0 && (
+              <div className="agent-live-turn-steps">
+                {turn.steps.slice(-5).map((step, idx) => (
+                  <div key={`${step.kind}-${idx}`}>· {step.label}</div>
+                ))}
+              </div>
+            )}
+            {turn.streamingText && (
+              <div className="agent-live-turn-text">{turn.streamingText}</div>
+            )}
+            {turn.pendingPermission && (
+              <div className="agent-perm-card">
+                <div className="agent-perm-summary">
+                  <strong>{turn.pendingPermission.toolName}</strong>：{turn.pendingPermission.summary}
+                </div>
+                <div className="agent-perm-actions">
+                  <button
+                    type="button"
+                    className="agent-perm-btn-allow"
+                    onClick={() =>
+                      onResolveAgentPermission?.(turn.pendingPermission!.nonce, "once")
+                    }
+                  >
+                    允许一次
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-perm-btn-session"
+                    onClick={() =>
+                      onResolveAgentPermission?.(turn.pendingPermission!.nonce, "session")
+                    }
+                  >
+                    本会话始终允许
+                  </button>
+                  <button
+                    type="button"
+                    className="agent-perm-btn-deny"
+                    onClick={() =>
+                      onResolveAgentPermission?.(turn.pendingPermission!.nonce, "deny")
+                    }
+                  >
+                    拒绝
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
           </div>
 
           <footer className="chat-composer" ref={composerRef}>
@@ -1557,7 +1676,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   placeholder={
                     session.phase !== "connected"
                       ? "离线中，可继续编辑草稿，重连后发送…"
-                      : `给 ${messagesState.title} 发消息（${sendHint}）…`
+                      : activeAgentThread
+                        ? `直接向 ${activeAgentThread.activeAgentId} 发指令（免 @，${sendHint}）…`
+                        : `给 ${messagesState.title} 发消息（${sendHint}）…`
                   }
                   rows={isCompact ? 2 : 2}
                   aria-label="输入消息"
@@ -1578,6 +1699,120 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </button>
               </div>
             </div>
+            {activeAgentThread && (
+              <div className="agent-capsule-bar" aria-label="Agent Thread 控制栏">
+                <select
+                  className="agent-capsule-select"
+                  value={activeAgentThread.activeAgentId}
+                  aria-label="切换 Agent 引擎"
+                  onChange={(e) =>
+                    onUpdateAgentThread?.({
+                      conversationId: activeAgentThread.conversationId,
+                      activeAgentId: e.target.value,
+                    })
+                  }
+                >
+                  <option value="agy">Antigravity (agy)</option>
+                  <option value="opencode">OpenCode</option>
+                  <option value="claude-code-acp">Claude Code</option>
+                  <option value="codex-acp">Codex</option>
+                </select>
+                <select
+                  className="agent-capsule-select"
+                  value={activeAgentThread.permissionMode}
+                  aria-label="切换权限档位"
+                  onChange={(e) =>
+                    onUpdateAgentThread?.({
+                      conversationId: activeAgentThread.conversationId,
+                      permissionMode: e.target.value as AgentPermissionMode,
+                    })
+                  }
+                >
+                  <option value="plan">Plan 只读</option>
+                  <option value="ask">Ask 审批</option>
+                  <option value="auto">Auto 自动</option>
+                </select>
+                <button
+                  type="button"
+                  className={
+                    activeAgentThread.useWorktree
+                      ? "agent-capsule-btn"
+                      : "agent-capsule-btn-muted"
+                  }
+                  onClick={() =>
+                    onUpdateAgentThread?.({
+                      conversationId: activeAgentThread.conversationId,
+                      useWorktree: !activeAgentThread.useWorktree,
+                    })
+                  }
+                >
+                  {activeAgentThread.useWorktree ? "Worktree" : "当前目录"}
+                </button>
+                <button
+                  type="button"
+                  className="agent-capsule-btn-muted"
+                  onClick={() => onResetAgentThread?.(activeAgentThread.conversationId)}
+                  title="重置 ACP 会话上下文"
+                >
+                  /new
+                </button>
+                {(activeAgentThread.useWorktree || activeAgentThread.worktreePath) && (
+                  <>
+                    <button
+                      type="button"
+                      className="agent-capsule-btn"
+                      onClick={() =>
+                        onThreadWorktreeAction?.({
+                          conversationId: activeAgentThread.conversationId,
+                          action: "diff",
+                        })
+                      }
+                    >
+                      Review
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-capsule-btn-muted"
+                      onClick={() =>
+                        onThreadWorktreeAction?.({
+                          conversationId: activeAgentThread.conversationId,
+                          action: "commit",
+                        })
+                      }
+                    >
+                      提交
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-capsule-btn-muted"
+                      onClick={() =>
+                        onThreadWorktreeAction?.({
+                          conversationId: activeAgentThread.conversationId,
+                          action: "merge",
+                        })
+                      }
+                    >
+                      合并
+                    </button>
+                    <button
+                      type="button"
+                      className="agent-capsule-btn-muted"
+                      onClick={() =>
+                        onThreadWorktreeAction?.({
+                          conversationId: activeAgentThread.conversationId,
+                          action: "cleanup",
+                        })
+                      }
+                    >
+                      清理
+                    </button>
+                  </>
+                )}
+                {agentDaemonConnected === false && (
+                  <span className="agent-live-turn-status">守护进程离线</span>
+                )}
+              </div>
+            )}
           </footer>
         </div>
 

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { AgentDaemonClient } from "./host/agentDaemonClient";
 import { LocalAgentRuntime } from "./host/agentRuntime";
 import { runSetupLocalAgentWizard } from "./host/agentWizard";
 import type {
@@ -46,6 +47,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
   const projects = new ProjectGroupStore(context, session, git);
   const share = new ShareController(session, projects, git, previewSinkProxy);
   const agentRuntime = new LocalAgentRuntime(context, outputChannel);
+  const agentDaemon = new AgentDaemonClient({ logger: safeLog });
 
   let lastAgentOwnerKey = "";
   context.subscriptions.push(
@@ -71,6 +73,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
       agentRuntime,
       typeof groupId === "string" ? groupId : undefined,
       context.globalState,
+      agentDaemon,
     );
   };
 
@@ -123,6 +126,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     onRenameBot: async (botUserId, displayName) => {
       await agentRuntime.renameBot(botUserId, displayName);
     },
+    agentDaemon,
   });
   viewsRef = views;
 
@@ -188,6 +192,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
   context.subscriptions.push(
     outputChannel,
     agentRuntime,
+    agentDaemon,
     views,
     share,
     projects,

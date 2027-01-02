@@ -13,6 +13,7 @@ import {
 import {
   PROTOCOL_VERSION,
   parseWebviewToHostMessage,
+  type AgentThreadMetaPayload,
   type AttachmentKind,
   type AttachmentProjection,
   type ConversationActionKind,
@@ -23,6 +24,7 @@ import {
   type GroupMemberProjection,
   type HostErrorAction,
   type HostToWebviewMessage,
+  type LiveAgentTurnPayload,
   type MessageDeliveryState,
   type MessageProjection,
   type RosterPayload,
@@ -32,6 +34,7 @@ import {
   type ViewKind,
   type WebviewToHostMessage,
 } from "../shared/events";
+import type { AgentDaemonClient, AgentDaemonEvent } from "./agentDaemonClient";
 import {
   readEffectiveTrustedBotUserIds,
   updateTrustedBotUserId,
@@ -90,6 +93,7 @@ export interface ViewsControllerDeps {
   onShareLog: (preferredConversationId?: string) => Promise<void>;
   onSetupLocalAgent?: (groupId?: string) => Promise<void>;
   onRenameBot?: (botUserId: string, displayName: string) => Promise<void>;
+  agentDaemon?: AgentDaemonClient;
 }
 
 const INLINE_MEDIA_MAX_BYTES = 6 * 1024 * 1024;
@@ -283,6 +287,10 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
   private activeReadViewKind: ViewKind | null = null;
   private cachedProjectContext: ActiveProjectContext | null = null;
   private globalPreview: SharePreviewProjection | null = null;
+  private agentThreads: AgentThreadMetaPayload[] = [];
+  private readonly liveAgentTurns = new Map<string, LiveAgentTurnPayload>();
+  private agentDaemonConnected = false;
+  private agentHostKind?: "cheesedesk" | "cheeseagentd";
   private windowFocused: boolean;
   private disposed = false;
 
@@ -349,9 +357,19 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           this.evaluateReadQualification();
         }
       }),
+      ...(deps.agentDaemon
+        ? [
+            deps.agentDaemon.onEvent((evt) => {
+              this.handleAgentDaemonEvent(evt);
+            }),
+          ]
+        : []),
     );
 
     void this.refreshProjectContextOnly();
+    if (deps.agentDaemon) {
+      void this.syncAgentWorkbench();
+    }
   }
 
   private log(op: string): void {
@@ -1087,6 +1105,113 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     this.postToView(state, "sessionStatus", status);
   }
 
+  private pushAgentWorkbench(state: ViewState): void {
+    this.postToView(state, "agentWorkbench", {
+      threads: this.agentThreads,
+      liveTurns: Array.from(this.liveAgentTurns.values()),
+      daemonConnected: this.agentDaemonConnected,
+      hostKind: this.agentHostKind,
+    });
+  }
+
+  private broadcastAgentWorkbench(): void {
+    for (const s of this.viewStates.values()) {
+      if (s.viewKind !== "settings") {
+        this.pushAgentWorkbench(s);
+      }
+    }
+  }
+
+  private async syncAgentWorkbench(): Promise<void> {
+    if (!this.deps.agentDaemon) return;
+    try {
+      const runtime = await this.deps.agentDaemon.ensureConnected(false);
+      this.agentDaemonConnected = runtime !== null;
+      this.agentHostKind = runtime?.hostKind;
+      if (runtime) {
+        const list = await this.deps.agentDaemon.listThreads();
+        this.agentThreads = list.map((t) => ({
+          conversationId: t.conversationId,
+          title: t.title,
+          repoRoot: t.repoRoot,
+          worktreePath: t.worktreePath,
+          branchName: t.branchName,
+          activeAgentId: t.activeAgentId,
+          permissionMode: t.permissionMode,
+          useWorktree: t.useWorktree,
+        }));
+      }
+    } catch {
+      this.agentDaemonConnected = false;
+    }
+    this.broadcastAgentWorkbench();
+  }
+
+  private handleAgentDaemonEvent(evt: AgentDaemonEvent): void {
+    if (evt.type === "runtime_yielding") {
+      this.agentDaemonConnected = false;
+      this.agentHostKind = undefined;
+      this.broadcastAgentWorkbench();
+      return;
+    }
+    const rt = this.deps.agentDaemon?.getRuntime();
+    this.agentDaemonConnected = rt !== null && rt !== undefined;
+    this.agentHostKind = rt?.hostKind;
+
+    if (evt.type === "worktree_changed") {
+      void this.syncAgentWorkbench();
+      return;
+    }
+    if (!evt.taskId || !evt.conversationId) {
+      return;
+    }
+    const existing: LiveAgentTurnPayload = this.liveAgentTurns.get(evt.taskId) ?? {
+      taskId: evt.taskId,
+      conversationId: evt.conversationId,
+      agentName: typeof evt.payload?.agentName === "string" ? evt.payload.agentName : "Agent",
+      streamingText: "",
+      steps: [],
+      status: "running",
+    };
+
+    if (evt.type === "turn_started") {
+      existing.status = "running";
+    } else if (evt.type === "text_delta" && typeof evt.payload?.delta === "string") {
+      existing.streamingText += evt.payload.delta;
+    } else if (evt.type === "tool_step" && typeof evt.payload?.label === "string") {
+      const kind = typeof evt.payload?.kind === "string" ? evt.payload.kind : "tool";
+      existing.steps = [...existing.steps.slice(-24), { kind, label: evt.payload.label }];
+    } else if (evt.type === "permission_requested") {
+      const nonce = typeof evt.payload?.nonce === "string" ? evt.payload.nonce : "";
+      if (nonce) {
+        existing.status = "waiting_approval";
+        existing.pendingPermission = {
+          nonce,
+          toolName: typeof evt.payload?.toolName === "string" ? evt.payload.toolName : "tool",
+          summary: typeof evt.payload?.summary === "string" ? evt.payload.summary : "请求执行敏感操作",
+        };
+      }
+    } else if (evt.type === "permission_resolved") {
+      existing.pendingPermission = undefined;
+      existing.status = "running";
+    } else if (evt.type === "turn_completed") {
+      const st = evt.payload?.status;
+      existing.status =
+        st === "failed" || st === "cancelled" || st === "succeeded" ? st : "succeeded";
+      existing.pendingPermission = undefined;
+      // 终态保留短窗口供 IM 终态消息到达去重后清理
+      const completedId = evt.taskId;
+      setTimeout(() => {
+        if (this.liveAgentTurns.get(completedId)?.status !== "running") {
+          this.liveAgentTurns.delete(completedId);
+          this.broadcastAgentWorkbench();
+        }
+      }, 6000);
+    }
+    this.liveAgentTurns.set(evt.taskId, existing);
+    this.broadcastAgentWorkbench();
+  }
+
   private getActiveConversationId(): string | undefined {
     return (
       this.viewStates.get("chat")?.conversationId ??
@@ -1616,8 +1741,10 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       } else if (viewKind === "conversations") {
         this.pushConversations(state);
         this.pushRoster(state);
+        this.pushAgentWorkbench(state);
       } else {
         this.hydrateChatView(state);
+        this.pushAgentWorkbench(state);
       }
       return;
     }
@@ -1864,6 +1991,21 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
         try {
           await this.deps.session.sendText(convId, textToSend, msg.payload.replyTo);
+          // 个人 Agent Thread 免 @ 直接投递到本机 ACP 守护进程
+          const thread = this.agentThreads.find((t) => t.conversationId === convId);
+          if (thread && this.deps.agentDaemon) {
+            const snap = this.deps.session.getSnapshot();
+            void this.deps.agentDaemon
+              .startTurn(convId, {
+                prompt: textToSend,
+                quotedText: msg.payload.replyTo?.preview,
+                senderId: snap.userId ?? "",
+                isOwner: true,
+              })
+              .catch((err) => {
+                this.log(`agent.startTurn failed: ${err instanceof Error ? err.message : String(err)}`);
+              });
+          }
         } catch (err) {
           if (msg.epoch !== this.deps.session.getEpoch()) return;
           const stillBound = this.viewStates.get(state.viewKind) === state &&
@@ -2089,6 +2231,134 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           msg.payload.paths,
           msg.requestId,
         );
+        return;
+      }
+
+      case "updateAgentThread": {
+        if (!this.deps.agentDaemon) {
+          this.pushError(state, "AGENT_DAEMON_UNAVAILABLE", "本机 ACP 守护进程未启用", ["dismiss"], msg.requestId);
+          return;
+        }
+        try {
+          await this.deps.agentDaemon.updateThread(msg.payload.conversationId, {
+            activeAgentId: msg.payload.activeAgentId,
+            permissionMode: msg.payload.permissionMode,
+            useWorktree: msg.payload.useWorktree,
+          });
+          await this.syncAgentWorkbench();
+        } catch (err) {
+          this.pushError(
+            state,
+            "AGENT_THREAD_UPDATE_FAILED",
+            `更新 Agent Thread 失败：${err instanceof Error ? err.message : String(err)}`,
+            ["dismiss"],
+            msg.requestId,
+          );
+        }
+        return;
+      }
+
+      case "resetAgentThread": {
+        if (!this.deps.agentDaemon) {
+          this.pushError(state, "AGENT_DAEMON_UNAVAILABLE", "本机 ACP 守护进程未启用", ["dismiss"], msg.requestId);
+          return;
+        }
+        try {
+          await this.deps.agentDaemon.resetThread(msg.payload.conversationId);
+          for (const [taskId, turn] of this.liveAgentTurns.entries()) {
+            if (turn.conversationId === msg.payload.conversationId) {
+              this.liveAgentTurns.delete(taskId);
+            }
+          }
+          this.broadcastAgentWorkbench();
+        } catch (err) {
+          this.pushError(
+            state,
+            "AGENT_THREAD_RESET_FAILED",
+            `重置上下文失败：${err instanceof Error ? err.message : String(err)}`,
+            ["dismiss"],
+            msg.requestId,
+          );
+        }
+        return;
+      }
+
+      case "resolveAgentPermission": {
+        if (!this.deps.agentDaemon) {
+          this.pushError(state, "AGENT_DAEMON_UNAVAILABLE", "本机 ACP 守护进程未启用", ["dismiss"], msg.requestId);
+          return;
+        }
+        const actorUserId = this.deps.session.getSnapshot().userId ?? "";
+        try {
+          await this.deps.agentDaemon.resolvePermission(
+            msg.payload.nonce,
+            msg.payload.decision,
+            actorUserId,
+          );
+          for (const turn of this.liveAgentTurns.values()) {
+            if (turn.pendingPermission?.nonce === msg.payload.nonce) {
+              turn.pendingPermission = undefined;
+              turn.status = msg.payload.decision === "deny" ? "cancelled" : "running";
+            }
+          }
+          this.broadcastAgentWorkbench();
+        } catch (err) {
+          this.pushError(
+            state,
+            "AGENT_PERM_FAILED",
+            `审批操作失败：${err instanceof Error ? err.message : String(err)}`,
+            ["dismiss"],
+            msg.requestId,
+          );
+        }
+        return;
+      }
+
+      case "threadWorktreeAction": {
+        if (!this.deps.agentDaemon) {
+          this.pushError(state, "AGENT_DAEMON_UNAVAILABLE", "本机 ACP 守护进程未启用", ["dismiss"], msg.requestId);
+          return;
+        }
+        const { conversationId, action, message, force } = msg.payload;
+        try {
+          if (action === "diff") {
+            const diff = await this.deps.agentDaemon.getThreadDiff(conversationId);
+            const doc = await vscode.workspace.openTextDocument({
+              language: "diff",
+              content: diff.patch || "# 当前 Worktree 无未提交变更\n",
+            });
+            await vscode.window.showTextDocument(doc, { preview: true });
+          } else if (action === "commit") {
+            const commitMsg =
+              message?.trim() ||
+              (await vscode.window.showInputBox({
+                title: "CheeseIM: 提交 Agent Worktree 变更",
+                prompt: "输入提交信息",
+                value: "chore: apply agent changes",
+                ignoreFocusOut: true,
+              }))?.trim();
+            if (!commitMsg) return;
+            await this.deps.agentDaemon.commitThreadWorktree(conversationId, commitMsg);
+            void vscode.window.showInformationMessage("CheeseIM: Worktree 变更已提交。");
+            await this.syncAgentWorkbench();
+          } else if (action === "merge") {
+            await this.deps.agentDaemon.mergeThreadWorktree(conversationId);
+            void vscode.window.showInformationMessage("CheeseIM: Worktree 分支已合并至主工作区。");
+            await this.syncAgentWorkbench();
+          } else if (action === "cleanup") {
+            await this.deps.agentDaemon.cleanupThreadWorktree(conversationId, Boolean(force));
+            void vscode.window.showInformationMessage("CheeseIM: Worktree 已清理。");
+            await this.syncAgentWorkbench();
+          }
+        } catch (err) {
+          this.pushError(
+            state,
+            "WORKTREE_ACTION_FAILED",
+            `Worktree 操作失败：${err instanceof Error ? err.message : String(err)}`,
+            ["dismiss"],
+            msg.requestId,
+          );
+        }
         return;
       }
 
@@ -2700,6 +2970,9 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       case "createGroup":
         await this.createGroupCommand();
         return;
+      case "createAgentThread":
+        await this.createAgentThreadCommand(state);
+        return;
       case "sendAttachment":
         await this.handleSendAttachment(state);
         return;
@@ -2718,6 +2991,168 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       case "clearFilters":
         return;
+    }
+  }
+
+  private async createAgentThreadCommand(state: ViewState): Promise<void> {
+    if (!this.deps.session.isConnected()) {
+      void vscode.window.showWarningMessage("CheeseIM: 请先登录并连接服务端后再新建 Agent Thread。");
+      return;
+    }
+    if (!this.deps.agentDaemon) {
+      if (this.deps.onSetupLocalAgent) {
+        await this.deps.onSetupLocalAgent();
+      } else {
+        void vscode.window.showWarningMessage("CheeseIM: 本机 ACP 守护进程未启用。");
+      }
+      return;
+    }
+    const repoRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!repoRoot) {
+      void vscode.window.showWarningMessage("CheeseIM: 请先打开一个工作区目录后再新建 Agent Thread。");
+      return;
+    }
+
+    let engines: Array<{ id: string; label: string; present: boolean; installHint?: string }> = [];
+    try {
+      engines = await this.deps.agentDaemon.detectEngines();
+    } catch (err) {
+      void vscode.window.showWarningMessage(
+        `CheeseIM: 无法连接本机 ACP 守护进程（${err instanceof Error ? err.message : String(err)}）。`,
+      );
+      return;
+    }
+
+    const fallbackEngines: Array<{
+      id: string;
+      label: string;
+      present: boolean;
+      installHint?: string;
+    }> = [
+      { id: "agy", label: "Antigravity (agy)", present: true },
+      { id: "opencode", label: "OpenCode", present: true },
+      { id: "claude-code-acp", label: "Claude Code (ACP)", present: true },
+      { id: "codex-acp", label: "Codex (ACP)", present: true },
+    ];
+    const candidates = engines.length > 0 ? engines : fallbackEngines;
+
+    const enginePick = await vscode.window.showQuickPick(
+      candidates.map((e) => ({
+        label: `${e.present ? "$(sparkle)" : "$(cloud-download)"} ${e.label}`,
+        description: e.present ? "已就绪" : "未安装",
+        detail: e.present ? e.id : e.installHint || "请先安装对应 ACP adapter",
+        engineId: e.id,
+        present: e.present,
+        installHint: e.installHint,
+      })),
+      {
+        title: "CheeseIM: 新建 Agent Thread（1/4 选择引擎）",
+        placeHolder: "选择要绑定的本机 ACP 引擎",
+        ignoreFocusOut: true,
+      },
+    );
+    if (!enginePick) return;
+    if (!enginePick.present) {
+      if (enginePick.installHint) {
+        await vscode.env.clipboard.writeText(enginePick.installHint);
+        void vscode.window.showInformationMessage(
+          `CheeseIM: 该引擎尚未安装，已复制安装命令：${enginePick.installHint}`,
+        );
+      } else {
+        void vscode.window.showWarningMessage("CheeseIM: 该 ACP 引擎尚未安装。");
+      }
+      return;
+    }
+
+    const title = (
+      await vscode.window.showInputBox({
+        title: "CheeseIM: 新建 Agent Thread（2/4 Thread 标题）",
+        value: `Agent · ${path.basename(repoRoot)}`,
+        prompt: "输入个人 Agent Thread 名称",
+        ignoreFocusOut: true,
+      })
+    )?.trim();
+    if (!title) return;
+
+    const wtPick = await vscode.window.showQuickPick<
+      vscode.QuickPickItem & { useWorktree: boolean }
+    >(
+      [
+        {
+          label: "$(folder) 当前工作区",
+          description: "直接在当前目录协作",
+          detail: repoRoot,
+          useWorktree: false,
+        },
+        {
+          label: "$(git-branch) 独立 Git Worktree",
+          description: "隔离分支与改动，支持 Review / 提交 / 合并 / 清理",
+          detail: "适合并行任务与高风险重构",
+          useWorktree: true,
+        },
+      ],
+      {
+        title: "CheeseIM: 新建 Agent Thread（3/4 工作目录模式）",
+        placeHolder: "选择使用当前目录或隔离 Git Worktree",
+        ignoreFocusOut: true,
+      },
+    );
+    if (!wtPick) return;
+
+    const permPick = await vscode.window.showQuickPick<
+      vscode.QuickPickItem & { mode: "plan" | "ask" | "auto" }
+    >(
+      [
+        {
+          label: "$(shield) Ask 审批（推荐）",
+          description: "写入与命令需内联审批（支持允许一次 / 本会话始终允许 / 拒绝）",
+          mode: "ask",
+        },
+        {
+          label: "$(eye) Plan 只读",
+          description: "仅分析与规划，禁止写入或执行命令",
+          mode: "plan",
+        },
+        {
+          label: "$(zap) Auto 自动",
+          description: "仅限本人私有 Thread 自动放行",
+          mode: "auto",
+        },
+      ],
+      {
+        title: "CheeseIM: 新建 Agent Thread（4/4 权限档位）",
+        placeHolder: "选择默认权限策略",
+        ignoreFocusOut: true,
+      },
+    );
+    if (!permPick) return;
+
+    try {
+      const group = await this.deps.session.createGroup(title, []);
+      const groupId = group.groupId;
+      const conversationId = `g:${groupId}`;
+      if (typeof this.deps.session.updateGroupInfo === "function") {
+        await this.deps.session
+          .updateGroupInfo(groupId, { introduction: "[CheeseIM Agent Thread]" })
+          .catch(() => {});
+      }
+      await this.deps.agentDaemon.createThread({
+        conversationId,
+        title,
+        repoRoot,
+        activeAgentId: enginePick.engineId,
+        useWorktree: wtPick.useWorktree,
+        permissionMode: permPick.mode,
+      });
+      await this.syncAgentWorkbench();
+      await this.openConversationInView(conversationId, "chat", title);
+    } catch (err) {
+      this.pushError(
+        state,
+        "CREATE_AGENT_THREAD_FAILED",
+        `新建 Agent Thread 失败：${err instanceof Error ? err.message : String(err)}`,
+        ["dismiss"],
+      );
     }
   }
 

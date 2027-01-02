@@ -263,6 +263,35 @@ export class WebviewBridge {
     this.post("reviewAgentChanges", { paths });
   }
 
+  public updateAgentThread(patch: {
+    conversationId: string;
+    activeAgentId?: string;
+    permissionMode?: "plan" | "ask" | "auto";
+    useWorktree?: boolean;
+  }): void {
+    this.post("updateAgentThread", patch);
+  }
+
+  public resetAgentThread(conversationId: string): void {
+    this.post("resetAgentThread", { conversationId });
+  }
+
+  public resolveAgentPermission(
+    nonce: string,
+    decision: "once" | "session" | "deny",
+  ): void {
+    this.post("resolveAgentPermission", { nonce, decision });
+  }
+
+  public threadWorktreeAction(params: {
+    conversationId: string;
+    action: "commit" | "merge" | "cleanup" | "diff";
+    message?: string;
+    force?: boolean;
+  }): void {
+    this.post("threadWorktreeAction", params);
+  }
+
   public manageTrustedBot(action: "add" | "remove", botUserId: string): void {
     this.post("manageTrustedBot", { action, botUserId });
   }

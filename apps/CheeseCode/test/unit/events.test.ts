@@ -161,6 +161,26 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "updateAgentThread",
+          payload: { conversationId: "g:t1", activeAgentId: "agy", permissionMode: "ask", useWorktree: true },
+        },
+        {
+          ...baseEnv,
+          type: "resetAgentThread",
+          payload: { conversationId: "g:t1" },
+        },
+        {
+          ...baseEnv,
+          type: "resolveAgentPermission",
+          payload: { nonce: "n_1", decision: "once" },
+        },
+        {
+          ...baseEnv,
+          type: "threadWorktreeAction",
+          payload: { conversationId: "g:t1", action: "merge" },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
         },

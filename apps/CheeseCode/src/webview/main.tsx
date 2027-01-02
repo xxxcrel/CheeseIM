@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
+  AgentPermissionMode,
+  AgentThreadMetaPayload,
   AttachmentMediaPayload,
   AttachmentMediaVariant,
   ConversationActionKind,
@@ -11,6 +13,7 @@ import type {
   HostErrorAction,
   HostErrorPayload,
   HostToWebviewMessage,
+  LiveAgentTurnPayload,
   ReplyToPayload,
   RosterPayload,
   SettingsStatePayload,
@@ -85,6 +88,9 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
   >({});
   const [settings, setSettings] = useState<SettingsStatePayload | null>(null);
   const [hostError, setHostError] = useState<HostErrorPayload | null>(null);
+  const [agentThreads, setAgentThreads] = useState<AgentThreadMetaPayload[]>([]);
+  const [liveAgentTurns, setLiveAgentTurns] = useState<LiveAgentTurnPayload[]>([]);
+  const [agentDaemonConnected, setAgentDaemonConnected] = useState<boolean>(false);
 
   useEffect(() => {
     const stopListening = vscodeBridge.startListening();
@@ -105,6 +111,9 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
             setActiveConversationId(undefined);
             setConversationsError(undefined);
             setRoster(INITIAL_ROSTER);
+            setAgentThreads([]);
+            setLiveAgentTurns([]);
+            setAgentDaemonConnected(false);
           }
           sessionEpoch = msg.epoch;
           setSession(previous => ({
@@ -146,6 +155,11 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           break;
         case "conversationDetail":
           setConversationDetail(msg.payload);
+          break;
+        case "agentWorkbench":
+          setAgentThreads(msg.payload.threads);
+          setLiveAgentTurns(msg.payload.liveTurns);
+          setAgentDaemonConnected(msg.payload.daemonConnected);
           break;
         case "error":
           setHostError(msg.payload);
@@ -259,6 +273,41 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
   const handleExecuteAgentCommand = useCallback(
     (command: string, replyToMsgId?: string) => {
       vscodeBridge.executeAgentCommand(command, replyToMsgId);
+    },
+    [],
+  );
+
+  const handleUpdateAgentThread = useCallback(
+    (patch: {
+      conversationId: string;
+      activeAgentId?: string;
+      permissionMode?: AgentPermissionMode;
+      useWorktree?: boolean;
+    }) => {
+      vscodeBridge.updateAgentThread(patch);
+    },
+    [],
+  );
+
+  const handleResetAgentThread = useCallback((conversationId: string) => {
+    vscodeBridge.resetAgentThread(conversationId);
+  }, []);
+
+  const handleResolveAgentPermission = useCallback(
+    (nonce: string, decision: "once" | "session" | "deny") => {
+      vscodeBridge.resolveAgentPermission(nonce, decision);
+    },
+    [],
+  );
+
+  const handleThreadWorktreeAction = useCallback(
+    (params: {
+      conversationId: string;
+      action: "commit" | "merge" | "cleanup" | "diff";
+      message?: string;
+      force?: boolean;
+    }) => {
+      vscodeBridge.threadWorktreeAction(params);
     },
     [],
   );
@@ -393,6 +442,13 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           onReviewAgentChanges={handleReviewAgentChanges}
           onManageTrustedBot={handleManageTrustedBot}
           onExecuteAgentCommand={handleExecuteAgentCommand}
+          agentThreads={agentThreads}
+          liveAgentTurns={liveAgentTurns}
+          agentDaemonConnected={agentDaemonConnected}
+          onUpdateAgentThread={handleUpdateAgentThread}
+          onResetAgentThread={handleResetAgentThread}
+          onResolveAgentPermission={handleResolveAgentPermission}
+          onThreadWorktreeAction={handleThreadWorktreeAction}
           onLoadAttachmentMedia={handleLoadAttachmentMedia}
           onDownloadAttachment={handleDownloadAttachment}
           onLoadConversationDetail={handleLoadConversationDetail}
