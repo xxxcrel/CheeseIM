@@ -16,7 +16,7 @@ export {
     WindowService
 };
 
-export {
+export type {
     AppErrorEvent,
     AuthDefaults,
     ChatBatchEvent,

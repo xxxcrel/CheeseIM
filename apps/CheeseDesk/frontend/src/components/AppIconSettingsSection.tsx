@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, RotateCcw, Sparkles } from "lucide-react";
 import { normalizeAppLocale, useIMStore } from "@cheeseim/ui";
-import { deskListAppIcons, type DeskAppIconPreset } from "../services/deskApiBridge";
+import { deskAppIconUrl, deskListAppIcons, type DeskAppIconPreset } from "../services/deskApiBridge";
 
 const DEFAULT_APP_ICON_ID = "obsidian";
 
@@ -226,7 +226,7 @@ export function AppIconSettingsSection() {
                   )}
 
                   <img
-                    src={`/app-icons/${preset.id}.png`}
+                    src={deskAppIconUrl(preset.id)}
                     alt={label}
                     width={56}
                     height={56}

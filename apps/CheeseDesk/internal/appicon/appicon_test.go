@@ -2,6 +2,7 @@ package appicon
 
 import (
 	"bytes"
+	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,30 @@ func TestCatalogAndEmbeddedPNGs(t *testing.T) {
 		}
 		if trayImg.Bounds().Dx() != 64 || trayImg.Bounds().Dy() != 64 {
 			t.Fatalf("preset %q expected 64x64 tray, got %dx%d", p.ID, trayImg.Bounds().Dx(), trayImg.Bounds().Dy())
+		}
+	}
+}
+
+func TestDockIconPlateSize(t *testing.T) {
+	for _, preset := range List() {
+		icon, err := png.Decode(bytes.NewReader(DockPNG(preset.ID)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plate image.Rectangle
+		canvas := icon.Bounds()
+		for y := range canvas.Dy() {
+			for x := range canvas.Dx() {
+				if _, _, _, alpha := icon.At(x, y).RGBA(); alpha >= 0xf000 {
+					plate = plate.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		for _, inset := range []int{plate.Min.X, plate.Min.Y, canvas.Max.X - plate.Max.X, canvas.Max.Y - plate.Max.Y} {
+			percent := 100 * inset / canvas.Dx()
+			if percent < 9 || percent > 10 {
+				t.Fatalf("%s: visible Dock plate %v in canvas %v", preset.ID, plate, canvas)
+			}
 		}
 	}
 }

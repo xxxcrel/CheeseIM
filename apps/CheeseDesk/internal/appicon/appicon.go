@@ -1,7 +1,11 @@
 package appicon
 
 import (
+	"bytes"
 	"embed"
+	"image"
+	"image/draw"
+	"image/png"
 	"net/http"
 	"path"
 	"strings"
@@ -151,6 +155,24 @@ func Normalize(id string) string {
 // PNG 返回指定预设的 256×256 RGBA PNG 字节；非法标识自动回退为默认预设。
 func PNG(id string) []byte {
 	return pngByID[Normalize(id)]
+}
+
+// DockPNG 为 macOS Dock 与应用切换器保留透明边距，使可见底板约占画布宽度的 80%。
+func DockPNG(id string) []byte {
+	raw := PNG(id)
+	icon, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return raw
+	}
+	const inset = 29 // 256px 预设放入 314px 画布，可见底板约为 252px。
+	bounds := icon.Bounds()
+	canvas := image.NewNRGBA(image.Rect(0, 0, bounds.Dx()+2*inset, bounds.Dy()+2*inset))
+	draw.Draw(canvas, bounds.Add(image.Pt(inset, inset)), icon, bounds.Min, draw.Src)
+	var out bytes.Buffer
+	if err := png.Encode(&out, canvas); err != nil {
+		return raw
+	}
+	return out.Bytes()
 }
 
 // TrayPNG 返回指定预设的 64×64 RGBA PNG 托盘图标字节；非法标识自动回退为默认预设。

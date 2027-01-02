@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -19,27 +19,19 @@ import * as engine$0 from "../../../cheeseim-go-sdk/engine/models.js";
 import * as $models from "./models.js";
 
 export function GetDefaults(): $CancellablePromise<$models.AuthDefaults> {
-    return $Call.ByID(2795507633).then(($result: any) => {
-        return $$createType0($result);
-    });
+    return $Call.ByID(2795507633);
 }
 
 export function GetSession(): $CancellablePromise<engine$0.SessionSnapshot> {
-    return $Call.ByID(1859922041).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(1859922041);
 }
 
 export function LoginWithPhone(req: $models.PhoneLoginRequest): $CancellablePromise<engine$0.SessionSnapshot> {
-    return $Call.ByID(2184299974, req).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(2184299974, req);
 }
 
 export function LoginWithToken(req: $models.TokenLoginRequest): $CancellablePromise<engine$0.SessionSnapshot> {
-    return $Call.ByID(928543363, req).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(928543363, req);
 }
 
 export function Logout(): $CancellablePromise<void> {
@@ -47,11 +39,5 @@ export function Logout(): $CancellablePromise<void> {
 }
 
 export function Reconnect(): $CancellablePromise<engine$0.SessionSnapshot> {
-    return $Call.ByID(424342606).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(424342606);
 }
-
-// Private type creation functions
-const $$createType0 = $models.AuthDefaults.createFrom;
-const $$createType1 = engine$0.SessionSnapshot.createFrom;

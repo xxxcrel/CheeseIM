@@ -8,7 +8,7 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -16,6 +16,9 @@ import * as bizauth$0 from "../bizauth/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as engine$0 from "../../../cheeseim-go-sdk/engine/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as types$0 from "../../../cheeseim-go-sdk/types/models.js";
 
 export function AcceptFriendRequest(friendUserID: string): $CancellablePromise<void> {
     return $Call.ByID(3479020293, friendUserID);
@@ -25,7 +28,7 @@ export function AddFriend(friendUserID: string, message: string): $CancellablePr
     return $Call.ByID(1051997563, friendUserID, message);
 }
 
-export function AddGroupMembers(groupID: string, userIDs: string[]): $CancellablePromise<void> {
+export function AddGroupMembers(groupID: string, userIDs: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(3187334977, groupID, userIDs);
 }
 
@@ -37,47 +40,70 @@ export function CancelFriendRequest(friendUserID: string): $CancellablePromise<v
     return $Call.ByID(3067090199, friendUserID);
 }
 
-export function CreateGroup(groupName: string, memberUserIDs: string[]): $CancellablePromise<bizauth$0.CreatedGroup> {
-    return $Call.ByID(3343951067, groupName, memberUserIDs).then(($result: any) => {
-        return $$createType0($result);
-    });
+export function CreateGroup(groupName: string, memberUserIDs: string[] | null): $CancellablePromise<bizauth$0.CreatedGroup> {
+    return $Call.ByID(3343951067, groupName, memberUserIDs);
 }
 
 export function DismissGroup(groupID: string): $CancellablePromise<void> {
     return $Call.ByID(2974397595, groupID);
 }
 
-export function GetRoster(): $CancellablePromise<engine$0.RosterSnapshot> {
-    return $Call.ByID(873721787).then(($result: any) => {
-        return $$createType1($result);
-    });
+export function GetGroupDetail(groupID: string): $CancellablePromise<types$0.GroupDetail> {
+    return $Call.ByID(772470090, groupID);
 }
 
-export function ListBlacklist(): $CancellablePromise<string[]> {
-    return $Call.ByID(1967241807).then(($result: any) => {
-        return $$createType2($result);
-    });
+export function GetRoster(): $CancellablePromise<engine$0.RosterSnapshot> {
+    return $Call.ByID(873721787);
+}
+
+export function LeaveGroup(groupID: string): $CancellablePromise<void> {
+    return $Call.ByID(2031679050, groupID);
+}
+
+export function ListBlacklist(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1967241807);
+}
+
+export function ListGroupMembers(groupID: string): $CancellablePromise<types$0.GroupMember[] | null> {
+    return $Call.ByID(2683277026, groupID);
+}
+
+export function MuteGroupMember(groupID: string, userID: string, muteSeconds: number): $CancellablePromise<void> {
+    return $Call.ByID(2977531534, groupID, userID, muteSeconds);
 }
 
 export function RefreshRoster(): $CancellablePromise<engine$0.RosterSnapshot> {
-    return $Call.ByID(4001241196).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(4001241196);
 }
 
 export function RejectFriendRequest(friendUserID: string): $CancellablePromise<void> {
     return $Call.ByID(69491044, friendUserID);
 }
 
-export function RemoveGroupMembers(groupID: string, userIDs: string[]): $CancellablePromise<void> {
+export function RemoveGroupMembers(groupID: string, userIDs: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(2395664538, groupID, userIDs);
+}
+
+export function RenameGroupBot(groupID: string, botUserID: string, displayName: string): $CancellablePromise<void> {
+    return $Call.ByID(3200513858, groupID, botUserID, displayName);
+}
+
+export function SetGroupMemberRole(groupID: string, userID: string, roleLevel: number): $CancellablePromise<void> {
+    return $Call.ByID(4209503209, groupID, userID, roleLevel);
+}
+
+export function TransferGroupOwner(groupID: string, newOwnerUserID: string): $CancellablePromise<void> {
+    return $Call.ByID(1656516937, groupID, newOwnerUserID);
 }
 
 export function UnblockUser(targetUserID: string): $CancellablePromise<void> {
     return $Call.ByID(85802147, targetUserID);
 }
 
-// Private type creation functions
-const $$createType0 = bizauth$0.CreatedGroup.createFrom;
-const $$createType1 = engine$0.RosterSnapshot.createFrom;
-const $$createType2 = $Create.Array($Create.Any);
+export function UpdateGroupInfo(groupID: string, input: types$0.GroupInfoUpdateInput): $CancellablePromise<types$0.GroupDetail> {
+    return $Call.ByID(2483629896, groupID, input);
+}
+
+export function UpdateMyGroupNickname(groupID: string, nickname: string): $CancellablePromise<void> {
+    return $Call.ByID(3645159782, groupID, nickname);
+}

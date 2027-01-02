@@ -8,26 +8,32 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as appicon$0 from "../appicon/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as types$0 from "../../../cheeseim-go-sdk/types/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 export function GetDiagnostics(): $CancellablePromise<$models.DiagnosticsInfo> {
-    return $Call.ByID(3577183806).then(($result: any) => {
-        return $$createType0($result);
-    });
+    return $Call.ByID(3577183806);
+}
+
+export function GetMyProfile(): $CancellablePromise<types$0.UserProfile> {
+    return $Call.ByID(1779668845);
 }
 
 export function GetPreferences(): $CancellablePromise<config$0.Preferences> {
-    return $Call.ByID(1142242108).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(1142242108);
 }
 
 export function GetUserReceiveOption(): $CancellablePromise<number> {
@@ -42,20 +48,30 @@ export function KickoffDevice(deviceID: string): $CancellablePromise<void> {
     return $Call.ByID(2383544199, deviceID);
 }
 
+export function ListAppIcons(): $CancellablePromise<appicon$0.Preset[] | null> {
+    return $Call.ByID(2722359281);
+}
+
+export function ListOnlineDevices(): $CancellablePromise<types$0.OnlineDevice[] | null> {
+    return $Call.ByID(3663974056);
+}
+
 export function SavePreferences(prefs: config$0.Preferences): $CancellablePromise<config$0.Preferences> {
-    return $Call.ByID(3044816635, prefs).then(($result: any) => {
-        return $$createType1($result);
-    });
+    return $Call.ByID(3044816635, prefs);
 }
 
 export function UpdateNickname(nickname: string): $CancellablePromise<void> {
     return $Call.ByID(4272284483, nickname);
 }
 
+export function UpdateProfile(input: types$0.UpdateUserProfileInput): $CancellablePromise<types$0.UserProfile> {
+    return $Call.ByID(659660092, input);
+}
+
 export function UpdateUserReceiveOption(receiveOpt: number): $CancellablePromise<void> {
     return $Call.ByID(677061436, receiveOpt);
 }
 
-// Private type creation functions
-const $$createType0 = $models.DiagnosticsInfo.createFrom;
-const $$createType1 = config$0.Preferences.createFrom;
+export function UploadAvatarBytes(fileName: string, mimeType: string, dataBase64: string): $CancellablePromise<string> {
+    return $Call.ByID(839291549, fileName, mimeType, dataBase64);
+}

@@ -19,6 +19,25 @@ includes:
   android: ./build/android/Taskfile.yml
 
 tasks:
+  icons:stage:
+    internal: true
+    sources:
+      - assets/icon/appicon.png
+      - assets/icon/appicon.icon/**/*
+      - assets/icon/Assets.car
+      - assets/icon/icons.icns
+    generates:
+      - build/appicon.png
+      - build/appicon.icon/icon.json
+      - build/appicon.icon/Assets/cheeseim_c.png
+      - build/darwin/Assets.car
+      - build/darwin/icons.icns
+    cmds:
+      - mkdir -p build/darwin
+      - cp assets/icon/appicon.png build/appicon.png
+      - cp -R assets/icon/appicon.icon build/
+      - cp assets/icon/Assets.car assets/icon/icons.icns build/darwin/
+
   core:build:
     summary: Builds the headless Go IM core helper (cheesecore) for native shells
     cmds:
@@ -32,6 +51,7 @@ tasks:
 
   build:
     summary: Builds the application
+    deps: [icons:stage]
     cmds:
       - task: "{{.GOOS}}:build"
         vars:
@@ -39,6 +59,7 @@ tasks:
 
   package:
     summary: Packages a production build of the application
+    deps: [icons:stage]
     cmds:
       - task: "{{.GOOS}}:package"
         vars:

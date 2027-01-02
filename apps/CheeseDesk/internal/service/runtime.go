@@ -138,6 +138,9 @@ func (r *DeskRuntime) AttachTray(tray *application.SystemTray) {
 func (r *DeskRuntime) ApplyAppIcon(iconID string) {
 	id := appicon.Normalize(iconID)
 	bigPNG := appicon.PNG(id)
+	if runtime.GOOS == "darwin" {
+		bigPNG = appicon.DockPNG(id)
+	}
 	trayPNG := appicon.TrayPNG(id)
 
 	r.mu.RLock()

@@ -8,18 +8,12 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Create } from "@wailsio/runtime";
+import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as store$0 from "../store/models.js";
 
-export function SearchMessages(query: string, conversationID: string, limit: number): $CancellablePromise<store$0.SearchHit[]> {
-    return $Call.ByID(82789583, query, conversationID, limit).then(($result: any) => {
-        return $$createType1($result);
-    });
+export function SearchMessages(query: string, conversationID: string, limit: number): $CancellablePromise<store$0.SearchHit[] | null> {
+    return $Call.ByID(82789583, query, conversationID, limit);
 }
-
-// Private type creation functions
-const $$createType0 = store$0.SearchHit.createFrom;
-const $$createType1 = $Create.Array($$createType0);
