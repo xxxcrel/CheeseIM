@@ -23,6 +23,8 @@ type groupProfileCapableClient interface {
 	MuteGroupMember(ctx context.Context, groupID, userID string, muteSeconds int64) error
 	TransferGroupOwner(ctx context.Context, groupID, newOwnerUserID string) error
 	UpdateMyGroupNickname(ctx context.Context, groupID, nickname string) error
+	UpdateGroupMemberNickname(ctx context.Context, groupID, userID, nickname string) error
+	UpdateMyBotDisplayName(ctx context.Context, botUserID, displayName string) error
 }
 
 func (e *Engine) groupProfileClient() (groupProfileCapableClient, error) {
@@ -73,7 +75,12 @@ func (e *Engine) GetGroupDetail(ctx context.Context, groupID string) (sdktypes.G
 	if err != nil {
 		return sdktypes.GroupDetail{}, err
 	}
-	return c.GetGroupDetail(ctx, groupID)
+	detail, err := c.GetGroupDetail(ctx, groupID)
+	if err != nil {
+		return sdktypes.GroupDetail{}, err
+	}
+	e.applyGroupDisplayName(detail.GroupID, detail.GroupName)
+	return detail, nil
 }
 
 func (e *Engine) UpdateGroupInfo(ctx context.Context, groupID string, input sdktypes.GroupInfoUpdateInput) (sdktypes.GroupDetail, error) {
@@ -81,7 +88,12 @@ func (e *Engine) UpdateGroupInfo(ctx context.Context, groupID string, input sdkt
 	if err != nil {
 		return sdktypes.GroupDetail{}, err
 	}
-	return c.UpdateGroupInfo(ctx, groupID, input)
+	detail, err := c.UpdateGroupInfo(ctx, groupID, input)
+	if err != nil {
+		return sdktypes.GroupDetail{}, err
+	}
+	e.applyGroupDisplayName(detail.GroupID, detail.GroupName)
+	return detail, nil
 }
 
 func (e *Engine) ListGroupMembers(ctx context.Context, groupID string) ([]sdktypes.GroupMember, error) {
@@ -154,4 +166,20 @@ func (e *Engine) UpdateMyGroupNickname(ctx context.Context, groupID, nickname st
 		return err
 	}
 	return c.UpdateMyGroupNickname(ctx, groupID, nickname)
+}
+
+func (e *Engine) UpdateGroupMemberNickname(ctx context.Context, groupID, userID, nickname string) error {
+	c, err := e.groupProfileClient()
+	if err != nil {
+		return err
+	}
+	return c.UpdateGroupMemberNickname(ctx, groupID, userID, nickname)
+}
+
+func (e *Engine) UpdateMyBotDisplayName(ctx context.Context, botUserID, displayName string) error {
+	c, err := e.groupProfileClient()
+	if err != nil {
+		return err
+	}
+	return c.UpdateMyBotDisplayName(ctx, botUserID, displayName)
 }

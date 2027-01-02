@@ -301,6 +301,22 @@ export interface OnlineDeviceRecord {
   current: boolean;
 }
 
+export type UserBotStatus = "active" | "paused" | "revoked";
+
+export interface UserBotRecord {
+  botUserId: string;
+  displayName: string;
+  iconPreset: string;
+  ownerUserId: string;
+  status: UserBotStatus;
+  online: boolean;
+  createdAt: number;
+  /** 仅在创建与轮换凭证接口一次性返回。 */
+  token?: string;
+  issuedAt?: number;
+  expiresAt?: number;
+}
+
 export interface RosterSnapshot {
   friends: FriendRecord[];
   incomingRequests: FriendRequestRecord[];

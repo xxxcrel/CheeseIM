@@ -126,3 +126,19 @@ func (c *Client) UpdateMyGroupNickname(ctx context.Context, groupID, nickname st
 	}
 	return c.httpClient.UpdateMyGroupNickname(ctx, token, groupID, nickname)
 }
+
+func (c *Client) UpdateGroupMemberNickname(ctx context.Context, groupID, userID, nickname string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.UpdateGroupMemberNickname(ctx, token, groupID, userID, nickname)
+}
+
+func (c *Client) UpdateMyBotDisplayName(ctx context.Context, botUserID, displayName string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.UpdateMyBotDisplayName(ctx, token, botUserID, displayName)
+}

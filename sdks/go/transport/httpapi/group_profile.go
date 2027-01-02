@@ -137,3 +137,17 @@ func (c *Client) UpdateMyGroupNickname(ctx context.Context, accessToken, groupID
 	path := fmt.Sprintf("/api/im/groups/%s/me/nickname", url.PathEscape(strings.TrimSpace(groupID)))
 	return c.doJSON(ctx, http.MethodPut, path, accessToken, map[string]any{"nickname": strings.TrimSpace(nickname)}, nil)
 }
+
+// UpdateGroupMemberNickname 修改指定群成员（含群 Bot/Agent）在群内的显示昵称。
+func (c *Client) UpdateGroupMemberNickname(ctx context.Context, accessToken, groupID, userID, nickname string) error {
+	path := fmt.Sprintf("/api/im/groups/%s/members/%s/nickname",
+		url.PathEscape(strings.TrimSpace(groupID)),
+		url.PathEscape(strings.TrimSpace(userID)))
+	return c.doJSON(ctx, http.MethodPut, path, accessToken, map[string]any{"nickname": strings.TrimSpace(nickname)}, nil)
+}
+
+// UpdateMyBotDisplayName 更新当前用户拥有的个人 Agent/Bot 全局昵称。
+func (c *Client) UpdateMyBotDisplayName(ctx context.Context, accessToken, botUserID, displayName string) error {
+	path := fmt.Sprintf("/api/im/bots/%s", url.PathEscape(strings.TrimSpace(botUserID)))
+	return c.doJSON(ctx, http.MethodPatch, path, accessToken, map[string]any{"displayName": strings.TrimSpace(displayName)}, nil)
+}

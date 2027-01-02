@@ -26,6 +26,8 @@ import {
   PlatformType,
   type ReadSnapshot,
   type ReadSnapshotPageResult,
+  type UserBotRecord,
+  type UserBotStatus,
 } from "../types/im.js";
 import { decodeMessageContentPayload } from "../utils/encoding.js";
 import { deriveTargetFromConversationId } from "../utils/conversation.js";
@@ -802,6 +804,20 @@ export class CheeseHttpClient {
     );
   }
 
+  async updateGroupMemberNickname(
+    token: string,
+    groupId: string,
+    userId: string,
+    nickname: string,
+  ): Promise<void> {
+    await this.requestJson(
+      "PUT",
+      `/api/im/groups/${encodeURIComponent(groupId.trim())}/members/${encodeURIComponent(userId.trim())}/nickname`,
+      token,
+      { nickname: nickname.trim() },
+    );
+  }
+
   async getMyProfile(token: string): Promise<{ userId: string; nickname: string; avatarUrl: string }> {
     const raw = await this.requestJson<{ userId?: string; nickname?: string; avatarUrl?: string }>(
       "GET",
@@ -861,6 +877,66 @@ export class CheeseHttpClient {
 
   async updateUserSettings(token: string, receiveOpt: number): Promise<void> {
     await this.requestJson("PUT", "/api/im/user/settings", token, { receiveOpt });
+  }
+
+  // ==================== 用户自助托管 Agent Bot ====================
+
+  async listMyBots(token: string): Promise<UserBotRecord[]> {
+    const raw = await this.requestJson<Array<Partial<UserBotRecord>>>(
+      "GET",
+      "/api/im/bots",
+      token,
+    );
+    return (raw ?? []).map(mapUserBotRecord).filter((b) => Boolean(b.botUserId));
+  }
+
+  async createMyBot(
+    token: string,
+    payload: { displayName: string; iconPreset?: string; ttlSeconds?: number },
+  ): Promise<UserBotRecord> {
+    const raw = await this.requestJson<Partial<UserBotRecord>>(
+      "POST",
+      "/api/im/bots",
+      token,
+      payload,
+    );
+    return mapUserBotRecord(raw);
+  }
+
+  async updateMyBot(
+    token: string,
+    botUserId: string,
+    patch: { displayName?: string; iconPreset?: string; status?: "active" | "paused" },
+  ): Promise<UserBotRecord> {
+    const raw = await this.requestJson<Partial<UserBotRecord>>(
+      "PATCH",
+      `/api/im/bots/${encodeURIComponent(botUserId)}`,
+      token,
+      patch,
+    );
+    return mapUserBotRecord(raw);
+  }
+
+  async rotateMyBotToken(
+    token: string,
+    botUserId: string,
+    ttlSeconds?: number,
+  ): Promise<UserBotRecord> {
+    const raw = await this.requestJson<Partial<UserBotRecord>>(
+      "POST",
+      `/api/im/bots/${encodeURIComponent(botUserId)}/rotate-token`,
+      token,
+      ttlSeconds ? { ttlSeconds } : {},
+    );
+    return mapUserBotRecord(raw);
+  }
+
+  async deleteMyBot(token: string, botUserId: string): Promise<void> {
+    await this.requestJson(
+      "DELETE",
+      `/api/im/bots/${encodeURIComponent(botUserId)}`,
+      token,
+    );
   }
 
   // ==================== 内部请求工具 ====================
@@ -1390,5 +1466,24 @@ function mapSyncMessage(conversationId: string, raw: RawSyncMessage): MessageRec
     replyToMsgId: attrs?.replyToMsgId,
     replyToPreview: attrs?.replyToPreview,
     attributes: attrs,
+  };
+}
+
+function mapUserBotRecord(raw?: Partial<UserBotRecord> | null): UserBotRecord {
+  const status =
+    raw?.status === "paused" || raw?.status === "revoked"
+      ? (raw.status as UserBotStatus)
+      : "active";
+  return {
+    botUserId: raw?.botUserId ?? "",
+    displayName: raw?.displayName || raw?.botUserId || "",
+    iconPreset: raw?.iconPreset || "agent",
+    ownerUserId: raw?.ownerUserId ?? "",
+    status,
+    online: Boolean(raw?.online),
+    createdAt: raw?.createdAt ?? 0,
+    ...(raw?.token ? { token: raw.token } : {}),
+    ...(raw?.issuedAt !== undefined ? { issuedAt: raw.issuedAt } : {}),
+    ...(raw?.expiresAt !== undefined ? { expiresAt: raw.expiresAt } : {}),
   };
 }

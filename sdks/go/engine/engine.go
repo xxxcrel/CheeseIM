@@ -112,6 +112,7 @@ type Engine struct {
 	roster            RosterSnapshot
 	typing            map[string]TypingIndicator
 	lastTypingStartAt map[string]time.Time
+	lastRosterSyncAt  time.Time
 	mutationCursors   map[string]sdktypes.MessageMutationSyncCursor
 	activeConvID      string
 	loopStop          chan struct{}
@@ -849,9 +850,10 @@ func (e *Engine) mergeWatermarkConversations(
 		}
 		if !exists {
 			kind := inferConversationKind(convID)
+			title := e.resolveConversationTitle(convID, "", "", kind)
 			existing = ConversationRecord{
 				ConversationID:   convID,
-				Title:            e.resolveConversationTitle(convID, "", "", kind),
+				Title:            title,
 				Kind:             kind,
 				ServerMaxSeq:     targetMax,
 				UnreadCount:      int(snap.UnreadCount),
@@ -859,6 +861,7 @@ func (e *Engine) mergeWatermarkConversations(
 				PeerReadSeq:      snap.PeerReadSeq,
 			}
 			upserts = append(upserts, existing)
+			e.maybeScheduleGroupTitleRefresh(convID, title, kind)
 			continue
 		}
 		changed := false
@@ -2041,11 +2044,13 @@ func (e *Engine) touchConversationPreview(st Store, conversationID string, msg M
 	conv, ok, _ := st.GetConversation(conversationID)
 	if !ok {
 		kind := inferConversationKind(conversationID)
+		title := e.resolveConversationTitle(conversationID, "", "", kind)
 		conv = ConversationRecord{
 			ConversationID: conversationID,
 			Kind:           kind,
-			Title:          e.resolveConversationTitle(conversationID, "", "", kind),
+			Title:          title,
 		}
+		e.maybeScheduleGroupTitleRefresh(conversationID, title, kind)
 	} else {
 		if conv.Kind == 0 && strings.HasPrefix(conversationID, "g:") {
 			conv.Kind = int(sdktypes.ConversationKindGroup)
@@ -2053,6 +2058,7 @@ func (e *Engine) touchConversationPreview(st Store, conversationID string, msg M
 		if resolved := e.resolveConversationTitle(conversationID, conv.Title, "", conv.Kind); resolved != "" {
 			conv.Title = resolved
 		}
+		e.maybeScheduleGroupTitleRefresh(conversationID, conv.Title, conv.Kind)
 	}
 	preview := sdktypes.FormatMediaPreview(msg.ContentType, msg.Content)
 	if msg.Revoked {
@@ -2409,6 +2415,65 @@ func (e *Engine) resolveConversationTitle(conversationID, rawTitle, targetID str
 		return raw
 	}
 	return firstNonEmpty(peerID, conversationID)
+}
+
+// maybeScheduleGroupTitleRefresh 在收到未落入本地群列表的新群会话时异步刷新通讯录并回填真实群名（5 秒去抖）。
+func (e *Engine) maybeScheduleGroupTitleRefresh(conversationID, title string, kind int) {
+	if kind != int(sdktypes.ConversationKindGroup) && !strings.HasPrefix(conversationID, "g:") {
+		return
+	}
+	groupID := strings.TrimPrefix(conversationID, "g:")
+	if groupID == "" {
+		return
+	}
+	cleanTitle := strings.TrimSpace(title)
+	if cleanTitle != "" && cleanTitle != groupID && cleanTitle != conversationID {
+		return
+	}
+	now := e.now()
+	e.mu.Lock()
+	if e.userID == "" || e.state == ConnectionDisconnected || (!e.lastRosterSyncAt.IsZero() && now.Sub(e.lastRosterSyncAt) < 5*time.Second) {
+		e.mu.Unlock()
+		return
+	}
+	e.lastRosterSyncAt = now
+	e.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = e.RefreshRoster(ctx)
+	}()
+}
+
+// applyGroupDisplayName 将接口返回的最新群名称写入内存群列表并立即回填对应群会话标题。
+func (e *Engine) applyGroupDisplayName(groupID, groupName string) {
+	gid := strings.TrimSpace(groupID)
+	name := strings.TrimSpace(groupName)
+	if gid == "" || name == "" {
+		return
+	}
+	e.mu.Lock()
+	st := e.store
+	updated := false
+	for i := range e.roster.Groups {
+		if e.roster.Groups[i].GroupID == gid {
+			if strings.TrimSpace(e.roster.Groups[i].GroupName) != name {
+				e.roster.Groups[i].GroupName = name
+			}
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		e.roster.Groups = append(e.roster.Groups, sdktypes.Group{
+			GroupID:   gid,
+			GroupName: name,
+		})
+	}
+	e.mu.Unlock()
+	if st != nil {
+		e.reconcileConversationTitles(st, true)
+	}
 }
 
 // reconcileConversationTitles 在好友/群列表刷新后回填本地已缓存会话的展示名称，修复历史落盘的原始会话 ID 或裸账号。
