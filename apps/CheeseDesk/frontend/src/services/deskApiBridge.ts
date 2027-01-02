@@ -99,6 +99,13 @@ export async function deskRenameGroupBot(
   await Call.ByName(`${ROSTER_SERVICE_PREFIX}.RenameGroupBot`, groupId, botUserId, displayName);
 }
 
+export async function deskDeleteGroupBot(
+  groupId: string,
+  botUserId: string,
+): Promise<void> {
+  await Call.ByName(`${ROSTER_SERVICE_PREFIX}.DeleteGroupBot`, groupId, botUserId);
+}
+
 export async function deskGetMyProfile(): Promise<DeskUserProfile> {
   return (await Call.ByName(`${SETTINGS_SERVICE_PREFIX}.GetMyProfile`)) as DeskUserProfile;
 }

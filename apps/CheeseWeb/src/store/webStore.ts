@@ -869,6 +869,19 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     get().showToast("info", `已重命名为 ${nextName}`);
   },
 
+  deleteGroupBot: async (groupId, botUserId) => {
+    const session = get().session;
+    if (!session) return;
+    const cleanId = botUserId.trim();
+    if (!cleanId) return;
+    const engine = ensureEngine(get, set);
+    await engine.http.deleteMyBot(session.token, cleanId);
+    if (groupId) {
+      await engine.http.removeGroupMembers(session.token, groupId, [cleanId]).catch(() => {});
+    }
+    get().showToast("info", "已永久删除该 Agent / Bot");
+  },
+
   updateUserReceiveOpt: async (receiveOpt) => {
     const session = get().session;
     if (!session) return;

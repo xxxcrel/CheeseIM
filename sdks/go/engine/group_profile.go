@@ -25,6 +25,7 @@ type groupProfileCapableClient interface {
 	UpdateMyGroupNickname(ctx context.Context, groupID, nickname string) error
 	UpdateGroupMemberNickname(ctx context.Context, groupID, userID, nickname string) error
 	UpdateMyBotDisplayName(ctx context.Context, botUserID, displayName string) error
+	DeleteMyBot(ctx context.Context, botUserID string) error
 }
 
 func (e *Engine) groupProfileClient() (groupProfileCapableClient, error) {
@@ -182,4 +183,12 @@ func (e *Engine) UpdateMyBotDisplayName(ctx context.Context, botUserID, displayN
 		return err
 	}
 	return c.UpdateMyBotDisplayName(ctx, botUserID, displayName)
+}
+
+func (e *Engine) DeleteMyBot(ctx context.Context, botUserID string) error {
+	c, err := e.groupProfileClient()
+	if err != nil {
+		return err
+	}
+	return c.DeleteMyBot(ctx, botUserID)
 }

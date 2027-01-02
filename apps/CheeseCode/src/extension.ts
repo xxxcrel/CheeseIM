@@ -126,6 +126,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     onRenameBot: async (botUserId, displayName) => {
       await agentRuntime.renameBot(botUserId, displayName);
     },
+    onDeleteBot: async (botUserId) => {
+      const snap = session.getSnapshot();
+      const endpointKey = snap.endpoints
+        ? `${snap.endpoints.apiBaseUrl}|${snap.endpoints.wsUrl}`
+        : undefined;
+      await agentRuntime.deleteBot(botUserId, endpointKey);
+      await agentDaemon.deleteProfile(botUserId).catch(() => {});
+    },
     agentDaemon,
   });
   viewsRef = views;

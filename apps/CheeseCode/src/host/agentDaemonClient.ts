@@ -302,6 +302,10 @@ export class AgentDaemonClient implements vscode.Disposable {
     return this.requestJson<AcpEngineInfo[]>("GET", "/v1/agents/detect");
   }
 
+  deleteProfile(botUserId: string): Promise<void> {
+    return this.requestJson<void>("DELETE", `/v1/profiles/${encodeURIComponent(botUserId.trim())}`);
+  }
+
   listThreads(): Promise<AgentThreadRecord[]> {
     return this.requestJson<AgentThreadRecord[]>("GET", "/v1/threads");
   }

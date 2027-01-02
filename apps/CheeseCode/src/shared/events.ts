@@ -140,7 +140,8 @@ export type GroupMemberActionKind =
   | "mute"
   | "unmute"
   | "kick"
-  | "rename";
+  | "rename"
+  | "deleteBot";
 
 export interface GroupDetailProjection {
   groupId: string;
@@ -713,6 +714,7 @@ const GROUP_MEMBER_ACTIONS: ReadonlySet<string> = new Set<GroupMemberActionKind>
   "unmute",
   "kick",
   "rename",
+  "deleteBot",
 ]);
 
 const RECEIVE_OPTS: ReadonlySet<number> = new Set([0, 1, 2]);

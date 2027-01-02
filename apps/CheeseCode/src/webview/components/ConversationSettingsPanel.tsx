@@ -389,10 +389,13 @@ export const ConversationSettingsPanel: React.FC<
                         !detail.dismissed &&
                         canManageGroup &&
                         roleRank(myRoleLevel) > roleRank(agent.roleLevel);
+                      const isOwnedAgent = isOwnedBotUserId(
+                        agent.userId,
+                        session.userId,
+                      );
                       const canRenameBot =
-                        !detail.dismissed &&
-                        (canKickBot ||
-                          isOwnedBotUserId(agent.userId, session.userId));
+                        !detail.dismissed && (canKickBot || isOwnedAgent);
+                      const canDeleteBot = !detail.dismissed && isOwnedAgent;
                       return (
                         <div key={agent.userId} className="inspector-bot-card-row">
                           {agent.avatarDataUrl ? (
@@ -442,6 +445,19 @@ export const ConversationSettingsPanel: React.FC<
                                     }
                                   >
                                     {trusted ? "取消信任" : "信任"}
+                                  </button>
+                                )}
+                                {canDeleteBot && (
+                                  <button
+                                    type="button"
+                                    className="btn-icon btn-xs btn-icon-danger"
+                                    title="删除并永久吊销 Agent"
+                                    aria-label={`删除 ${agent.displayName}`}
+                                    onClick={() =>
+                                      onGroupMemberAction("deleteBot", agent.userId)
+                                    }
+                                  >
+                                    <IconTrash2 size={12} />
                                   </button>
                                 )}
                                 {canKickBot && (
@@ -495,10 +511,13 @@ export const ConversationSettingsPanel: React.FC<
                       !detail.dismissed &&
                       canManageGroup &&
                       roleRank(myRoleLevel) > roleRank(bot.roleLevel);
+                    const isOwnedBot = isOwnedBotUserId(
+                      bot.userId,
+                      session.userId,
+                    );
                     const canRenameBot =
-                      !detail.dismissed &&
-                      (canKickBot ||
-                        isOwnedBotUserId(bot.userId, session.userId));
+                      !detail.dismissed && (canKickBot || isOwnedBot);
+                    const canDeleteBot = !detail.dismissed && isOwnedBot;
                     return (
                       <div key={bot.userId} className="inspector-bot-card-row">
                         {bot.avatarDataUrl ? (
@@ -548,6 +567,19 @@ export const ConversationSettingsPanel: React.FC<
                                   }
                                 >
                                   {trusted ? "取消信任" : "信任"}
+                                </button>
+                              )}
+                              {canDeleteBot && (
+                                <button
+                                  type="button"
+                                  className="btn-icon btn-xs btn-icon-danger"
+                                  title="删除并永久吊销 Bot"
+                                  aria-label={`删除 ${bot.displayName}`}
+                                  onClick={() =>
+                                    onGroupMemberAction("deleteBot", bot.userId)
+                                  }
+                                >
+                                  <IconTrash2 size={12} />
                                 </button>
                               )}
                               {canKickBot && (

@@ -206,3 +206,20 @@ func (r *Runtime) RenameGroupBot(groupID, botUserID, displayName string) error {
 	}
 	return r.Engine().UpdateGroupMemberNickname(ctx, groupID, botUserID, name)
 }
+
+// DeleteGroupBot 永久吊销本人拥有的个人 Agent/Bot，并尽力从当前群成员列表移除。
+func (r *Runtime) DeleteGroupBot(groupID, botUserID string) error {
+	bid := strings.TrimSpace(botUserID)
+	if bid == "" {
+		return fmt.Errorf("botUserId is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := r.Engine().DeleteMyBot(ctx, bid); err != nil {
+		return err
+	}
+	if gid := strings.TrimSpace(groupID); gid != "" {
+		_ = r.Engine().RemoveGroupMembers(ctx, gid, []string{bid})
+	}
+	return nil
+}

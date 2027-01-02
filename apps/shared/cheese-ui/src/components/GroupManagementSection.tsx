@@ -94,6 +94,7 @@ export function GroupManagementSection({
   const transferGroupOwner = useIMStore((s) => s.transferGroupOwner);
   const updateMyGroupNickname = useIMStore((s) => s.updateMyGroupNickname);
   const renameGroupBot = useIMStore((s) => s.renameGroupBot);
+  const deleteGroupBot = useIMStore((s) => s.deleteGroupBot);
   const uploadAvatar = useIMStore((s) => s.uploadAvatar);
   const showToast = useIMStore((s) => s.showToast);
   const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
@@ -117,6 +118,7 @@ export function GroupManagementSection({
   const [myNickInput, setMyNickInput] = useState("");
   const [editingBotId, setEditingBotId] = useState<string | null>(null);
   const [botNameInput, setBotNameInput] = useState("");
+  const [confirmDeleteBotId, setConfirmDeleteBotId] = useState<string | null>(null);
 
   const [confirmDanger, setConfirmDanger] = useState<null | "dismiss" | "leave" | `transfer:${string}`>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -155,6 +157,7 @@ export function GroupManagementSection({
     setEditingMyNick(false);
     setEditingBotId(null);
     setBotNameInput("");
+    setConfirmDeleteBotId(null);
     setExpandedMemberId(null);
     setConfirmDanger(null);
     setMemberSearch("");
@@ -255,6 +258,14 @@ export function GroupManagementSection({
       await renameGroupBot(groupId, botUserId, botNameInput.trim());
       setEditingBotId(null);
       setBotNameInput("");
+    });
+  };
+
+  const handleDeleteBot = async (botUserId: string) => {
+    if (!deleteGroupBot) return;
+    await runAction(async () => {
+      await deleteGroupBot(groupId, botUserId);
+      setConfirmDeleteBotId(null);
     });
   };
 
@@ -568,10 +579,11 @@ export function GroupManagementSection({
           >
             {agentMembers.map((agent) => {
               const manageable = canManageGroupMember(myRoleLevel, agent.roleLevel);
-              const canRename =
-                Boolean(renameGroupBot) &&
-                (manageable || isOwnedBotUserId(agent.userId, session?.userId));
+              const isOwnedBot = isOwnedBotUserId(agent.userId, session?.userId);
+              const canRename = Boolean(renameGroupBot) && (manageable || isOwnedBot);
+              const canDelete = Boolean(deleteGroupBot) && isOwnedBot;
               const isRenaming = editingBotId === agent.userId;
+              const isConfirmingDelete = confirmDeleteBotId === agent.userId;
               return (
                 <div
                   key={agent.userId}
@@ -619,6 +631,7 @@ export function GroupManagementSection({
                           title="修改名称"
                           aria-label={`重命名 ${agent.displayName}`}
                           onClick={() => {
+                            setConfirmDeleteBotId(null);
                             if (isRenaming) {
                               setEditingBotId(null);
                               setBotNameInput("");
@@ -631,6 +644,22 @@ export function GroupManagementSection({
                         >
                           <Edit3 size={11} />
                           改名
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="永久删除并吊销该 Agent"
+                          aria-label={`删除 ${agent.displayName}`}
+                          onClick={() => {
+                            setEditingBotId(null);
+                            setConfirmDeleteBotId(isConfirmingDelete ? null : agent.userId);
+                          }}
+                          className="editorial-btn-chip editorial-btn-chip--danger"
+                        >
+                          <Trash2 size={11} />
+                          删除
                         </button>
                       )}
                       {manageable && (
@@ -650,6 +679,35 @@ export function GroupManagementSection({
                       )}
                     </div>
                   </div>
+
+                  {isConfirmingDelete && (
+                    <div
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-[7px] text-[11px]"
+                      style={{
+                        background: "var(--status-danger-bg, rgba(239, 68, 68, 0.10))",
+                        color: "var(--status-danger, #dc2626)",
+                      }}
+                    >
+                      <span className="truncate">永久吊销凭证并下线？</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <AdaptiveButton
+                          variant="danger"
+                          glassSize="sm"
+                          disabled={busy}
+                          onClick={() => void handleDeleteBot(agent.userId)}
+                        >
+                          确认删除
+                        </AdaptiveButton>
+                        <AdaptiveButton
+                          variant="secondary"
+                          glassSize="sm"
+                          onClick={() => setConfirmDeleteBotId(null)}
+                        >
+                          取消
+                        </AdaptiveButton>
+                      </div>
+                    </div>
+                  )}
 
                   {isRenaming && (
                     <div className="flex items-center gap-1.5 pt-1">
@@ -721,10 +779,11 @@ export function GroupManagementSection({
           >
             {ciBotMembers.map((bot) => {
               const manageable = canManageGroupMember(myRoleLevel, bot.roleLevel);
-              const canRename =
-                Boolean(renameGroupBot) &&
-                (manageable || isOwnedBotUserId(bot.userId, session?.userId));
+              const isOwnedBot = isOwnedBotUserId(bot.userId, session?.userId);
+              const canRename = Boolean(renameGroupBot) && (manageable || isOwnedBot);
+              const canDelete = Boolean(deleteGroupBot) && isOwnedBot;
               const isRenaming = editingBotId === bot.userId;
+              const isConfirmingDelete = confirmDeleteBotId === bot.userId;
               return (
                 <div
                   key={bot.userId}
@@ -773,6 +832,7 @@ export function GroupManagementSection({
                           title="修改名称"
                           aria-label={`重命名 ${bot.displayName}`}
                           onClick={() => {
+                            setConfirmDeleteBotId(null);
                             if (isRenaming) {
                               setEditingBotId(null);
                               setBotNameInput("");
@@ -785,6 +845,22 @@ export function GroupManagementSection({
                         >
                           <Edit3 size={11} />
                           改名
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="永久删除并吊销该 Bot"
+                          aria-label={`删除 ${bot.displayName}`}
+                          onClick={() => {
+                            setEditingBotId(null);
+                            setConfirmDeleteBotId(isConfirmingDelete ? null : bot.userId);
+                          }}
+                          className="editorial-btn-chip editorial-btn-chip--danger"
+                        >
+                          <Trash2 size={11} />
+                          删除
                         </button>
                       )}
                       {manageable && (
@@ -804,6 +880,35 @@ export function GroupManagementSection({
                       )}
                     </div>
                   </div>
+
+                  {isConfirmingDelete && (
+                    <div
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-[7px] text-[11px]"
+                      style={{
+                        background: "var(--status-danger-bg, rgba(239, 68, 68, 0.10))",
+                        color: "var(--status-danger, #dc2626)",
+                      }}
+                    >
+                      <span className="truncate">永久吊销凭证并下线？</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <AdaptiveButton
+                          variant="danger"
+                          glassSize="sm"
+                          disabled={busy}
+                          onClick={() => void handleDeleteBot(bot.userId)}
+                        >
+                          确认删除
+                        </AdaptiveButton>
+                        <AdaptiveButton
+                          variant="secondary"
+                          glassSize="sm"
+                          onClick={() => setConfirmDeleteBotId(null)}
+                        >
+                          取消
+                        </AdaptiveButton>
+                      </div>
+                    </div>
+                  )}
 
                   {isRenaming && (
                     <div className="flex items-center gap-1.5 pt-1">

@@ -66,6 +66,7 @@ import {
 } from "../services/mediaBridge";
 import {
   deskAppIconUrl,
+  deskDeleteGroupBot,
   deskGetAgentRuntimeInfo,
   deskGetGroupDetail,
   deskGetMyProfile,
@@ -1715,6 +1716,16 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     if (!nextName) return;
     await deskRenameGroupBot(groupId, botUserId, nextName);
     get().showToast("info", `已重命名为 ${nextName}`);
+  },
+
+  deleteGroupBot: async (groupId, botUserId) => {
+    const cleanId = botUserId.trim();
+    if (!cleanId) return;
+    await deskDeleteGroupBot(groupId, cleanId);
+    await agentDaemonFetch(`/v1/profiles/${encodeURIComponent(cleanId)}`, {
+      method: "DELETE",
+    }).catch(() => {});
+    get().showToast("info", "已永久删除该 Agent / Bot");
   },
 
   createAgentThread: async (input) => {

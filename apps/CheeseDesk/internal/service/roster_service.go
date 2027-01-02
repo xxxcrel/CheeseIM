@@ -103,3 +103,7 @@ func (s *RosterService) UpdateMyGroupNickname(groupID, nickname string) error {
 func (s *RosterService) RenameGroupBot(groupID, botUserID, displayName string) error {
 	return s.rt.Core().RenameGroupBot(groupID, botUserID, displayName)
 }
+
+func (s *RosterService) DeleteGroupBot(groupID, botUserID string) error {
+	return s.rt.Core().DeleteGroupBot(groupID, botUserID)
+}

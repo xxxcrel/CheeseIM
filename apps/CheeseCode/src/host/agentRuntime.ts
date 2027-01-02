@@ -488,6 +488,19 @@ export class LocalAgentRuntime implements vscode.Disposable {
     await engine.stop(false).catch(() => {});
   }
 
+  /** 停止并彻底清理本地托管 Agent 的配置与钥匙串凭据。 */
+  async deleteBot(botUserId: string, endpointKey?: string): Promise<void> {
+    const cleanId = botUserId.trim();
+    if (!cleanId) return;
+    await this.stopBot(cleanId);
+    const next = this.getConfigs().filter((item) => item.botUserId !== cleanId);
+    await this.saveConfigs(next);
+    if (endpointKey) {
+      await this.context.secrets.delete(buildBotTokenKey(endpointKey, cleanId)).catch(() => {});
+    }
+    await this.context.secrets.delete(buildBotApiKeyKey(cleanId)).catch(() => {});
+  }
+
   async stopAll(): Promise<void> {
     for (const abort of this.activeAborts.values()) {
       abort.abort();

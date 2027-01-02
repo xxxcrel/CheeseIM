@@ -93,6 +93,7 @@ export interface ViewsControllerDeps {
   onShareLog: (preferredConversationId?: string) => Promise<void>;
   onSetupLocalAgent?: (groupId?: string) => Promise<void>;
   onRenameBot?: (botUserId: string, displayName: string) => Promise<void>;
+  onDeleteBot?: (botUserId: string) => Promise<void>;
   agentDaemon?: AgentDaemonClient;
 }
 
@@ -2890,6 +2891,44 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
             await this.deps.onRenameBot(userId, nextName).catch(() => {});
           }
           void vscode.window.showInformationMessage(`CheeseIM: 已重命名为「${nextName}」`);
+          break;
+        }
+        case "deleteBot": {
+          if (typeof this.deps.session.deleteMyBot !== "function") {
+            throw new Error("当前服务端或客户端不支持删除 Bot");
+          }
+          let displayName = userId;
+          if (typeof this.deps.session.listGroupMembers === "function") {
+            const members = await this.deps.session.listGroupMembers(groupId).catch(() => []);
+            const target = members.find((m) => m.userId === userId);
+            if (target) {
+              displayName =
+                target.groupNickname || target.displayName || target.userNickname || userId;
+            }
+          }
+          const confirm = await vscode.window.showWarningMessage(
+            `永久删除 Agent / Bot「${displayName}」？`,
+            {
+              modal: true,
+              detail: "删除后将永久吊销该账号凭证、踢下线旧连接，并清理本机配置与钥匙串密钥。",
+            },
+            "永久删除",
+          );
+          if (confirm !== "永久删除") {
+            return;
+          }
+          await this.deps.session.deleteMyBot(userId);
+          if (typeof this.deps.session.removeGroupMembers === "function") {
+            await this.deps.session.removeGroupMembers(groupId, [userId]).catch(() => {});
+          }
+          await updateTrustedBotUserId("remove", userId, this.deps.globalState).catch(() => {});
+          if (typeof this.deps.onDeleteBot === "function") {
+            await this.deps.onDeleteBot(userId).catch(() => {});
+          }
+          for (const viewState of this.viewStates.values()) {
+            this.pushSessionStatus(viewState);
+          }
+          void vscode.window.showInformationMessage(`CheeseIM: 已永久删除「${displayName}」`);
           break;
         }
       }

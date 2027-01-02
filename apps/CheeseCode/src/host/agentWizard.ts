@@ -11,7 +11,7 @@ import { AgentDaemonClient } from "./agentDaemonClient";
 import { updateTrustedBotUserId } from "./trustedBots";
 
 interface EnginePickItem extends vscode.QuickPickItem {
-  kindChoice: "existing" | "new" | "acp_install";
+  kindChoice: "existing" | "new" | "acp_install" | "manage_delete";
   existingBotUserId?: string;
   runner?: LocalAgentRunnerKind;
   binaryPath?: string;
@@ -119,12 +119,83 @@ export async function runSetupLocalAgentWizard(
     defaultName: "AI Agent",
   });
 
+  // 5. 管理与删除已创建的个人 Agent / Bot（含已移出群的孤立 Bot）
+  if (session.deleteMyBot) {
+    picks.push({
+      label: "$(trash) 删除已创建的 Agent / Bot",
+      description: "永久吊销凭证、强制下线并清理本地配置",
+      detail: "释放个人 10 个活跃 Bot 配额并移除钥匙串密钥",
+      kindChoice: "manage_delete",
+    });
+  }
+
   const chosen = await vscode.window.showQuickPick(picks, {
     title: "CheeseIM: 无感接入本机 Agent（第 1/2 步：选择引擎）",
     placeHolder: "选择已探测到的本机 Agent 或自定义 API 模型",
     ignoreFocusOut: true,
   });
   if (!chosen) return false;
+
+  if (chosen.kindChoice === "manage_delete" && session.deleteMyBot) {
+    const endpointKey = `${snap.endpoints.apiBaseUrl}|${snap.endpoints.wsUrl}`;
+    const remoteBots = session.listMyBots
+      ? await session.listMyBots().catch(() => [])
+      : [];
+    const merged = new Map<string, { botUserId: string; displayName: string; detail: string }>();
+    for (const r of remoteBots) {
+      merged.set(r.botUserId, {
+        botUserId: r.botUserId,
+        displayName: r.displayName || r.botUserId,
+        detail: `${r.online ? "在线" : "离线"} · ${r.botUserId}`,
+      });
+    }
+    for (const c of localConfigs) {
+      if (!merged.has(c.botUserId)) {
+        merged.set(c.botUserId, {
+          botUserId: c.botUserId,
+          displayName: c.displayName || c.botUserId,
+          detail: `本地配置 · ${c.runner} · ${c.botUserId}`,
+        });
+      }
+    }
+    const items = Array.from(merged.values());
+    if (items.length === 0) {
+      void vscode.window.showInformationMessage("CheeseIM: 当前账号下暂无可删除的 Agent / Bot。");
+      return false;
+    }
+    const picked = await vscode.window.showQuickPick(
+      items.map((it) => ({
+        label: `$(trash) ${it.displayName}`,
+        detail: it.detail,
+        botUserId: it.botUserId,
+        displayName: it.displayName,
+      })),
+      {
+        title: "CheeseIM: 选择要永久删除的 Agent / Bot",
+        placeHolder: "删除后凭证立即吊销且不可恢复",
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picked) return false;
+    const confirm = await vscode.window.showWarningMessage(
+      `永久删除「${picked.displayName}」？`,
+      {
+        modal: true,
+        detail: "将吊销服务端 Bot 凭证、断开在线连接，并删除本地配置与钥匙串凭据。",
+      },
+      "永久删除",
+    );
+    if (confirm !== "永久删除") return false;
+    await session.deleteMyBot(picked.botUserId).catch(() => {});
+    if (targetGroupId && session.removeGroupMembers) {
+      await session.removeGroupMembers(targetGroupId, [picked.botUserId]).catch(() => {});
+    }
+    await updateTrustedBotUserId("remove", picked.botUserId, globalState).catch(() => {});
+    await runtime.deleteBot(picked.botUserId, endpointKey);
+    await daemonClient?.deleteProfile(picked.botUserId).catch(() => {});
+    void vscode.window.showInformationMessage(`CheeseIM: 已永久删除「${picked.displayName}」`);
+    return true;
+  }
 
   if (chosen.kindChoice === "acp_install" && chosen.installHint) {
     await vscode.env.clipboard.writeText(chosen.installHint);

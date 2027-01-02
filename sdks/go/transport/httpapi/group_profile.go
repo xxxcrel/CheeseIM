@@ -151,3 +151,9 @@ func (c *Client) UpdateMyBotDisplayName(ctx context.Context, accessToken, botUse
 	path := fmt.Sprintf("/api/im/bots/%s", url.PathEscape(strings.TrimSpace(botUserID)))
 	return c.doJSON(ctx, http.MethodPatch, path, accessToken, map[string]any{"displayName": strings.TrimSpace(displayName)}, nil)
 }
+
+// DeleteMyBot 永久吊销并下线当前用户拥有的个人 Agent/Bot。
+func (c *Client) DeleteMyBot(ctx context.Context, accessToken, botUserID string) error {
+	path := fmt.Sprintf("/api/im/bots/%s", url.PathEscape(strings.TrimSpace(botUserID)))
+	return c.doJSON(ctx, http.MethodDelete, path, accessToken, nil, nil)
+}

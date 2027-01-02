@@ -142,3 +142,11 @@ func (c *Client) UpdateMyBotDisplayName(ctx context.Context, botUserID, displayN
 	}
 	return c.httpClient.UpdateMyBotDisplayName(ctx, token, botUserID, displayName)
 }
+
+func (c *Client) DeleteMyBot(ctx context.Context, botUserID string) error {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return fmt.Errorf("sdk client not initialized")
+	}
+	return c.httpClient.DeleteMyBot(ctx, token, botUserID)
+}
