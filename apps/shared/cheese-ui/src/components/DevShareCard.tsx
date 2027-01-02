@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { BotBrandIcon, resolveBotIconPreset } from "../primitives/BotIcons";
 import {
+  AgentMarkdown,
+  type FileLinkTarget,
+} from "../primitives/AgentMarkdown";
+import {
   parseSafeCardLines,
   type CardTemplate,
   type CardTone,
@@ -233,12 +237,24 @@ function CardPill({
 
 export interface DevShareCardProps {
   parsed: ParsedDevShareMessage;
+  onExecuteCommand?: (command: string) => void;
+  onOpenFileLink?: (target: FileLinkTarget) => void;
+  onOpenExternalLink?: (url: string) => void;
+  onCopyText?: (text: string) => void;
 }
 
 /**
  * 跨端只读研发分享卡片（Obsidian Amber / Warm Amber 语义 Token）。
  */
-export function DevShareCard({ parsed }: DevShareCardProps) {
+export function DevShareCard({
+  parsed,
+  onExecuteCommand,
+  onOpenFileLink,
+  onOpenExternalLink,
+  onCopyText,
+}: DevShareCardProps) {
+  const [confirmCmd, setConfirmCmd] = useState<string | null>(null);
+  const [sentCmd, setSentCmd] = useState<string | null>(null);
   if (parsed.kind === "code") {
     const locationText =
       parsed.variant === "snippet"
@@ -528,6 +544,203 @@ export function DevShareCard({ parsed }: DevShareCardProps) {
   }
 
   if (parsed.kind === "card") {
+    if (parsed.taskId) {
+      const taskStatus = parsed.status ?? "succeeded";
+      const cancelAction = parsed.actions.find(
+        (a) => a.command && /^\/agent\s+cancel\b/i.test(a.command),
+      );
+      const copyPayload = [parsed.title, parsed.body].filter(Boolean).join("\n");
+
+      if (taskStatus === "running") {
+        return (
+          <div
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-[10px] whitespace-normal"
+            style={{
+              background: "var(--selection-bg, rgba(245, 184, 0, 0.10))",
+              border: "1px solid var(--selection-border, rgba(245, 184, 0, 0.30))",
+            }}
+          >
+            <div className="min-w-0 flex items-center gap-2">
+              <span
+                className="w-2 h-2 rounded-full shrink-0 animate-pulse"
+                style={{ background: "#f5b800" }}
+              />
+              <span
+                className="text-[12.5px] font-medium truncate"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                {parsed.title}
+              </span>
+              {parsed.subtitle && (
+                <span
+                  className="text-[11.5px] truncate hidden sm:inline"
+                  style={{ color: "var(--ink-tertiary)" }}
+                >
+                  {parsed.subtitle}
+                </span>
+              )}
+            </div>
+            {cancelAction?.command && onExecuteCommand && (
+              <button
+                type="button"
+                onClick={() => {
+                  const cmd = cancelAction.command!;
+                  setSentCmd(cmd);
+                  onExecuteCommand(cmd);
+                }}
+                className="px-2 py-0.5 rounded-[5px] text-[11px] font-medium shrink-0 cursor-pointer"
+                style={{
+                  background: "var(--bg-elevated)",
+                  color: "var(--ink-secondary)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                {sentCmd === cancelAction.command ? "已取消" : "取消"}
+              </button>
+            )}
+          </div>
+        );
+      }
+
+      const statusDotColor =
+        taskStatus === "failed" || taskStatus === "timed_out"
+          ? "#ef4444"
+          : taskStatus === "cancelled"
+            ? "#64748b"
+            : taskStatus === "waiting_approval"
+              ? "#f5b800"
+              : "#10b981";
+      const statusText =
+        taskStatus === "failed"
+          ? "失败"
+          : taskStatus === "timed_out"
+            ? "超时"
+            : taskStatus === "cancelled"
+              ? "已取消"
+              : taskStatus === "waiting_approval"
+                ? "等待确认"
+                : "完成";
+
+      return (
+        <div
+          className="w-full min-w-[240px] max-w-full whitespace-normal py-0.5 space-y-1.5"
+          style={{ color: "var(--ink-primary)" }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ background: statusDotColor }}
+              />
+              <span
+                className="text-[12px] font-medium truncate"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                {parsed.title}
+              </span>
+              <span
+                className="text-[10.5px] shrink-0"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                {statusText}
+                {parsed.subtitle ? ` · ${parsed.subtitle}` : ""}
+              </span>
+            </div>
+            <CopyIconButton value={copyPayload} label="复制" title="复制回复内容" />
+          </div>
+
+          {parsed.body && (
+            <div className="text-[13.5px] leading-[1.6]">
+              <AgentMarkdown
+                content={parsed.body}
+                onOpenFileLink={onOpenFileLink}
+                onOpenExternalLink={onOpenExternalLink}
+                onCopyText={onCopyText}
+              />
+            </div>
+          )}
+
+          {taskStatus === "waiting_approval" && parsed.actions.length > 0 && (
+            <div
+              className="flex items-center gap-2 flex-wrap px-2.5 py-2 rounded-[8px]"
+              style={{
+                background: "var(--selection-bg, rgba(245, 184, 0, 0.10))",
+                border: "1px solid var(--selection-border, rgba(245, 184, 0, 0.32))",
+              }}
+            >
+              {parsed.actions.map((action, idx) => {
+                if (action.command) {
+                  const isApprove = /^\/agent\s+approve\b/i.test(action.command);
+                  const isConfirming = confirmCmd === action.command;
+                  return (
+                    <button
+                      key={`${action.command}-${idx}`}
+                      type="button"
+                      disabled={!onExecuteCommand}
+                      onClick={() => {
+                        if (!onExecuteCommand) return;
+                        const cmd = action.command!;
+                        if (isApprove && confirmCmd !== cmd) {
+                          setConfirmCmd(cmd);
+                          window.setTimeout(() => {
+                            setConfirmCmd((prev) => (prev === cmd ? null : prev));
+                          }, 4000);
+                          return;
+                        }
+                        setConfirmCmd(null);
+                        setSentCmd(cmd);
+                        onExecuteCommand(cmd);
+                        window.setTimeout(() => {
+                          setSentCmd((prev) => (prev === cmd ? null : prev));
+                        }, 2000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                      style={
+                        isApprove || isConfirming
+                          ? {
+                              background: "var(--selection-bg)",
+                              color: "var(--selection-ink)",
+                              border: "1px solid var(--selection-border)",
+                            }
+                          : {
+                              background: "var(--bg-elevated)",
+                              color: "var(--ink-primary)",
+                              border: "1px solid var(--border-hairline)",
+                            }
+                      }
+                    >
+                      {sentCmd === action.command
+                        ? "已发送"
+                        : isConfirming
+                          ? `确认${action.label}?`
+                          : action.label}
+                    </button>
+                  );
+                }
+                return (
+                  <a
+                    key={`${action.url}-${idx}`}
+                    href={action.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium no-underline"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      color: "var(--ink-primary)",
+                      border: "1px solid var(--border-hairline)",
+                    }}
+                  >
+                    <span>{action.label}</span>
+                    <ExternalLink size={11} strokeWidth={1.5} />
+                  </a>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
     const palette = TONE_PALETTE[parsed.tone];
     const bodyLines = parseSafeCardLines(parsed.body);
     const copyPayload = [
@@ -675,23 +888,77 @@ export function DevShareCard({ parsed }: DevShareCardProps) {
 
         {parsed.actions.length > 0 && (
           <div className="px-3 py-2 flex items-center gap-2 flex-wrap">
-            {parsed.actions.map((action, idx) => (
-              <a
-                key={`${action.url}-${idx}`}
-                href={action.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-[11.5px] font-medium no-underline"
-                style={{
-                  background: palette.pillBg,
-                  color: "var(--ink-primary)",
-                  border: `1px solid ${palette.pillBorder}`,
-                }}
-              >
-                <span>{action.label}</span>
-                <ExternalLink size={11} strokeWidth={1.5} />
-              </a>
-            ))}
+            {parsed.actions.map((action, idx) => {
+              if (action.command) {
+                const isApprove = /^\/agent\s+approve\b/i.test(action.command);
+                const isConfirming = confirmCmd === action.command;
+                const emphasized = isApprove || isConfirming;
+                return (
+                  <button
+                    key={`${action.command}-${idx}`}
+                    type="button"
+                    disabled={!onExecuteCommand}
+                    onClick={() => {
+                      if (!onExecuteCommand) return;
+                      const cmd = action.command!;
+                      if (isApprove && confirmCmd !== cmd) {
+                        setConfirmCmd(cmd);
+                        window.setTimeout(() => {
+                          setConfirmCmd((prev) => (prev === cmd ? null : prev));
+                        }, 4000);
+                        return;
+                      }
+                      setConfirmCmd(null);
+                      setSentCmd(cmd);
+                      onExecuteCommand(cmd);
+                      window.setTimeout(() => {
+                        setSentCmd((prev) => (prev === cmd ? null : prev));
+                      }, 2000);
+                    }}
+                    title={action.command}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium cursor-pointer transition-colors disabled:opacity-50"
+                    style={
+                      emphasized
+                        ? {
+                            background: "var(--selection-bg)",
+                            color: "var(--selection-ink)",
+                            border: "1px solid var(--selection-border)",
+                          }
+                        : {
+                            background: "var(--bg-elevated)",
+                            color: "var(--ink-primary)",
+                            border: "1px solid var(--border-hairline)",
+                          }
+                    }
+                  >
+                    <span>
+                      {sentCmd === action.command
+                        ? "已发送"
+                        : isConfirming
+                          ? `确认${action.label}?`
+                          : action.label}
+                    </span>
+                  </button>
+                );
+              }
+              return (
+                <a
+                  key={`${action.url}-${idx}`}
+                  href={action.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium no-underline transition-colors"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    color: "var(--ink-primary)",
+                    border: "1px solid var(--border-hairline)",
+                  }}
+                >
+                  <span>{action.label}</span>
+                  <ExternalLink size={11} strokeWidth={1.5} />
+                </a>
+              );
+            })}
           </div>
         )}
       </div>

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -188,4 +189,20 @@ func (r *Runtime) UpdateMyGroupNickname(groupID, nickname string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return r.Engine().UpdateMyGroupNickname(ctx, groupID, nickname)
+}
+
+// RenameGroupBot 重命名群内 Bot 或 Agent：本人托管 Bot 优先全局改名并清理群内旧昵称覆盖，其余按群管理权限修改群昵称。
+func (r *Runtime) RenameGroupBot(groupID, botUserID, displayName string) error {
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		return fmt.Errorf("displayName is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := r.Engine().UpdateMyBotDisplayName(ctx, botUserID, name); err == nil {
+		// 同步清理可能存在的群内旧昵称覆盖（无群管权限时忽略）
+		_ = r.Engine().UpdateGroupMemberNickname(ctx, groupID, botUserID, "")
+		return nil
+	}
+	return r.Engine().UpdateGroupMemberNickname(ctx, groupID, botUserID, name)
 }

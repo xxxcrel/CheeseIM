@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   Code2,
@@ -11,7 +11,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { EMOJI_GROUPS } from "../primitives/EmojiCatalog";
+import {
+  BotBrandAvatar,
+  EMOJI_GROUPS,
+  isAgentBot,
+  resolveBotIconPreset,
+} from "../primitives";
 import type { MediaTypeName, SendKeyMode } from "../types/im";
 import { inferMediaTypeFromFile } from "../utils/media";
 import {
@@ -29,6 +34,12 @@ export interface ReplyPreview {
   preview: string;
 }
 
+export interface MentionCandidate {
+  userId: string;
+  displayName: string;
+  isBot?: boolean;
+}
+
 export interface ChatComposerProps {
   conversationId: string;
   conversationTitle: string;
@@ -36,6 +47,7 @@ export interface ChatComposerProps {
   sendKey: SendKeyMode;
   replyTarget: ReplyPreview | null;
   focusTrigger: number;
+  mentionCandidates?: MentionCandidate[];
   onDraftChange: (text: string) => void;
   onSend: (text: string) => void;
   onSendFile?: (
@@ -88,6 +100,7 @@ export function ChatComposer({
   sendKey,
   replyTarget,
   focusTrigger,
+  mentionCandidates,
   onDraftChange,
   onSend,
   onSendFile,
@@ -97,6 +110,8 @@ export function ChatComposer({
 }: ChatComposerProps) {
   const [popover, setPopover] = useState<ComposerPopover>("none");
   const [emojiGroupId, setEmojiGroupId] = useState("common");
+  const [mentionMatch, setMentionMatch] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingMs, setRecordingMs] = useState(0);
@@ -448,8 +463,78 @@ export function ChatComposer({
     });
   };
 
+  const filteredMentions = useMemo(() => {
+    if (!mentionMatch || !mentionCandidates || mentionCandidates.length === 0) {
+      return [];
+    }
+    const q = mentionMatch.query.toLowerCase();
+    return mentionCandidates
+      .filter(
+        (c) =>
+          !q ||
+          c.displayName.toLowerCase().includes(q) ||
+          c.userId.toLowerCase().includes(q),
+      )
+      .slice(0, 8);
+  }, [mentionMatch, mentionCandidates]);
+
+  const detectMention = (text: string, caret: number) => {
+    if (!mentionCandidates || mentionCandidates.length === 0) {
+      setMentionMatch(null);
+      return;
+    }
+    const before = text.slice(0, caret);
+    const match = before.match(/(?:^|\s)@([^\s@]{0,32})$/);
+    if (!match) {
+      setMentionMatch(null);
+      return;
+    }
+    const query = match[1];
+    const start = caret - query.length - 1;
+    setMentionMatch({ start, end: caret, query });
+    setMentionIndex(0);
+  };
+
+  const applyMention = (candidate: MentionCandidate) => {
+    if (!mentionMatch) return;
+    const token = `@${candidate.displayName} `;
+    const next =
+      draft.slice(0, mentionMatch.start) + token + draft.slice(mentionMatch.end);
+    const nextPos = mentionMatch.start + token.length;
+    setMentionMatch(null);
+    handleTextChange(next);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(nextPos, nextPos);
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (filteredMentions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((idx) => (idx + 1) % filteredMentions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex(
+          (idx) => (idx - 1 + filteredMentions.length) % filteredMentions.length,
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        applyMention(filteredMentions[Math.min(mentionIndex, filteredMentions.length - 1)]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionMatch(null);
+        return;
+      }
+    }
     if (sendKey === "enter") {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -467,8 +552,7 @@ export function ChatComposer({
   return (
     <div
       ref={areaRef}
-      className="relative shrink-0 px-5 pb-4 pt-1.5"
-      style={{ background: "var(--bg-canvas-subtle)" }}
+      className="relative z-20 shrink-0 px-5 pb-4 pt-1.5"
       onDragOver={(e) => {
         if (onSendFile) {
           e.preventDefault();
@@ -508,6 +592,88 @@ export function ChatComposer({
           void handleFileChosen(f, "FILE");
         }}
       />
+      {/* @ 提及补全浮层（Bot 置顶 + 群成员） */}
+      {filteredMentions.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="提及机器人或群成员"
+          className="absolute bottom-[calc(100%-2px)] left-5 z-30 w-[264px] max-h-[240px] overflow-y-auto rounded-[12px] p-1.5"
+          style={{
+            background: "var(--bg-elevated)",
+            border: "1px solid var(--border-strong)",
+            boxShadow: "var(--shadow-floating)",
+          }}
+        >
+          {filteredMentions.map((item, idx) => {
+            const selected = idx === mentionIndex;
+            return (
+              <button
+                key={item.userId}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyMention(item);
+                }}
+                className="w-full px-2 py-1.5 rounded-[8px] flex items-center gap-2 text-left cursor-pointer border-0 transition-colors"
+                style={{
+                  background: selected ? "var(--selection-bg)" : "transparent",
+                  color: selected ? "var(--selection-ink)" : "var(--ink-primary)",
+                }}
+              >
+                {item.isBot ? (
+                  <BotBrandAvatar
+                    preset={resolveBotIconPreset({
+                      userId: item.userId,
+                      displayName: item.displayName,
+                    })}
+                    size={22}
+                    radius={6}
+                  />
+                ) : (
+                  <span
+                    className="w-[22px] h-[22px] rounded-[6px] inline-flex items-center justify-center text-[10px] font-semibold shrink-0"
+                    style={{
+                      background: "var(--bg-surface)",
+                      color: "var(--ink-secondary)",
+                    }}
+                  >
+                    {item.displayName.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="text-[12px] font-medium truncate flex-1">
+                  {item.displayName}
+                </span>
+                {item.isBot && (() => {
+                  const agent = isAgentBot({
+                    userId: item.userId,
+                    displayName: item.displayName,
+                  });
+                  return (
+                    <span
+                      className="text-[9.5px] px-1.5 py-0.5 rounded-[4px] font-semibold shrink-0 leading-none"
+                      style={
+                        agent
+                          ? {
+                              background: "var(--selection-bg)",
+                              color: "var(--selection-ink)",
+                            }
+                          : {
+                              background: "var(--bg-surface)",
+                              color: "var(--ink-secondary)",
+                            }
+                      }
+                    >
+                      {agent ? "Agent" : "Bot"}
+                    </span>
+                  );
+                })()}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {/* 表情包浮层 */}
       {popover === "emoji" && (
         <AdaptiveCard
@@ -859,7 +1025,13 @@ export function ChatComposer({
               rows={2}
               value={draft}
               aria-label="消息输入框"
-              onChange={(e) => handleTextChange(e.target.value)}
+              onChange={(e) => {
+                handleTextChange(e.target.value);
+                detectMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              }}
+              onClick={(e) =>
+                detectMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)
+              }
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
               placeholder={

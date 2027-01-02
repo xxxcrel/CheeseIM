@@ -99,3 +99,7 @@ func (s *RosterService) TransferGroupOwner(groupID, newOwnerUserID string) error
 func (s *RosterService) UpdateMyGroupNickname(groupID, nickname string) error {
 	return s.rt.Core().UpdateMyGroupNickname(groupID, nickname)
 }
+
+func (s *RosterService) RenameGroupBot(groupID, botUserID, displayName string) error {
+	return s.rt.Core().RenameGroupBot(groupID, botUserID, displayName)
+}

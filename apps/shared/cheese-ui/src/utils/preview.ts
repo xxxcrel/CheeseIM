@@ -1,4 +1,5 @@
 import { resolvePreviewText } from "../../../i18n/preview/index";
+import { formatStructuredMessagePreview } from "../primitives/StructuredPreview";
 import { ContentType, type ConversationRecord, type MessageRecord } from "../types/im";
 import { parseAttachmentPayload } from "./media";
 
@@ -51,13 +52,14 @@ export function resolveConversationPreview(
   selfUserId?: string | null,
 ): string {
   const previewType = conv.lastMessagePreviewType?.trim().toUpperCase();
-  const fallbackText = conv.lastMessagePreview?.trim() ?? "";
+  const rawFallback = conv.lastMessagePreview?.trim() ?? "";
+  const fallbackText = formatStructuredMessagePreview(rawFallback);
   if (!previewType) {
     return fallbackText;
   }
   const isSelf = conv.lastMessageSenderId
     ? Boolean(selfUserId && conv.lastMessageSenderId === selfUserId)
-    : /^(你撤回了一条消息|You recalled a message)$/i.test(fallbackText);
+    : /^(你撤回了一条消息|You recalled a message)$/i.test(rawFallback);
 
   return resolvePreviewText({
     previewType,
@@ -73,7 +75,7 @@ export function resolveConversationPreview(
 export function resolveMessagePreview(
   msg: Pick<
     MessageRecord,
-    "contentType" | "text" | "revoked" | "senderId" | "revokeOperatorUserId" | "previewType"
+    "contentType" | "text" | "revoked" | "senderId" | "senderName" | "revokeOperatorUserId" | "previewType"
   >,
   locale?: string | null,
   selfUserId?: string | null,
@@ -83,7 +85,7 @@ export function resolveMessagePreview(
     inferPreviewTypeFromContentType(msg.contentType, msg.revoked);
 
   if (!previewType || previewType === "TEXT") {
-    return msg.text?.trim() ?? "";
+    return formatStructuredMessagePreview(msg.text?.trim() ?? "", msg.senderName);
   }
 
   const operatorId = msg.revokeOperatorUserId || msg.senderId;

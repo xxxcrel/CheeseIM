@@ -60,12 +60,14 @@ import {
   fileToBase64,
 } from "../services/mediaBridge";
 import {
+  deskAppIconUrl,
   deskGetGroupDetail,
   deskGetMyProfile,
   deskLeaveGroup,
   deskListGroupMembers,
   deskListOnlineDevices,
   deskMuteGroupMember,
+  deskRenameGroupBot,
   deskSetGroupMemberRole,
   deskTransferGroupOwner,
   deskUpdateGroupInfo,
@@ -106,7 +108,7 @@ const defaultPreferences: UIPreferences = {
 function syncAppIconFavicon(appIcon?: string): void {
   if (typeof document === "undefined") return;
   const iconId = (appIcon || defaultPreferences.appIcon || "obsidian").trim();
-  const href = `/app-icons/${encodeURIComponent(iconId)}.png`;
+  const href = deskAppIconUrl(iconId);
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   if (!link) {
     link = document.createElement("link");
@@ -1351,7 +1353,43 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     await get().refreshRoster();
   },
 
-  getGroupDetail: async (groupId) => deskGetGroupDetail(groupId),
+  getGroupDetail: async (groupId) => {
+    const detail = await deskGetGroupDetail(groupId);
+    const nextName = detail?.groupName?.trim();
+    if (nextName) {
+      const convId = buildGroupConversationId(groupId);
+      set((prev) => {
+        let convChanged = false;
+        const nextConvs = prev.conversations.map((c) => {
+          if (c.conversationId === convId && c.title !== nextName) {
+            convChanged = true;
+            return { ...c, title: nextName };
+          }
+          return c;
+        });
+        const hasGroup = prev.roster.groups.some((g) => g.groupId === groupId);
+        const nextGroups = hasGroup
+          ? prev.roster.groups.map((g) =>
+              g.groupId === groupId
+                ? { ...g, groupName: nextName, avatarUrl: detail.avatarUrl || g.avatarUrl }
+                : g,
+            )
+          : [
+              ...prev.roster.groups,
+              {
+                groupId,
+                groupName: nextName,
+                avatarUrl: detail.avatarUrl || "",
+              },
+            ];
+        return {
+          ...(convChanged ? { conversations: nextConvs } : {}),
+          roster: { ...prev.roster, groups: nextGroups },
+        };
+      });
+    }
+    return detail;
+  },
 
   listGroupMembers: async (groupId) => deskListGroupMembers(groupId),
 
@@ -1393,6 +1431,13 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   updateMyGroupNickname: async (groupId, nickname) => {
     await deskUpdateMyGroupNickname(groupId, nickname);
     get().showToast("info", "群昵称已更新");
+  },
+
+  renameGroupBot: async (groupId, botUserId, displayName) => {
+    const nextName = displayName.trim();
+    if (!nextName) return;
+    await deskRenameGroupBot(groupId, botUserId, nextName);
+    get().showToast("info", `已重命名为 ${nextName}`);
   },
 
   updateUserReceiveOpt: async (receiveOpt) => {

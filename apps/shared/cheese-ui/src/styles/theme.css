@@ -679,6 +679,12 @@
       box-shadow 160ms var(--ease-standard);
   }
 
+  [data-chat-wallpaper="on"] .composer-pill {
+    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+  }
+
   .composer-pill:focus-within {
     border-color: var(--selection-border);
     box-shadow:

@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Sparkles,
   Trash2,
   UserMinus,
   UserPlus,
@@ -25,7 +26,7 @@ import {
   type StructuredErrorInfo,
 } from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
-import { isBotUserId } from "../primitives/BotIcons";
+import { isAgentBot, isBotUserId, isOwnedBotUserId } from "../primitives/BotIcons";
 import {
   canManageGroupMember,
   GroupMemberRole,
@@ -92,6 +93,7 @@ export function GroupManagementSection({
   const muteGroupMember = useIMStore((s) => s.muteGroupMember);
   const transferGroupOwner = useIMStore((s) => s.transferGroupOwner);
   const updateMyGroupNickname = useIMStore((s) => s.updateMyGroupNickname);
+  const renameGroupBot = useIMStore((s) => s.renameGroupBot);
   const uploadAvatar = useIMStore((s) => s.uploadAvatar);
   const showToast = useIMStore((s) => s.showToast);
   const locale = normalizeAppLocale(useIMStore((s) => s.preferences.locale));
@@ -113,6 +115,8 @@ export function GroupManagementSection({
 
   const [editingMyNick, setEditingMyNick] = useState(false);
   const [myNickInput, setMyNickInput] = useState("");
+  const [editingBotId, setEditingBotId] = useState<string | null>(null);
+  const [botNameInput, setBotNameInput] = useState("");
 
   const [confirmDanger, setConfirmDanger] = useState<null | "dismiss" | "leave" | `transfer:${string}`>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,6 +153,8 @@ export function GroupManagementSection({
   useEffect(() => {
     setEditingInfo(false);
     setEditingMyNick(false);
+    setEditingBotId(null);
+    setBotNameInput("");
     setExpandedMemberId(null);
     setConfirmDanger(null);
     setMemberSearch("");
@@ -167,17 +173,22 @@ export function GroupManagementSection({
     [members],
   );
 
-  const { botMembers, humanMembers } = useMemo(() => {
-    const bots: GroupMemberRecord[] = [];
+  const { agentMembers, ciBotMembers, humanMembers } = useMemo(() => {
+    const agents: GroupMemberRecord[] = [];
+    const ciBots: GroupMemberRecord[] = [];
     const humans: GroupMemberRecord[] = [];
     for (const member of members) {
       if (isBotMember(member)) {
-        bots.push(member);
+        if (isAgentBot({ userId: member.userId, displayName: member.displayName })) {
+          agents.push(member);
+        } else {
+          ciBots.push(member);
+        }
       } else {
         humans.push(member);
       }
     }
-    return { botMembers: bots, humanMembers: humans };
+    return { agentMembers: agents, ciBotMembers: ciBots, humanMembers: humans };
   }, [members]);
 
   const filteredMembers = useMemo(() => {
@@ -235,6 +246,15 @@ export function GroupManagementSection({
     await runAction(async () => {
       await updateMyGroupNickname(groupId, myNickInput.trim());
       setEditingMyNick(false);
+    });
+  };
+
+  const handleSaveBotName = async (botUserId: string) => {
+    if (!renameGroupBot || !botNameInput.trim()) return;
+    await runAction(async () => {
+      await renameGroupBot(groupId, botUserId, botNameInput.trim());
+      setEditingBotId(null);
+      setBotNameInput("");
     });
   };
 
@@ -515,8 +535,161 @@ export function GroupManagementSection({
         )}
       </div>
 
-      {/* 群机器人分区 */}
-      {botMembers.length > 0 && (
+      {/* 群 Agent 分区 */}
+      {agentMembers.length > 0 && (
+        <div
+          className={compact ? "space-y-2" : "rounded-[12px] p-5 space-y-3"}
+          style={
+            compact
+              ? undefined
+              : {
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  boxShadow: "var(--shadow-subtle)",
+                }
+          }
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span
+              className="text-xs font-semibold inline-flex items-center gap-1.5"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <Sparkles size={13} />
+              群 Agent ({agentMembers.length})
+            </span>
+          </div>
+
+          <div
+            className="rounded-[10px] divide-y overflow-hidden"
+            style={{
+              background: compact ? "var(--bg-canvas)" : "var(--bg-canvas-subtle)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            {agentMembers.map((agent) => {
+              const manageable = canManageGroupMember(myRoleLevel, agent.roleLevel);
+              const canRename =
+                Boolean(renameGroupBot) &&
+                (manageable || isOwnedBotUserId(agent.userId, session?.userId));
+              const isRenaming = editingBotId === agent.userId;
+              return (
+                <div
+                  key={agent.userId}
+                  className="px-2.5 py-2 space-y-1.5"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <Avatar
+                        seed={agent.userId}
+                        label={agent.displayName || agent.userId}
+                        src={agent.avatarUrl || userAvatars?.[agent.userId]}
+                        kind="bot"
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12.5px] font-medium truncate" title={agent.displayName}>
+                          {agent.displayName}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none font-medium shrink-0"
+                            style={{
+                              background: "var(--selection-bg)",
+                              color: "var(--selection-ink)",
+                            }}
+                          >
+                            Agent
+                          </span>
+                          <span
+                            className="text-[10.5px] font-mono-tabular truncate"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            {agent.userId}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canRename && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="修改名称"
+                          aria-label={`重命名 ${agent.displayName}`}
+                          onClick={() => {
+                            if (isRenaming) {
+                              setEditingBotId(null);
+                              setBotNameInput("");
+                            } else {
+                              setEditingBotId(agent.userId);
+                              setBotNameInput(agent.displayName);
+                            }
+                          }}
+                          className="editorial-btn-chip"
+                        >
+                          <Edit3 size={11} />
+                          改名
+                        </button>
+                      )}
+                      {manageable && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(async () => {
+                              await removeGroupMembers(groupId, [agent.userId]);
+                            })
+                          }
+                          className="editorial-btn-chip editorial-btn-chip--danger"
+                        >
+                          <UserMinus size={11} />
+                          移出
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isRenaming && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <AdaptiveInput
+                        value={botNameInput}
+                        onValueChange={setBotNameInput}
+                        ariaLabel="Agent 新名称"
+                        placeholder="输入新名称"
+                        inputClassName="text-xs"
+                        className="flex-1 min-w-0"
+                      />
+                      <AdaptiveButton
+                        variant="primary"
+                        glassSize="sm"
+                        disabled={busy || !botNameInput.trim()}
+                        onClick={() => void handleSaveBotName(agent.userId)}
+                      >
+                        保存
+                      </AdaptiveButton>
+                      <AdaptiveButton
+                        variant="secondary"
+                        glassSize="sm"
+                        onClick={() => {
+                          setEditingBotId(null);
+                          setBotNameInput("");
+                        }}
+                      >
+                        取消
+                      </AdaptiveButton>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 群机器人分区（CI / Webhook / 通知 Bot） */}
+      {ciBotMembers.length > 0 && (
         <div
           className={compact ? "space-y-2" : "rounded-[12px] p-5 space-y-3"}
           style={
@@ -535,7 +708,7 @@ export function GroupManagementSection({
               style={{ color: "var(--ink-secondary)" }}
             >
               <Bot size={13} />
-              群机器人 ({botMembers.length})
+              群机器人 ({ciBotMembers.length})
             </span>
           </div>
 
@@ -546,60 +719,121 @@ export function GroupManagementSection({
               border: "1px solid var(--border-hairline)",
             }}
           >
-            {botMembers.map((bot) => {
+            {ciBotMembers.map((bot) => {
               const manageable = canManageGroupMember(myRoleLevel, bot.roleLevel);
+              const canRename =
+                Boolean(renameGroupBot) &&
+                (manageable || isOwnedBotUserId(bot.userId, session?.userId));
+              const isRenaming = editingBotId === bot.userId;
               return (
                 <div
                   key={bot.userId}
-                  className="px-2.5 py-2 flex items-center justify-between gap-2"
+                  className="px-2.5 py-2 space-y-1.5"
                   style={{ borderColor: "var(--border-hairline)" }}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar
-                      seed={bot.userId}
-                      label={bot.displayName || bot.userId}
-                      src={bot.avatarUrl || userAvatars?.[bot.userId]}
-                      kind="bot"
-                      size="sm"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[12.5px] font-medium truncate">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <Avatar
+                        seed={bot.userId}
+                        label={bot.displayName || bot.userId}
+                        src={bot.avatarUrl || userAvatars?.[bot.userId]}
+                        kind="bot"
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12.5px] font-medium truncate" title={bot.displayName}>
                           {bot.displayName}
-                        </span>
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none font-medium shrink-0"
-                          style={{
-                            background: "var(--selection-bg)",
-                            color: "var(--selection-ink)",
-                          }}
-                        >
-                          Bot
-                        </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none font-medium shrink-0"
+                            style={{
+                              background: "var(--bg-surface)",
+                              color: "var(--ink-secondary)",
+                              border: "1px solid var(--border-hairline)",
+                            }}
+                          >
+                            Bot
+                          </span>
+                          <span
+                            className="text-[10.5px] font-mono-tabular truncate"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            {bot.userId}
+                          </span>
+                        </div>
                       </div>
-                      <span
-                        className="text-[10.5px] font-mono-tabular truncate block mt-0.5"
-                        style={{ color: "var(--ink-tertiary)" }}
-                      >
-                        {bot.userId}
-                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canRename && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          title="修改名称"
+                          aria-label={`重命名 ${bot.displayName}`}
+                          onClick={() => {
+                            if (isRenaming) {
+                              setEditingBotId(null);
+                              setBotNameInput("");
+                            } else {
+                              setEditingBotId(bot.userId);
+                              setBotNameInput(bot.displayName);
+                            }
+                          }}
+                          className="editorial-btn-chip"
+                        >
+                          <Edit3 size={11} />
+                          改名
+                        </button>
+                      )}
+                      {manageable && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(async () => {
+                              await removeGroupMembers(groupId, [bot.userId]);
+                            })
+                          }
+                          className="editorial-btn-chip editorial-btn-chip--danger"
+                        >
+                          <UserMinus size={11} />
+                          移出
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {manageable && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void runAction(async () => {
-                          await removeGroupMembers(groupId, [bot.userId]);
-                        })
-                      }
-                      className="editorial-btn-chip editorial-btn-chip--danger shrink-0"
-                    >
-                      <UserMinus size={11} />
-                      移出
-                    </button>
+                  {isRenaming && (
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <AdaptiveInput
+                        value={botNameInput}
+                        onValueChange={setBotNameInput}
+                        ariaLabel="Bot 新名称"
+                        placeholder="输入新名称"
+                        inputClassName="text-xs"
+                        className="flex-1 min-w-0"
+                      />
+                      <AdaptiveButton
+                        variant="primary"
+                        glassSize="sm"
+                        disabled={busy || !botNameInput.trim()}
+                        onClick={() => void handleSaveBotName(bot.userId)}
+                      >
+                        保存
+                      </AdaptiveButton>
+                      <AdaptiveButton
+                        variant="secondary"
+                        glassSize="sm"
+                        onClick={() => {
+                          setEditingBotId(null);
+                          setBotNameInput("");
+                        }}
+                      >
+                        取消
+                      </AdaptiveButton>
+                    </div>
                   )}
                 </div>
               );

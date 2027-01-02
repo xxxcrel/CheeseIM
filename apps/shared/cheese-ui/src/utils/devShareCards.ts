@@ -58,7 +58,16 @@ export interface CardField {
 export interface CardAction {
   label: string;
   url: string;
+  command?: string;
 }
+
+export type AgentTaskStatus =
+  | "running"
+  | "waiting_approval"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
 
 export type SafeCardSegment =
   | { kind: "text"; text: string }
@@ -151,6 +160,10 @@ export type ParsedDevShareMessage =
       title: string;
       subtitle?: string;
       badge?: string;
+      taskId?: string;
+      stage?: string;
+      version?: number;
+      status?: AgentTaskStatus;
       metrics: CardMetric[];
       fields: CardField[];
       actions: CardAction[];
@@ -216,6 +229,24 @@ const VALID_CARD_TONES = new Set<CardTone>([
   "violet",
   "slate",
 ]);
+
+const VALID_AGENT_TASK_STATUSES = new Set<AgentTaskStatus>([
+  "running",
+  "waiting_approval",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+
+const SAFE_AGENT_CMD_RE = /^\/agent [a-zA-Z0-9 _./:-]{1,192}$/;
+
+function parseSafeAgentCommand(raw: string): string | null {
+  if (!raw.startsWith("cmd:")) return null;
+  const cmd = raw.slice(4).trim();
+  if (!SAFE_AGENT_CMD_RE.test(cmd)) return null;
+  return cmd;
+}
 
 const MAX_CARD_METRICS = 4;
 const MAX_CARD_FIELDS = 8;
@@ -886,6 +917,10 @@ function parseBotCardShare(
   let title: string | undefined;
   let subtitle: string | undefined;
   let badge: string | undefined;
+  let taskId: string | undefined;
+  let stage: string | undefined;
+  let version: number | undefined;
+  let status: AgentTaskStatus | undefined;
   const metrics: CardMetric[] = [];
   const fields: CardField[] = [];
   const actions: CardAction[] = [];
@@ -906,6 +941,26 @@ function parseBotCardShare(
       if (badge !== undefined) return null;
       badge = line.slice(6).trim();
       if (!badge) return null;
+    } else if (line.startsWith("task=")) {
+      if (taskId !== undefined) return null;
+      taskId = line.slice(5).trim();
+      if (!taskId) return null;
+    } else if (line.startsWith("stage=")) {
+      if (stage !== undefined) return null;
+      stage = line.slice(6).trim();
+      if (!stage) return null;
+    } else if (line.startsWith("ver=")) {
+      if (version !== undefined) return null;
+      const rawVer = line.slice(4).trim();
+      if (!POSITIVE_INT_RE.test(rawVer)) return null;
+      const n = Number(rawVer);
+      if (!Number.isSafeInteger(n)) return null;
+      version = n;
+    } else if (line.startsWith("status=")) {
+      if (status !== undefined) return null;
+      const rawStatus = line.slice(7).trim();
+      if (!VALID_AGENT_TASK_STATUSES.has(rawStatus as AgentTaskStatus)) return null;
+      status = rawStatus as AgentTaskStatus;
     } else if (line.startsWith("metric=")) {
       if (metrics.length >= MAX_CARD_METRICS) return null;
       const pair = splitPairLine(line.slice(7));
@@ -920,9 +975,14 @@ function parseBotCardShare(
       if (actions.length >= MAX_CARD_ACTIONS) return null;
       const pair = splitPairLine(line.slice(7));
       if (!pair) return null;
-      const safeUrl = sanitizeTrustedCiUrl(pair[1], allowedHosts);
-      if (safeUrl) {
-        actions.push({ label: pair[0], url: safeUrl });
+      const safeCmd = parseSafeAgentCommand(pair[1]);
+      if (safeCmd) {
+        actions.push({ label: pair[0], url: pair[1], command: safeCmd });
+      } else {
+        const safeUrl = sanitizeTrustedCiUrl(pair[1], allowedHosts);
+        if (safeUrl) {
+          actions.push({ label: pair[0], url: safeUrl });
+        }
       }
     } else {
       return null;
@@ -940,6 +1000,10 @@ function parseBotCardShare(
     title,
     ...(subtitle !== undefined ? { subtitle } : {}),
     ...(badge !== undefined ? { badge } : {}),
+    ...(taskId !== undefined ? { taskId } : {}),
+    ...(stage !== undefined ? { stage } : {}),
+    ...(version !== undefined ? { version } : {}),
+    ...(status !== undefined ? { status } : {}),
     metrics,
     fields,
     actions,

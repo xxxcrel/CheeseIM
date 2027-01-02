@@ -250,6 +250,7 @@ export interface IMUIStore {
   muteGroupMember?: (groupId: string, userId: string, muteSeconds: number) => Promise<void>;
   transferGroupOwner?: (groupId: string, newOwnerUserId: string) => Promise<void>;
   updateMyGroupNickname?: (groupId: string, nickname: string) => Promise<void>;
+  renameGroupBot?: (groupId: string, botUserId: string, displayName: string) => Promise<void>;
 
   updateUserReceiveOpt: (receiveOpt: number) => Promise<void>;
   updateNickname: (nickname: string) => Promise<void>;

@@ -23,6 +23,11 @@ import {
 } from "../../../i18n/errors/index";
 import { resolvePreviewText } from "../../../i18n/preview/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
+import {
+  collectSupersededAgentTaskMsgIds,
+  type FileLinkTarget,
+} from "../primitives/AgentMarkdown";
+import { isBotUserId } from "../primitives/BotIcons";
 import { ContentType, type MessageRecord } from "../types/im";
 import {
   formatDateDivider,
@@ -36,7 +41,7 @@ import {
 } from "../utils/devShareCards";
 import { formatMediaPreview, parseAttachmentPayload } from "../utils/media";
 import { resolveMessagePreview } from "../utils/preview";
-import { ChatComposer } from "./ChatComposer";
+import { ChatComposer, type MentionCandidate } from "./ChatComposer";
 import { DevLinkCardList, DevShareCard } from "./DevShareCard";
 import { MediaMessageBubble } from "./MediaMessageBubble";
 import { StageBackdrop } from "./StageBackdrop";
@@ -224,6 +229,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const revokeMessage = useIMStore((s) => s.revokeMessage);
   const deleteConversation = useIMStore((s) => s.deleteConversation);
   const loadOlderMessages = useIMStore((s) => s.loadOlderMessages);
+  const listGroupMembers = useIMStore((s) => s.listGroupMembers);
   const sendTyping = useIMStore((s) => s.sendTyping);
   const showToast = useIMStore((s) => s.showToast);
 
@@ -232,18 +238,89 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const [composerFocusTick, setComposerFocusTick] = useState(0);
   const [thumbUrlsByMediaId, setThumbUrlsByMediaId] = useState<Record<string, string>>({});
   const requestedThumbIdsRef = useRef<Set<string>>(new Set());
+  const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.conversationId === activeConversationId) ?? null,
     [conversations, activeConversationId],
   );
 
+  useEffect(() => {
+    if (!activeConv || activeConv.kind !== "group" || !listGroupMembers) {
+      setMentionCandidates([]);
+      return;
+    }
+    let cancelled = false;
+    void listGroupMembers(activeConv.targetId)
+      .then((members) => {
+        if (cancelled) return;
+        const list: MentionCandidate[] = (members ?? [])
+          .filter((m) => m.userId !== session?.userId)
+          .map((m) => ({
+            userId: m.userId,
+            displayName: m.displayName || m.userNickname || m.userId,
+            isBot: isBotUserId(m.userId),
+          }))
+          .sort((a, b) => Number(Boolean(b.isBot)) - Number(Boolean(a.isBot)));
+        setMentionCandidates(list);
+      })
+      .catch(() => {
+        if (!cancelled) setMentionCandidates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConv?.conversationId, activeConv?.kind, activeConv?.targetId, listGroupMembers, session?.userId]);
+
+  const activeAgentTasks = useMemo(() => {
+    const byTask = new Map<
+      string,
+      { taskId: string; title: string; stage: string; status: string; version: number }
+    >();
+    for (const msg of activeMessages) {
+      if (msg.revoked || msg.contentType !== ContentType.TEXT) continue;
+      const parsed = parseDevShareMessage(msg.text);
+      if (!parsed || parsed.kind !== "card" || !parsed.taskId || !parsed.status) continue;
+      const ver = parsed.version ?? 0;
+      const prev = byTask.get(parsed.taskId);
+      if (!prev || ver >= prev.version) {
+        byTask.set(parsed.taskId, {
+          taskId: parsed.taskId,
+          title: parsed.title,
+          stage: parsed.stage || parsed.status,
+          status: parsed.status,
+          version: ver,
+        });
+      }
+    }
+    return Array.from(byTask.values()).filter(
+      (t) => t.status === "running" || t.status === "waiting_approval",
+    );
+  }, [activeMessages]);
+
+  const supersededAgentMsgIds = useMemo(
+    () =>
+      collectSupersededAgentTaskMsgIds(
+        activeMessages.map((m) => ({
+          id: m.localId,
+          text: m.text,
+          revoked: m.revoked,
+        })),
+      ),
+    [activeMessages],
+  );
+
+  const visibleMessages = useMemo(
+    () => activeMessages.filter((m) => !supersededAgentMsgIds.has(m.localId)),
+    [activeMessages, supersededAgentMsgIds],
+  );
+
   const rows = useMemo<TimelineRow[]>(() => {
     const out: TimelineRow[] = [];
-    for (let i = 0; i < activeMessages.length; i++) {
-      const msg = activeMessages[i];
-      const prevMsg = i > 0 ? activeMessages[i - 1] : null;
-      const nextMsg = i + 1 < activeMessages.length ? activeMessages[i + 1] : null;
+    for (let i = 0; i < visibleMessages.length; i++) {
+      const msg = visibleMessages[i];
+      const prevMsg = i > 0 ? visibleMessages[i - 1] : null;
+      const nextMsg = i + 1 < visibleMessages.length ? visibleMessages[i + 1] : null;
 
       if (!prevMsg || !isSameCalendarDay(prevMsg.sendTime, msg.sendTime)) {
         out.push({
@@ -279,7 +356,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
       });
     }
     return out;
-  }, [activeMessages, session?.userId]);
+  }, [visibleMessages, session?.userId]);
 
   const scrollParentRef = useRef<HTMLDivElement | null>(null);
   const prevRowCountRef = useRef(0);
@@ -428,6 +505,23 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
     }
   };
 
+  const handleCopyPlainText = (text: string) => {
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => showToast("info", "已复制到剪贴板"))
+      .catch(() => showToast("warn", "复制失败，请检查系统剪贴板权限"));
+  };
+
+  const handleOpenFileLink = (target: FileLinkTarget) => {
+    const loc =
+      target.line !== undefined
+        ? target.endLine !== undefined && target.endLine !== target.line
+          ? `${target.path}:${target.line}-${target.endLine}`
+          : `${target.path}:${target.line}`
+        : target.path;
+    handleCopyPlainText(loc);
+  };
+
   const isDismissedGroup = activeConv.kind === "group" && Boolean(activeConv.dismissed);
 
   return (
@@ -534,8 +628,64 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
         )}
       </header>
 
+      {activeAgentTasks.length > 0 && !isDismissedGroup && (
+        <div
+          className="shrink-0 px-5 py-1.5 flex items-center gap-2 flex-wrap text-xs"
+          style={{
+            background: "var(--bg-canvas-subtle)",
+            borderBottom: "1px solid var(--border-hairline)",
+          }}
+        >
+          {activeAgentTasks.map((task) => (
+            <div
+              key={task.taskId}
+              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[7px]"
+              style={{
+                background: "var(--selection-bg)",
+                border: "1px solid var(--selection-border)",
+                color: "var(--ink-primary)",
+              }}
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{
+                  background:
+                    task.status === "waiting_approval" ? "#f59e0b" : "#34d399",
+                }}
+              />
+              <span className="font-medium truncate max-w-[200px]">
+                {task.title}
+              </span>
+              <span
+                className="font-mono text-[10.5px]"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                {task.stage}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void sendText(
+                    activeConv.conversationId,
+                    `/agent cancel ${task.taskId}`,
+                  )
+                }
+                className="px-1.5 py-0.5 rounded-[5px] text-[10.5px] cursor-pointer border-0"
+                style={{
+                  background: "var(--bg-surface)",
+                  color: "var(--ink-secondary)",
+                }}
+              >
+                取消
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div
-        className="relative flex-1 min-h-0 overflow-hidden"
+        className="relative isolate flex flex-col flex-1 min-h-0 overflow-hidden"
+        data-chat-wallpaper={desktopWallpaper ? "on" : undefined}
         style={{ background: "var(--bg-canvas-subtle)" }}
       >
         {desktopWallpaper && (
@@ -547,7 +697,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
         )}
         <div
           ref={scrollParentRef}
-          className="relative z-10 h-full overflow-y-auto px-5 py-4"
+          className="relative z-10 min-h-0 flex-1 overflow-y-auto px-5 py-4"
         >
         {hasMoreOlder && (
           <div className="flex justify-center mb-4">
@@ -855,81 +1005,130 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                 row.isSelf ? "flex-row-reverse" : "flex-row"
                               }`}
                             >
-                              <div
-                                className="px-3.5 py-2 text-[14px] leading-[1.52] whitespace-pre-wrap break-words"
-                                style={{
-                                  borderRadius: bubbleRadius,
-                                  background: row.isSelf
-                                    ? "var(--bg-bubble-out)"
-                                    : "var(--bg-bubble-in)",
-                                  color: row.isSelf
-                                    ? "var(--ink-bubble-out)"
-                                    : "var(--ink-primary)",
-                                  border: row.isSelf
-                                    ? "1px solid var(--bg-bubble-out-border)"
-                                    : "1px solid var(--bg-bubble-in-border)",
-                                  boxShadow: "var(--shadow-subtle)",
-                                }}
-                              >
-                                {row.msg.replyToPreview && (
+                              {(() => {
+                                const parsedTextCard =
+                                  !parseAttachmentPayload(row.msg.contentType, row.msg.text) &&
+                                  (!row.msg.previewType ||
+                                    row.msg.previewType.trim().toUpperCase() === "TEXT") &&
+                                  row.msg.contentType !== ContentType.LOCATION
+                                    ? parseDevShareMessage(row.msg.text)
+                                    : null;
+                                const isAgentConversationCard =
+                                  parsedTextCard?.kind === "card" && Boolean(parsedTextCard.taskId);
+
+                                if (isAgentConversationCard && parsedTextCard) {
+                                  return (
+                                    <div className="w-full min-w-[240px] max-w-full py-0.5">
+                                      <DevShareCard
+                                        parsed={parsedTextCard}
+                                        onExecuteCommand={
+                                          !isDismissedGroup
+                                            ? (cmd) =>
+                                                void sendText(
+                                                  activeConv.conversationId,
+                                                  cmd,
+                                                )
+                                            : undefined
+                                        }
+                                        onOpenFileLink={handleOpenFileLink}
+                                        onCopyText={handleCopyPlainText}
+                                      />
+                                    </div>
+                                  );
+                                }
+
+                                return (
                                   <div
-                                    className="mb-1.5 px-2.5 py-1 text-xs rounded-[6px] truncate max-w-[280px]"
+                                    className="px-3.5 py-2 text-[14px] leading-[1.52] whitespace-pre-wrap break-words"
                                     style={{
+                                      borderRadius: bubbleRadius,
                                       background: row.isSelf
-                                        ? "var(--accent-soft)"
-                                        : "var(--bg-surface)",
+                                        ? "var(--bg-bubble-out)"
+                                        : "var(--bg-bubble-in)",
                                       color: row.isSelf
                                         ? "var(--ink-bubble-out)"
-                                        : "var(--ink-secondary)",
-                                      borderLeft: row.isSelf
-                                        ? "2px solid var(--accent)"
-                                        : "none",
+                                        : "var(--ink-primary)",
+                                      border: row.isSelf
+                                        ? "1px solid var(--bg-bubble-out-border)"
+                                        : "1px solid var(--bg-bubble-in-border)",
+                                      boxShadow: "var(--shadow-subtle)",
                                     }}
                                   >
-                                    {row.msg.replyToPreview}
+                                    {row.msg.replyToPreview && (
+                                      <div
+                                        className="mb-1.5 px-2.5 py-1 text-xs rounded-[6px] truncate max-w-[280px]"
+                                        style={{
+                                          background: row.isSelf
+                                            ? "var(--accent-soft)"
+                                            : "var(--bg-surface)",
+                                          color: row.isSelf
+                                            ? "var(--ink-bubble-out)"
+                                            : "var(--ink-secondary)",
+                                          borderLeft: row.isSelf
+                                            ? "2px solid var(--accent)"
+                                            : "none",
+                                        }}
+                                      >
+                                        {row.msg.replyToPreview}
+                                      </div>
+                                    )}
+                                    {(() => {
+                                      const attachment = parseAttachmentPayload(
+                                        row.msg.contentType,
+                                        row.msg.text,
+                                      );
+                                      if (attachment) {
+                                        return (
+                                          <MediaMessageBubble
+                                            contentType={row.msg.contentType}
+                                            payload={attachment}
+                                            isSelf={row.isSelf}
+                                            locale={locale}
+                                            resolvedThumbUrl={thumbUrlsByMediaId[attachment.attachmentId]}
+                                            onResolveUrl={getMediaDownloadUrl}
+                                            onErrorToast={(text) => showToast("error", text)}
+                                          />
+                                        );
+                                      }
+                                      const rawPreviewType = row.msg.previewType?.trim().toUpperCase();
+                                      if (
+                                        (rawPreviewType && rawPreviewType !== "TEXT") ||
+                                        row.msg.contentType === ContentType.LOCATION
+                                      ) {
+                                        return resolveMessagePreview(row.msg, locale, session?.userId);
+                                      }
+                                      if (parsedTextCard) {
+                                        return (
+                                          <DevShareCard
+                                            parsed={parsedTextCard}
+                                            onExecuteCommand={
+                                              !isDismissedGroup
+                                                ? (cmd) =>
+                                                    void sendText(
+                                                      activeConv.conversationId,
+                                                      cmd,
+                                                    )
+                                                : undefined
+                                            }
+                                            onOpenFileLink={handleOpenFileLink}
+                                            onCopyText={handleCopyPlainText}
+                                          />
+                                        );
+                                      }
+                                      const devLinks = extractTrustedDevLinks(row.msg.text);
+                                      if (devLinks.length > 0) {
+                                        return (
+                                          <>
+                                            {row.msg.text}
+                                            <DevLinkCardList links={devLinks} />
+                                          </>
+                                        );
+                                      }
+                                      return row.msg.text;
+                                    })()}
                                   </div>
-                                )}
-                                {(() => {
-                                  const attachment = parseAttachmentPayload(
-                                    row.msg.contentType,
-                                    row.msg.text,
-                                  );
-                                  if (attachment) {
-                                    return (
-                                      <MediaMessageBubble
-                                        contentType={row.msg.contentType}
-                                        payload={attachment}
-                                        isSelf={row.isSelf}
-                                        locale={locale}
-                                        resolvedThumbUrl={thumbUrlsByMediaId[attachment.attachmentId]}
-                                        onResolveUrl={getMediaDownloadUrl}
-                                        onErrorToast={(text) => showToast("error", text)}
-                                      />
-                                    );
-                                  }
-                                  const rawPreviewType = row.msg.previewType?.trim().toUpperCase();
-                                  if (
-                                    (rawPreviewType && rawPreviewType !== "TEXT") ||
-                                    row.msg.contentType === ContentType.LOCATION
-                                  ) {
-                                    return resolveMessagePreview(row.msg, locale, session?.userId);
-                                  }
-                                  const devShare = parseDevShareMessage(row.msg.text);
-                                  if (devShare) {
-                                    return <DevShareCard parsed={devShare} />;
-                                  }
-                                  const devLinks = extractTrustedDevLinks(row.msg.text);
-                                  if (devLinks.length > 0) {
-                                    return (
-                                      <>
-                                        {row.msg.text}
-                                        <DevLinkCardList links={devLinks} />
-                                      </>
-                                    );
-                                  }
-                                  return row.msg.text;
-                                })()}
-                              </div>
+                                );
+                              })()}
 
                               {row.isSelf && (
                                 <div className="shrink-0 pb-1">
@@ -986,59 +1185,60 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
           </div>
         )}
         </div>
-      </div>
 
-      {isDismissedGroup ? (
-        <div
-          role="status"
-          className="shrink-0 px-5 py-4 flex items-center justify-between gap-4"
-          style={{
-            background: "var(--bg-canvas)",
-            borderTop: "1px solid var(--border-hairline)",
-          }}
-        >
+        {isDismissedGroup ? (
           <div
-            className="flex items-center gap-2 text-[13px] min-w-0"
-            style={{ color: "var(--ink-secondary)" }}
+            role="status"
+            className="relative z-10 shrink-0 px-5 py-4 flex items-center justify-between gap-4"
+            style={{
+              background: "var(--bg-canvas)",
+              borderTop: "1px solid var(--border-hairline)",
+            }}
           >
-            <AlertCircle
-              size={16}
+            <div
+              className="flex items-center gap-2 text-[13px] min-w-0"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <AlertCircle
+                size={16}
+                className="shrink-0"
+                style={{ color: "var(--status-danger)" }}
+              />
+              <span className="truncate">该群聊已解散，无法继续发送消息，历史记录仍可查看。</span>
+            </div>
+            <AdaptiveButton
+              variant="danger"
+              glassSize="sm"
               className="shrink-0"
-              style={{ color: "var(--status-danger)" }}
-            />
-            <span className="truncate">该群聊已解散，无法继续发送消息，历史记录仍可查看。</span>
+              onClick={() => void deleteConversation(activeConv.conversationId)}
+            >
+              <Trash2 size={13} />
+              移除会话
+            </AdaptiveButton>
           </div>
-          <AdaptiveButton
-            variant="danger"
-            glassSize="sm"
-            className="shrink-0"
-            onClick={() => void deleteConversation(activeConv.conversationId)}
-          >
-            <Trash2 size={13} />
-            移除会话
-          </AdaptiveButton>
-        </div>
-      ) : (
-        <ChatComposer
-          conversationId={activeConv.conversationId}
-          conversationTitle={convTitle}
-          draft={draft}
-          sendKey={preferences.sendKey}
-          replyTarget={replyTarget}
-          focusTrigger={composerFocusTick}
-          onDraftChange={(val) => setDraft(activeConv.conversationId, val)}
-          onSend={(text) => void sendText(activeConv.conversationId, text)}
-          onSendFile={
-            sendMediaFile
-              ? (file, mediaType, meta) =>
-                  sendMediaFile(activeConv.conversationId, file, mediaType, meta)
-              : undefined
-          }
-          onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}
-          onClearReply={() => setReplyTarget(null)}
-          onInfoToast={(msg) => showToast("info", msg)}
-        />
-      )}
+        ) : (
+          <ChatComposer
+            conversationId={activeConv.conversationId}
+            conversationTitle={convTitle}
+            draft={draft}
+            sendKey={preferences.sendKey}
+            replyTarget={replyTarget}
+            focusTrigger={composerFocusTick}
+            mentionCandidates={mentionCandidates}
+            onDraftChange={(val) => setDraft(activeConv.conversationId, val)}
+            onSend={(text) => void sendText(activeConv.conversationId, text)}
+            onSendFile={
+              sendMediaFile
+                ? (file, mediaType, meta) =>
+                    sendMediaFile(activeConv.conversationId, file, mediaType, meta)
+                : undefined
+            }
+            onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}
+            onClearReply={() => setReplyTarget(null)}
+            onInfoToast={(msg) => showToast("info", msg)}
+          />
+        )}
+      </div>
     </main>
   );
 }

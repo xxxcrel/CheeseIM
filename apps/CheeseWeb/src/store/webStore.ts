@@ -752,7 +752,41 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     const session = get().session;
     if (!session) throw new Error("未登录");
     const engine = ensureEngine(get, set);
-    return engine.http.getGroupDetail(session.token, groupId);
+    const detail = await engine.http.getGroupDetail(session.token, groupId);
+    const nextName = detail?.groupName?.trim();
+    if (nextName) {
+      const convId = buildGroupConversationId(groupId);
+      set((prev) => {
+        let convChanged = false;
+        const nextConvs = prev.conversations.map((c) => {
+          if (c.conversationId === convId && c.title !== nextName) {
+            convChanged = true;
+            return { ...c, title: nextName };
+          }
+          return c;
+        });
+        const hasGroup = prev.roster.groups.some((g) => g.groupId === groupId);
+        const nextGroups = hasGroup
+          ? prev.roster.groups.map((g) =>
+              g.groupId === groupId
+                ? { ...g, groupName: nextName, avatarUrl: detail.avatarUrl || g.avatarUrl }
+                : g,
+            )
+          : [
+              ...prev.roster.groups,
+              {
+                groupId,
+                groupName: nextName,
+                avatarUrl: detail.avatarUrl || "",
+              },
+            ];
+        return {
+          ...(convChanged ? { conversations: nextConvs } : {}),
+          roster: { ...prev.roster, groups: nextGroups },
+        };
+      });
+    }
+    return detail;
   },
 
   listGroupMembers: async (groupId) => {
@@ -815,6 +849,24 @@ export const useWebStore = create<WebStoreState>((set, get) => ({
     const engine = ensureEngine(get, set);
     await engine.http.updateMyGroupNickname(session.token, groupId, nickname);
     get().showToast("info", "群昵称已更新");
+  },
+
+  renameGroupBot: async (groupId, botUserId, displayName) => {
+    const session = get().session;
+    if (!session) return;
+    const nextName = displayName.trim();
+    if (!nextName) return;
+    const engine = ensureEngine(get, set);
+    try {
+      await engine.http.updateMyBot(session.token, botUserId, { displayName: nextName });
+      // 本人托管 Bot 全局改名成功后，顺带清理可能存在的旧群昵称覆盖
+      await engine.http
+        .updateGroupMemberNickname(session.token, groupId, botUserId, "")
+        .catch(() => {});
+    } catch {
+      await engine.http.updateGroupMemberNickname(session.token, groupId, botUserId, nextName);
+    }
+    get().showToast("info", `已重命名为 ${nextName}`);
   },
 
   updateUserReceiveOpt: async (receiveOpt) => {

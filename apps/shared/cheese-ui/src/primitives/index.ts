@@ -48,7 +48,9 @@ export {
   BotBrandAvatar,
   BotBrandIcon,
   getBotIconMeta,
+  isAgentBot,
   isBotUserId,
+  isOwnedBotUserId,
   resolveBotIconPreset,
   type BotBrandAvatarProps,
   type BotBrandIconProps,
@@ -59,3 +61,13 @@ export {
 export { EMOJI_GROUPS, type EmojiGroup } from "./EmojiCatalog";
 
 export { UnreadBadge, type UnreadBadgeProps } from "./UnreadBadge";
+
+export { formatStructuredMessagePreview } from "./StructuredPreview";
+
+export {
+  AgentMarkdown,
+  collectSupersededAgentTaskMsgIds,
+  parseFileLinkTarget,
+  type AgentMarkdownProps,
+  type FileLinkTarget,
+} from "./AgentMarkdown";

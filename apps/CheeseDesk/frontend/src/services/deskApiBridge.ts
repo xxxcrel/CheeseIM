@@ -23,6 +23,11 @@ export interface DeskAppIconPreset {
   descriptionEn: string;
 }
 
+/** 设置预览和 favicon 共用版本化地址，切换资源时绕过 WebView 的旧图缓存。 */
+export function deskAppIconUrl(id: string): string {
+  return `/app-icons/${encodeURIComponent(id)}.png?v=2`;
+}
+
 /**
  * CheeseDesk 群管理、个人资料头像与在线设备 Wails 运行时桥接层。
  */
@@ -75,6 +80,14 @@ export async function deskTransferGroupOwner(
 
 export async function deskUpdateMyGroupNickname(groupId: string, nickname: string): Promise<void> {
   await Call.ByName(`${ROSTER_SERVICE_PREFIX}.UpdateMyGroupNickname`, groupId, nickname);
+}
+
+export async function deskRenameGroupBot(
+  groupId: string,
+  botUserId: string,
+  displayName: string,
+): Promise<void> {
+  await Call.ByName(`${ROSTER_SERVICE_PREFIX}.RenameGroupBot`, groupId, botUserId, displayName);
 }
 
 export async function deskGetMyProfile(): Promise<DeskUserProfile> {
