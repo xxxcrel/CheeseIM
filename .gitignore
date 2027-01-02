@@ -40,6 +40,17 @@ apps/CheeseDesk/build/windows/icon.ico
 */distro/docker/data
 node_modules/
 dist/
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcframework/
+*.aar
+sdks/mobile/build/
+apps/CheeseMobile/ios/build/
+apps/CheeseMobile/ios/*.xcodeproj/
+apps/CheeseMobile/android/build/
+apps/CheeseMobile/android/.gradle/
 .dart_tool/
 .env.local
 server/infra/config/src/main/resources/profiles/local.yml

@@ -71,6 +71,10 @@
 | 路径 | 说明 |
 | --- | --- |
 | `docs/CLIENT_RUNBOOK.md` | Go SDK / CheeseBox / CheeseDesk / CheeseWeb 联调与双端 E2E 手册 |
+| `docs/CheeseMobile-Architecture.md` | [CheeseMobile 原生移动端架构评审稿](CheeseMobile-Architecture.md)（草案，含 Go 复用边界、离线恢复、推送缺口与真机验收） |
+| `apps/CheeseMobile/README.md` | CheeseMobile（iOS 原生 SwiftUI / UIKit）目录结构、依赖边界与验证状态 |
+| `sdks/mobile/README.md` | 移动端 Go 核心模块（单账号 SQLite Store、`gomobile` 薄绑定与构建脚本） |
+| `sdks/swift/Package.swift` | 原生 Swift SDK（`CheeseIMSDK`：`IMClient`、`CheeseIMClient`、可插拔桥接与离线回归测试） |
 | `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 研发协作方案](VSCODE_EXTENSION.md)（P0 项目协作、P1 Diff 与 PR/Issue 卡片、P2 `CheeseBot` CI/富卡片桥接与验收边界） |
 | `apps/CheeseCode/README.md` | CheeseCode VS Code 扩展功能矩阵、命令与配置表、安全边界、构建/测试与 VSIX 打包指南 |
 | `apps/CheeseBot/README.md` | CheeseBot（Go 1.26，独立单二进制 `send-ci` / `send-card` CLI 与 GitHub/GitLab/Gitea Webhook 桥接器）配置与使用说明 |
