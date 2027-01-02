@@ -360,6 +360,10 @@ export type OpenFileLinkMessage = WebviewMessageBase<
   "openFileLink",
   { path: string; line?: number; endLine?: number }
 >;
+export type ReviewAgentChangesMessage = WebviewMessageBase<
+  "reviewAgentChanges",
+  { paths: string[] }
+>;
 export type ManageTrustedBotMessage = WebviewMessageBase<
   "manageTrustedBot",
   { action: "add" | "remove"; botUserId: string }
@@ -445,6 +449,7 @@ export type WebviewToHostMessage =
   | DeviceActionMessage
   | OpenExternalLinkMessage
   | OpenFileLinkMessage
+  | ReviewAgentChangesMessage
   | ManageTrustedBotMessage
   | AgentCommandMessage;
 
@@ -995,6 +1000,20 @@ export function parseWebviewToHostMessage(
         }
       }
       return { ok: true, value: raw as unknown as OpenFileLinkMessage };
+    }
+
+    case "reviewAgentChanges": {
+      const err = hasOnlyKeys(p, new Set(["paths"]));
+      if (err) return fail(`reviewAgentChanges payload: ${err}`);
+      if (
+        !Array.isArray(p.paths) ||
+        p.paths.length < 1 ||
+        p.paths.length > 32 ||
+        !p.paths.every((item) => isBoundedNonEmptyString(item, 1024))
+      ) {
+        return fail("reviewAgentChanges payload: invalid paths");
+      }
+      return { ok: true, value: raw as unknown as ReviewAgentChangesMessage };
     }
 
     case "manageTrustedBot": {

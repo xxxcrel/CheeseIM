@@ -14,6 +14,7 @@ import {
 } from "@cheeseim/sdk";
 
 export type LocalAgentRunnerKind =
+  | "cli_agy"
   | "cli_claude"
   | "cli_codex"
   | "cli_opencode"
@@ -129,6 +130,7 @@ export function detectLocalAgents(): DetectedLocalAgent[] {
     binary: string;
     iconPreset: string;
   }> = [
+    { id: "agy", label: "Antigravity (agy)", runner: "cli_agy", binary: "agy", iconPreset: "agent" },
     { id: "claude", label: "Claude Code", runner: "cli_claude", binary: "claude", iconPreset: "claude" },
     { id: "codex", label: "OpenAI Codex CLI", runner: "cli_codex", binary: "codex", iconPreset: "codex" },
     { id: "opencode", label: "OpenCode", runner: "cli_opencode", binary: "opencode", iconPreset: "agent" },
@@ -164,6 +166,8 @@ function formatAgentCard(params: {
   status: "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled" | "timed_out";
   fields?: Array<[string, string]>;
   actions?: Array<[string, string]>;
+  steps?: Array<{ kind: "think" | "read" | "search" | "exec" | "edit" | "done" | "error"; label: string }>;
+  changes?: Array<{ path: string; additions: number; deletions: number }>;
   body: string;
 }): string {
   const lines = [
@@ -181,6 +185,18 @@ function formatAgentCard(params: {
   for (const [k, v] of params.fields ?? []) {
     lines.push(`field=${k}|${v.replace(/[\r\n|]+/g, " ")}`);
   }
+  for (const step of (params.steps ?? []).slice(-16)) {
+    const label = step.label.replace(/[\r\n|]+/g, " ").trim().slice(0, 80);
+    if (label) {
+      lines.push(`step=${step.kind}|${label}`);
+    }
+  }
+  for (const ch of (params.changes ?? []).slice(0, 16)) {
+    const cleanPath = ch.path.replace(/[\r\n|]+/g, " ").trim();
+    if (cleanPath) {
+      lines.push(`change=${cleanPath}|${Math.max(0, Math.floor(ch.additions))}|${Math.max(0, Math.floor(ch.deletions))}`);
+    }
+  }
   for (const [label, url] of params.actions ?? []) {
     lines.push(`action=${label}|${url}`);
   }
@@ -190,6 +206,138 @@ function formatAgentCard(params: {
   }
   lines.push("[End CheeseIM Card]");
   return lines.join("\n");
+}
+
+interface AgentStepEntry {
+  kind: "think" | "read" | "search" | "exec" | "edit" | "done" | "error";
+  label: string;
+}
+
+interface AgentChangeEntry {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
+function parseJsonStreamStep(line: string): AgentStepEntry | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const type = typeof obj.type === "string" ? obj.type.toLowerCase() : "";
+  const item = (obj.item && typeof obj.item === "object"
+    ? obj.item
+    : undefined) as Record<string, unknown> | undefined;
+  const itemType = typeof item?.type === "string" ? item.type.toLowerCase() : "";
+
+  // Antigravity (agy --output-format stream-json) events
+  if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+    const su = obj.step_update as Record<string, unknown>;
+    const stepType = typeof su.step_type === "string" ? su.step_type.toLowerCase() : "";
+    const toolName = typeof su.tool_name === "string" ? su.tool_name.toLowerCase() : "";
+    const labelHint = toolName || stepType;
+    if (labelHint.includes("view_file") || labelHint.includes("read_file") || labelHint.includes("read_")) {
+      return { kind: "read", label: "读取文件" };
+    }
+    if (labelHint.includes("grep") || labelHint.includes("find") || labelHint.includes("search") || labelHint.includes("list_dir")) {
+      return { kind: "search", label: "检索工作区" };
+    }
+    if (labelHint.includes("run_command") || labelHint.includes("command")) {
+      return { kind: "exec", label: "运行命令" };
+    }
+    if (labelHint.includes("write") || labelHint.includes("replace") || labelHint.includes("edit")) {
+      return { kind: "edit", label: "修改文件" };
+    }
+    if (stepType === "thinking" || stepType === "planner_response") {
+      return { kind: "think", label: "思考分析中" };
+    }
+  }
+
+  // Codex exec --json events
+  if (type === "item.completed" || type === "item.started") {
+    if (itemType === "command_execution" && typeof item?.command === "string") {
+      return { kind: "exec", label: `执行: ${item.command.slice(0, 68)}` };
+    }
+    if (itemType === "reasoning") {
+      return { kind: "think", label: "思考分析中" };
+    }
+    if (itemType === "file_change") {
+      return { kind: "edit", label: "修改文件" };
+    }
+  }
+
+  // Claude -p --output-format=stream-json --verbose events
+  if (type === "assistant" && obj.message && typeof obj.message === "object") {
+    const content = (obj.message as { content?: unknown }).content;
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (!block || typeof block !== "object") continue;
+        const b = block as Record<string, unknown>;
+        if (b.type === "tool_use" && typeof b.name === "string") {
+          const name = b.name.toLowerCase();
+          const input = (b.input && typeof b.input === "object"
+            ? b.input
+            : {}) as Record<string, unknown>;
+          const fp = typeof input.file_path === "string" ? path.basename(input.file_path) : "";
+          const cmd = typeof input.command === "string" ? input.command.slice(0, 56) : "";
+          const pattern = typeof input.pattern === "string" ? input.pattern.slice(0, 48) : "";
+          if (name.includes("read") || name.includes("view")) {
+            return { kind: "read", label: fp ? `读取 ${fp}` : "读取文件" };
+          }
+          if (name.includes("grep") || name.includes("glob") || name.includes("search")) {
+            return { kind: "search", label: pattern ? `搜索 ${pattern}` : "搜索代码" };
+          }
+          if (name.includes("edit") || name.includes("write")) {
+            return { kind: "edit", label: fp ? `编辑 ${fp}` : "编辑文件" };
+          }
+          if (name.includes("bash") || name.includes("exec")) {
+            return { kind: "exec", label: cmd ? `执行 ${cmd}` : "执行命令" };
+          }
+          return { kind: "exec", label: `调用 ${b.name}` };
+        }
+        if (b.type === "thinking") {
+          return { kind: "think", label: "思考分析中" };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+async function readGitNumstat(cwd: string): Promise<Map<string, AgentChangeEntry>> {
+  const map = new Map<string, AgentChangeEntry>();
+  if (!cwd || !fs.existsSync(cwd)) return map;
+  await new Promise<void>((resolve) => {
+    const child = spawn("git", ["-c", "core.quotePath=false", "diff", "--numstat", "HEAD"], {
+      cwd,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    let out = "";
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (out.length < 512 * 1024) out += chunk.toString("utf8");
+    });
+    child.on("error", () => resolve());
+    child.on("close", (code) => {
+      if (code === 0) {
+        for (const rawLine of out.split(/\r?\n/)) {
+          const parts = rawLine.split("\t");
+          if (parts.length < 3) continue;
+          const add = /^\d+$/.test(parts[0]) ? Number(parts[0]) : 0;
+          const del = /^\d+$/.test(parts[1]) ? Number(parts[1]) : 0;
+          const filePath = parts[2].trim();
+          if (filePath) {
+            map.set(filePath, { path: filePath, additions: add, deletions: del });
+          }
+        }
+      }
+      resolve();
+    });
+  });
+  return map;
 }
 
 /**
@@ -652,6 +800,14 @@ export class LocalAgentRuntime implements vscode.Disposable {
     const timer = setTimeout(() => abort.abort(), TASK_TIMEOUT_MS);
     this.activeAborts.set(taskId, abort);
 
+    const steps: AgentStepEntry[] = [];
+    let currentVersion = startVersion;
+    let lastProgressSentAt = Date.now();
+    let sendingProgress = false;
+    const cwd =
+      cfg.workdir || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
+    const beforeDiff = await readGitNumstat(cwd);
+
     await engine.sendTextMessage(
       convId,
       formatAgentCard({
@@ -662,18 +818,85 @@ export class LocalAgentRuntime implements vscode.Disposable {
         badge: "运行中",
         taskId,
         stage: "analyze",
-        version: startVersion,
+        version: currentVersion,
         status: "running",
         actions: [["取消任务", `cmd:/agent cancel ${taskId}`]],
         body: "",
       }),
     );
 
+    const onStep = (entry: AgentStepEntry) => {
+      const prev = steps[steps.length - 1];
+      if (prev && prev.kind === entry.kind && prev.label === entry.label) {
+        return;
+      }
+      steps.push(entry);
+      if (steps.length > 16) {
+        steps.splice(0, steps.length - 16);
+      }
+      const now = Date.now();
+      if (
+        !abort.signal.aborted &&
+        !sendingProgress &&
+        now - lastProgressSentAt >= 1800
+      ) {
+        sendingProgress = true;
+        lastProgressSentAt = now;
+        currentVersion += 1;
+        void engine
+          .sendTextMessage(
+            convId,
+            formatAgentCard({
+              template: "digest",
+              tone: "amber",
+              title: `${cfg.displayName} 正在分析`,
+              subtitle: entry.label,
+              badge: "运行中",
+              taskId,
+              stage: "analyze",
+              version: currentVersion,
+              status: "running",
+              steps: [...steps],
+              actions: [["取消任务", `cmd:/agent cancel ${taskId}`]],
+              body: "",
+            }),
+          )
+          .catch(() => {})
+          .finally(() => {
+            sendingProgress = false;
+          });
+      }
+    };
+
     try {
       const started = Date.now();
-      const output = await this.invokeRunner(cfg, prompt, quotedText, abort.signal);
+      const output = await this.invokeRunner(
+        cfg,
+        prompt,
+        quotedText,
+        abort.signal,
+        onStep,
+      );
       const elapsedSec = ((Date.now() - started) / 1000).toFixed(1);
       if (abort.signal.aborted) return;
+
+      const afterDiff = await readGitNumstat(cwd);
+      const changes: AgentChangeEntry[] = [];
+      for (const [p, next] of afterDiff.entries()) {
+        const prev = beforeDiff.get(p);
+        if (
+          !prev ||
+          prev.additions !== next.additions ||
+          prev.deletions !== next.deletions
+        ) {
+          changes.push(next);
+        }
+      }
+      const finalChanges = (
+        changes.length > 0 ? changes : Array.from(afterDiff.values())
+      ).slice(0, 16);
+
+      currentVersion += 1;
       await engine.sendTextMessage(
         convId,
         formatAgentCard({
@@ -684,26 +907,30 @@ export class LocalAgentRuntime implements vscode.Disposable {
           badge: "已完成",
           taskId,
           stage: "done",
-          version: startVersion + 1,
+          version: currentVersion,
           status: "succeeded",
+          steps: steps.length > 0 ? steps : undefined,
+          changes: finalChanges.length > 0 ? finalChanges : undefined,
           body: redactOutput(output || "执行完成（无输出）"),
         }),
       );
     } catch (err) {
       if (abort.signal.aborted) return;
       const msgText = err instanceof Error ? err.message : String(err);
+      currentVersion += 1;
       await engine.sendTextMessage(
         convId,
         formatAgentCard({
           template: "alert",
           tone: "rose",
           title: `${cfg.displayName} 执行失败`,
-          subtitle: `失败`,
+          subtitle: "失败",
           badge: "失败",
           taskId,
           stage: "done",
-          version: startVersion + 1,
+          version: currentVersion,
           status: "failed",
+          steps: steps.length > 0 ? steps : undefined,
           body: redactOutput(msgText),
         }),
       );
@@ -718,6 +945,7 @@ export class LocalAgentRuntime implements vscode.Disposable {
     prompt: string,
     quotedText: string,
     signal: AbortSignal,
+    onStep?: (step: AgentStepEntry) => void,
   ): Promise<string> {
     const fullPrompt = quotedText
       ? `${prompt}\n\n<quoted_context>\n${quotedText}\n</quoted_context>`
@@ -758,11 +986,13 @@ export class LocalAgentRuntime implements vscode.Disposable {
     const bin =
       cfg.binaryPath ||
       findExecutableOnHost(
-        cfg.runner === "cli_claude"
-          ? "claude"
-          : cfg.runner === "cli_codex"
-            ? "codex"
-            : "opencode",
+        cfg.runner === "cli_agy"
+          ? "agy"
+          : cfg.runner === "cli_claude"
+            ? "claude"
+            : cfg.runner === "cli_codex"
+              ? "codex"
+              : "opencode",
       );
     if (!bin) {
       throw new Error(`未在本机 PATH 中找到 ${cfg.runner} 可执行文件`);
@@ -772,8 +1002,22 @@ export class LocalAgentRuntime implements vscode.Disposable {
 
     let codexOutFile: string | undefined;
     let args: string[];
-    if (cfg.runner === "cli_claude") {
-      args = ["-p", fullPrompt];
+    const useStreamJson =
+      cfg.runner === "cli_agy" ||
+      cfg.runner === "cli_claude" ||
+      cfg.runner === "cli_codex";
+    if (cfg.runner === "cli_agy") {
+      args = [
+        "--disable-slash-commands",
+        "--sandbox",
+        ...(cfg.mode === "readonly" ? ["--mode", "plan"] : []),
+        "--output-format",
+        "stream-json",
+        "--print",
+        fullPrompt,
+      ];
+    } else if (cfg.runner === "cli_claude") {
+      args = ["-p", "--output-format", "stream-json", "--verbose", fullPrompt];
     } else if (cfg.runner === "cli_codex") {
       codexOutFile = path.join(
         os.tmpdir(),
@@ -781,6 +1025,7 @@ export class LocalAgentRuntime implements vscode.Disposable {
       );
       args = [
         "exec",
+        "--json",
         "--sandbox",
         "read-only",
         "--skip-git-repo-check",
@@ -803,10 +1048,45 @@ export class LocalAgentRuntime implements vscode.Disposable {
           signal,
         });
         let outBuf = "";
+        let lineBuf = "";
+        let lastAssistantText = "";
         let errBuf = "";
         const maxBuf = 2 * 1024 * 1024;
         child.stdout?.on("data", (chunk: Buffer) => {
-          if (outBuf.length < maxBuf) outBuf += chunk.toString("utf8");
+          const text = chunk.toString("utf8");
+          if (outBuf.length < maxBuf) outBuf += text;
+          if (!useStreamJson) return;
+          lineBuf += text;
+          const parts = lineBuf.split(/\r?\n/);
+          lineBuf = parts.pop() ?? "";
+          for (const line of parts) {
+            const step = parseJsonStreamStep(line);
+            if (step) onStep?.(step);
+            if (
+              (cfg.runner === "cli_claude" || cfg.runner === "cli_agy") &&
+              line.trim().startsWith("{")
+            ) {
+              try {
+                const evt = JSON.parse(line) as {
+                  type?: string;
+                  event?: string;
+                  result?: string | { response?: string };
+                };
+                if (evt.type === "result" && typeof evt.result === "string") {
+                  lastAssistantText = evt.result;
+                } else if (
+                  evt.event === "result" &&
+                  evt.result &&
+                  typeof evt.result === "object" &&
+                  typeof evt.result.response === "string"
+                ) {
+                  lastAssistantText = evt.result.response;
+                }
+              } catch {
+                // ignore non-JSON lines
+              }
+            }
+          }
         });
         child.stderr?.on("data", (chunk: Buffer) => {
           if (errBuf.length < maxBuf) errBuf += chunk.toString("utf8");
@@ -814,7 +1094,7 @@ export class LocalAgentRuntime implements vscode.Disposable {
         child.on("error", (err) => reject(err));
         child.on("close", (code, sig) => {
           if (code === 0) {
-            resolve(outBuf);
+            resolve(lastAssistantText || outBuf);
             return;
           }
           const detail = errBuf.trim() || outBuf.trim() || `exit code ${code ?? sig ?? "unknown"}`;

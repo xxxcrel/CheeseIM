@@ -815,14 +815,21 @@ body.vscode-high-contrast-light .rich-card-tone-amber {
   width: 100%;
 }
 
+.agent-running-shell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .agent-running-bar {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background-color: var(--bg-surface);
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  min-width: 0;
   max-width: 100%;
 }
 

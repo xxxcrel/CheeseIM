@@ -156,6 +156,11 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "reviewAgentChanges",
+          payload: { paths: ["src/a.ts", "src/b.ts"] },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
         },
@@ -332,6 +337,13 @@ describe("events protocol v1", () => {
           ...baseEnv,
           type: "openFileLink",
           payload: { path: "src/a.ts", line: 0 },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "reviewAgentChanges",
+          payload: { paths: [] },
         }).ok,
       ).toBe(false);
     });

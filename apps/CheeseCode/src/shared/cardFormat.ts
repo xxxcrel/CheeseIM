@@ -76,6 +76,36 @@ export interface CardAction {
   command?: string;
 }
 
+export type AgentStepKind =
+  | "think"
+  | "read"
+  | "search"
+  | "exec"
+  | "edit"
+  | "done"
+  | "error";
+
+const AGENT_STEP_KINDS: ReadonlySet<string> = new Set<AgentStepKind>([
+  "think",
+  "read",
+  "search",
+  "exec",
+  "edit",
+  "done",
+  "error",
+]);
+
+export interface AgentStepItem {
+  kind: AgentStepKind;
+  label: string;
+}
+
+export interface AgentFileChange {
+  path: string;
+  additions: number;
+  deletions: number;
+}
+
 export interface ParsedBotCard {
   kind: "card";
   template: CardTemplate;
@@ -90,6 +120,8 @@ export interface ParsedBotCard {
   metrics: CardMetric[];
   fields: CardField[];
   actions: CardAction[];
+  steps: AgentStepItem[];
+  changes: AgentFileChange[];
   body: string;
 }
 
@@ -175,6 +207,8 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
   const metrics: CardMetric[] = [];
   const fields: CardField[] = [];
   const actions: CardAction[] = [];
+  const steps: AgentStepItem[] = [];
+  const changes: AgentFileChange[] = [];
 
   for (const line of metaText.split("\n")) {
     if (!line || CONTROL_CHAR_RE.test(line)) {
@@ -246,6 +280,27 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
         );
         break;
       }
+      case "step": {
+        if (steps.length >= 16) break;
+        const pair = splitPair(val);
+        if (!pair || !AGENT_STEP_KINDS.has(pair[0])) return null;
+        steps.push({ kind: pair[0] as AgentStepKind, label: pair[1] });
+        break;
+      }
+      case "change": {
+        if (changes.length >= 16) break;
+        const parts3 = val.split("|");
+        if (parts3.length !== 3) return null;
+        const changePath = parts3[0].trim();
+        const addStr = parts3[1].trim();
+        const delStr = parts3[2].trim();
+        if (!changePath || !/^\d+$/.test(addStr) || !/^\d+$/.test(delStr)) return null;
+        const additions = Number(addStr);
+        const deletions = Number(delStr);
+        if (!Number.isSafeInteger(additions) || !Number.isSafeInteger(deletions)) return null;
+        changes.push({ path: changePath, additions, deletions });
+        break;
+      }
       default:
         return null;
     }
@@ -269,6 +324,8 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
     metrics,
     fields,
     actions,
+    steps,
+    changes,
     body,
   };
 }

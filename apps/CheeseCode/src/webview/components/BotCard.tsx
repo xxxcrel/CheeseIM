@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from "react";
 import {
+  AgentChangesSummaryBar,
   AgentMarkdown,
+  AgentStepsDisclosure,
+  type AgentFileChange,
   type FileLinkTarget,
 } from "@cheeseim/ui/primitives";
 import {
@@ -31,6 +34,7 @@ export interface BotCardProps {
   trustedDomains?: string[];
   onOpenExternalLink: (url: string) => void;
   onOpenFileLink?: (target: FileLinkTarget) => void;
+  onReviewAgentChanges?: (paths: string[]) => void;
   onExecuteCommand?: (command: string, replyToServerMsgId?: string) => void;
   onCopyText: (text: string) => void;
 }
@@ -74,6 +78,7 @@ export const BotCard: React.FC<BotCardProps> = ({
   trustedDomains,
   onOpenExternalLink,
   onOpenFileLink,
+  onReviewAgentChanges,
   onExecuteCommand,
   onCopyText,
 }) => {
@@ -156,13 +161,19 @@ export const BotCard: React.FC<BotCardProps> = ({
     const status = parsed.status || "succeeded";
     if (status === "running") {
       return (
-        <div className="agent-running-bar" data-agent-status="running">
-          <span className="agent-pulse-dot" aria-hidden="true" />
-          <span className="agent-running-title">{parsed.title}</span>
-          {parsed.subtitle && (
-            <span className="agent-running-sub" title={parsed.subtitle}>
-              {parsed.subtitle}
-            </span>
+        <div className="agent-running-shell" data-agent-status="running">
+          {parsed.steps.length > 0 ? (
+            <AgentStepsDisclosure steps={parsed.steps} running compact />
+          ) : (
+            <div className="agent-running-bar">
+              <span className="agent-pulse-dot" aria-hidden="true" />
+              <span className="agent-running-title">{parsed.title}</span>
+              {parsed.subtitle && (
+                <span className="agent-running-sub" title={parsed.subtitle}>
+                  {parsed.subtitle}
+                </span>
+              )}
+            </div>
           )}
           {safeActions
             .filter((a) => a.kind === "command")
@@ -181,6 +192,22 @@ export const BotCard: React.FC<BotCardProps> = ({
       );
     }
 
+    const openFileByPath = onOpenFileLink
+      ? (filePath: string) =>
+          onOpenFileLink({
+            label: filePath,
+            rawHref: filePath,
+            path: filePath,
+            ext: filePath.includes(".")
+              ? filePath.split(".").pop()?.toLowerCase() || ""
+              : "",
+          })
+      : undefined;
+    const handleReviewAll = onReviewAgentChanges
+      ? (changes: AgentFileChange[]) =>
+          onReviewAgentChanges(changes.map((c) => c.path))
+      : undefined;
+
     return (
       <div className="agent-reply-shell" data-agent-status={status}>
         <div className="agent-reply-meta">
@@ -192,16 +219,11 @@ export const BotCard: React.FC<BotCardProps> = ({
           {parsed.subtitle && (
             <span className="agent-reply-elapsed">{parsed.subtitle}</span>
           )}
-          <button
-            type="button"
-            className="btn-icon btn-xs agent-reply-copy"
-            onClick={handleCopy}
-            title={copied ? "已复制" : "复制回复"}
-            aria-label={copied ? "已复制" : "复制回复"}
-          >
-            {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-          </button>
         </div>
+
+        {parsed.steps.length > 0 && (
+          <AgentStepsDisclosure steps={parsed.steps} running={false} compact />
+        )}
 
         {parsed.body && (
           <div className="agent-reply-body">
@@ -213,6 +235,15 @@ export const BotCard: React.FC<BotCardProps> = ({
               compact
             />
           </div>
+        )}
+
+        {parsed.changes.length > 0 && (
+          <AgentChangesSummaryBar
+            changes={parsed.changes}
+            onOpenFile={openFileByPath}
+            onReviewAll={handleReviewAll}
+            compact
+          />
         )}
 
         {(status === "waiting_approval" || safeActions.length > 0) && (

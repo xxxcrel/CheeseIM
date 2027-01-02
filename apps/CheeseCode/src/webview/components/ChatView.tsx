@@ -127,6 +127,7 @@ export interface ChatViewProps {
   onLocate: (ref: { serverMsgId?: string; localId: string }) => void;
   onOpenExternalLink: (url: string) => void;
   onOpenFileLink?: (target: FileLinkTarget) => void;
+  onReviewAgentChanges?: (paths: string[]) => void;
   onManageTrustedBot: (action: "add" | "remove", botUserId: string) => void;
   onExecuteAgentCommand?: (command: string, replyToMsgId?: string) => void;
   onLoadAttachmentMedia: (ref: {
@@ -233,6 +234,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onLocate,
   onOpenExternalLink,
   onOpenFileLink,
+  onReviewAgentChanges,
   onManageTrustedBot,
   onExecuteAgentCommand,
   onLoadAttachmentMedia,
@@ -436,7 +438,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, []);
 
   const handleCopyMessage = (msg: MessageProjection) => {
-    onCopyText(messageContent(msg));
+    const parsedCard = !msg.revoked ? parseBotCardMessage(msg.text) : null;
+    const textToCopy = parsedCard
+      ? parsedCard.body.trim() ||
+        [parsedCard.title, parsedCard.subtitle].filter(Boolean).join("\n")
+      : messageContent(msg);
+    onCopyText(textToCopy);
     setCopiedLocalId(msg.localId);
     if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     copyTimerRef.current = window.setTimeout(() => setCopiedLocalId(null), 1200);
@@ -614,6 +621,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       })),
     );
   }, [messagesState]);
+
+  const visibleMessages = useMemo(() => {
+    if (!messagesState) return [];
+    if (supersededAgentIds.size === 0) return messagesState.items;
+    return messagesState.items.filter((m) => !supersededAgentIds.has(m.localId));
+  }, [messagesState, supersededAgentIds]);
 
   const earliestSeq = useMemo(() => {
     if (!messagesState) {
@@ -1041,15 +1054,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
         )}
 
-        {messagesState.items.map((msg, idx) => {
-          if (supersededAgentIds.has(msg.localId)) {
-            return null;
-          }
+        {visibleMessages.map((msg, idx) => {
           const parsedAgentCard = !msg.revoked
             ? parseBotCardMessage(msg.text)
             : null;
           const isAgentCard = Boolean(parsedAgentCard?.taskId);
-          const prev = idx > 0 ? messagesState.items[idx - 1] : null;
+          const prev = idx > 0 ? visibleMessages[idx - 1] : null;
           const dateLabel = formatDateDivider(msg.sendTime);
           const prevDateLabel = prev ? formatDateDivider(prev.sendTime) : null;
           const showDateDivider = dateLabel !== prevDateLabel;
@@ -1221,6 +1231,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             trustedDomains={session.trustedHostingDomains}
                             onOpenExternalLink={onOpenExternalLink}
                             onOpenFileLink={onOpenFileLink}
+                            onReviewAgentChanges={onReviewAgentChanges}
                             onExecuteCommand={
                               session.phase === "connected"
                                 ? onExecuteAgentCommand

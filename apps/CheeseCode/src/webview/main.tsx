@@ -245,6 +245,10 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     [],
   );
 
+  const handleReviewAgentChanges = useCallback((paths: string[]) => {
+    vscodeBridge.reviewAgentChanges(paths);
+  }, []);
+
   const handleManageTrustedBot = useCallback(
     (action: "add" | "remove", botUserId: string) => {
       vscodeBridge.manageTrustedBot(action, botUserId);
@@ -386,6 +390,7 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           onLocate={handleLocate}
           onOpenExternalLink={handleOpenExternalLink}
           onOpenFileLink={handleOpenFileLink}
+          onReviewAgentChanges={handleReviewAgentChanges}
           onManageTrustedBot={handleManageTrustedBot}
           onExecuteAgentCommand={handleExecuteAgentCommand}
           onLoadAttachmentMedia={handleLoadAttachmentMedia}

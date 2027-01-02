@@ -2083,6 +2083,15 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       }
 
+      case "reviewAgentChanges": {
+        await this.handleReviewAgentChanges(
+          state,
+          msg.payload.paths,
+          msg.requestId,
+        );
+        return;
+      }
+
       case "manageTrustedBot": {
         const botId = msg.payload.botUserId.trim();
         if (!botId) {
@@ -2230,6 +2239,134 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     const endLine0 = Math.max(startLine0, (endLine ?? line ?? 1) - 1);
     const selection = new vscode.Range(startLine0, 0, endLine0, 0);
     await vscode.window.showTextDocument(doc, { preview: true, selection });
+  }
+
+  private async handleReviewAgentChanges(
+    state: ViewState,
+    rawPaths: string[],
+    requestId: string,
+  ): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) {
+      this.pushError(state, "NO_WORKSPACE", "当前未打开工作区目录，无法打开 Diff 视图", ["dismiss"], requestId);
+      return;
+    }
+
+    const resources: Array<{
+      relPath: string;
+      rightUri: vscode.Uri;
+      leftUri: vscode.Uri;
+    }> = [];
+
+    for (const rawPath of rawPaths.slice(0, 32)) {
+      let cleaned = rawPath.trim();
+      if (cleaned.startsWith("file://")) {
+        try {
+          cleaned = vscode.Uri.parse(cleaned).fsPath;
+        } catch {
+          cleaned = cleaned.replace(/^file:\/\//i, "");
+        }
+      }
+      let matchedRoot: string | null = null;
+      let resolvedAbs: string | null = null;
+      const candidates = path.isAbsolute(cleaned)
+        ? [cleaned]
+        : folders
+            .filter((f) => f.uri.scheme === "file")
+            .map((f) => path.join(f.uri.fsPath, cleaned));
+
+      for (const candidate of candidates) {
+        let realTarget: string;
+        try {
+          realTarget = await fs.realpath(candidate);
+        } catch {
+          continue;
+        }
+        for (const folder of folders) {
+          if (folder.uri.scheme !== "file") continue;
+          let realRoot: string;
+          try {
+            realRoot = await fs.realpath(folder.uri.fsPath);
+          } catch {
+            continue;
+          }
+          const rel = path.relative(realRoot, realTarget);
+          if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+            matchedRoot = realRoot;
+            resolvedAbs = realTarget;
+            break;
+          }
+        }
+        if (resolvedAbs) break;
+      }
+
+      if (!resolvedAbs || !matchedRoot) {
+        continue;
+      }
+      const relPosix = path.relative(matchedRoot, resolvedAbs).split(path.sep).join("/");
+      const leftContent = await new Promise<string>((resolve) => {
+        import("node:child_process").then(({ execFile }) => {
+          execFile(
+            "git",
+            ["-c", "core.quotePath=false", "show", `HEAD:${relPosix}`],
+            { cwd: matchedRoot!, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+            (err, stdout) => {
+              resolve(err ? "" : stdout);
+            },
+          );
+        });
+      });
+
+      const leftUri = vscode.Uri.from({
+        scheme: "cheeseim-readonly",
+        path: `/${relPosix}`,
+        query: `id=${encodeURIComponent(crypto.randomUUID())}`,
+      });
+      // Fallback: if git provider has a readonly store, register directly; otherwise use untitled/file diff cleanly.
+      const rightUri = vscode.Uri.file(resolvedAbs);
+      resources.push({
+        relPath: relPosix,
+        rightUri,
+        leftUri: leftContent
+          ? (vscode.Uri.from({
+              scheme: "untitled",
+              path: `HEAD/${relPosix}`,
+            }))
+          : leftUri,
+      });
+    }
+
+    if (resources.length === 0) {
+      this.pushError(state, "NO_VALID_FILES", "未在当前工作区找到可对比的改动文件", ["dismiss"], requestId);
+      return;
+    }
+
+    if (resources.length === 1) {
+      const r = resources[0];
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        r.leftUri,
+        r.rightUri,
+        `${path.basename(r.relPath)} (HEAD ↔ 工作区)`,
+      );
+      return;
+    }
+
+    try {
+      await vscode.commands.executeCommand(
+        "vscode.changes",
+        `Agent Changes (${resources.length} files)`,
+        resources.map((r) => [r.rightUri, r.leftUri, r.rightUri]),
+      );
+    } catch {
+      const r = resources[0];
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        r.leftUri,
+        r.rightUri,
+        `${path.basename(r.relPath)} (HEAD ↔ 工作区)`,
+      );
+    }
   }
 
   private async handleConversationAction(

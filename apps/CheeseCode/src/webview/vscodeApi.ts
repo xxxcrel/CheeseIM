@@ -259,6 +259,10 @@ export class WebviewBridge {
     this.post("openFileLink", payload);
   }
 
+  public reviewAgentChanges(paths: string[]): void {
+    this.post("reviewAgentChanges", { paths });
+  }
+
   public manageTrustedBot(action: "add" | "remove", botUserId: string): void {
     this.post("manageTrustedBot", { action, botUserId });
   }

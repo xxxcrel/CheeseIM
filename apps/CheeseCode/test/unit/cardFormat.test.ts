@@ -46,6 +46,8 @@ describe("cardFormat [CheeseIM Card v1]", () => {
           url: "https://github.com/cheeseocean/CheeseIM/releases/tag/cheesecode-v0.6.0",
         },
       ],
+      steps: [],
+      changes: [],
       body: "- 新增 **Bot 富文本卡片**（`release` 模板）\n- <script>alert(1)</script>",
     });
 
@@ -150,5 +152,38 @@ describe("cardFormat [CheeseIM Card v1]", () => {
       CARD_END_MARKER,
     ].join("\n");
     expect(parseBotCardMessage(unsafe)?.actions[0].command).toBeUndefined();
+  });
+
+  it("parses agent step= and change= headers and rejects malformed values", () => {
+    const raw = [
+      "[CheeseIM Card v1] digest · emerald",
+      "title=Agent 分析完成",
+      "task=t_abc123",
+      "stage=done",
+      "ver=3",
+      "status=succeeded",
+      "step=read|读取 BotCard.tsx",
+      "step=exec|执行 npm test",
+      "change=src/webview/components/BotCard.tsx|42|12",
+      "---",
+      "- 已完成",
+      CARD_END_MARKER,
+    ].join("\n");
+
+    const parsed = parseBotCardMessage(raw);
+    expect(parsed?.steps).toEqual([
+      { kind: "read", label: "读取 BotCard.tsx" },
+      { kind: "exec", label: "执行 npm test" },
+    ]);
+    expect(parsed?.changes).toEqual([
+      { path: "src/webview/components/BotCard.tsx", additions: 42, deletions: 12 },
+    ]);
+
+    expect(
+      parseBotCardMessage(raw.replace("step=read|", "step=invalid_kind|")),
+    ).toBeNull();
+    expect(
+      parseBotCardMessage(raw.replace("|42|12", "|-1|12")),
+    ).toBeNull();
   });
 });
