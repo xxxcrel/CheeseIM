@@ -387,6 +387,23 @@ declare module "vscode" {
     detail?: string;
   }
 
+  export interface OpenDialogOptions {
+    defaultUri?: Uri;
+    openLabel?: string;
+    canSelectFiles?: boolean;
+    canSelectFolders?: boolean;
+    canSelectMany?: boolean;
+    filters?: { [name: string]: string[] };
+    title?: string;
+  }
+
+  export interface SaveDialogOptions {
+    defaultUri?: Uri;
+    saveLabel?: string;
+    filters?: { [name: string]: string[] };
+    title?: string;
+  }
+
   export interface WindowState {
     readonly focused: boolean;
   }
@@ -468,6 +485,14 @@ declare module "vscode" {
       options?: QuickPickOptions,
       token?: CancellationToken
     ): Thenable<T | undefined>;
+
+    export function showOpenDialog(
+      options?: OpenDialogOptions
+    ): Thenable<Uri[] | undefined>;
+
+    export function showSaveDialog(
+      options?: SaveDialogOptions
+    ): Thenable<Uri | undefined>;
 
     export function showInputBox(
       options?: InputBoxOptions,

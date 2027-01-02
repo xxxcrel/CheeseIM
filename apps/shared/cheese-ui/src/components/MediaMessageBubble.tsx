@@ -268,8 +268,8 @@ function VoiceMessagePlayer({
         aria-label={playing ? "暂停语音" : "播放语音"}
         className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 border-0 cursor-pointer transition-transform active:scale-95"
         style={{
-          background: isSelf ? "rgba(255,255,255,0.22)" : "var(--accent-soft)",
-          color: isSelf ? "#fff" : "var(--accent)",
+          background: isSelf ? "var(--accent)" : "var(--accent-soft)",
+          color: isSelf ? "var(--ink-on-accent)" : "var(--selection-ink)",
         }}
       >
         {loading ? (
@@ -306,8 +306,8 @@ function VoiceMessagePlayer({
                 height: `${Math.round(5 + heightRatio * 15)}px`,
                 background: isSelf
                   ? active
-                    ? "#ffffff"
-                    : "rgba(255,255,255,0.42)"
+                    ? "var(--selection-ink)"
+                    : "var(--selection-border)"
                   : active
                     ? "var(--accent)"
                     : "var(--border-strong)",
@@ -664,7 +664,7 @@ export function MediaMessageBubble({
             minHeight: 112,
             maxHeight: 280,
             aspectRatio: `${aspectRatio}`,
-            background: isSelf ? "rgba(255,255,255,0.12)" : "var(--bg-surface)",
+            background: isSelf ? "var(--accent-soft)" : "var(--bg-surface)",
           }}
           title={payload.fileName || "点击全屏预览"}
         >
@@ -678,7 +678,7 @@ export function MediaMessageBubble({
           ) : (
             <div
               className="w-full h-full flex flex-col items-center justify-center gap-1.5 text-xs"
-              style={{ color: isSelf ? "rgba(255,255,255,0.8)" : "var(--ink-tertiary)" }}
+              style={{ color: isSelf ? "var(--selection-ink)" : "var(--ink-tertiary)" }}
             >
               {loadingThumb ? (
                 <Loader2 size={18} className="animate-spin" />
@@ -728,8 +728,8 @@ export function MediaMessageBubble({
             <span
               className="w-9 h-9 rounded-[9px] flex items-center justify-center shrink-0"
               style={{
-                background: isSelf ? "rgba(255,255,255,0.2)" : "var(--accent-soft)",
-                color: isSelf ? "#fff" : "var(--accent)",
+                background: isSelf ? "var(--accent-soft)" : "var(--accent-soft)",
+                color: isSelf ? "var(--selection-ink)" : "var(--selection-ink)",
               }}
             >
               {actionBusy ? <Loader2 size={16} className="animate-spin" /> : <Film size={16} />}
@@ -753,8 +753,8 @@ export function MediaMessageBubble({
       <span
         className="w-9 h-9 rounded-[9px] flex items-center justify-center shrink-0"
         style={{
-          background: isSelf ? "rgba(255,255,255,0.18)" : "var(--accent-soft)",
-          color: isSelf ? "#fff" : "var(--accent)",
+          background: "var(--accent-soft)",
+          color: "var(--selection-ink)",
         }}
       >
         <FileText size={17} />
@@ -775,8 +775,8 @@ export function MediaMessageBubble({
         title="下载文件"
         className="w-7 h-7 rounded-[7px] flex items-center justify-center border-0 cursor-pointer shrink-0"
         style={{
-          background: isSelf ? "rgba(255,255,255,0.2)" : "var(--bg-surface)",
-          color: isSelf ? "#fff" : "var(--ink-primary)",
+          background: isSelf ? "var(--accent-soft)" : "var(--bg-surface)",
+          color: isSelf ? "var(--ink-bubble-out)" : "var(--ink-primary)",
         }}
       >
         {actionBusy ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}

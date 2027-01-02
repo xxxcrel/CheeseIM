@@ -2,8 +2,13 @@ import type * as vscode from "vscode";
 import type {
   CheeseSyncEngine,
   ConversationRecord,
+  DiagnosticsSnapshot,
+  GroupDetailRecord,
+  GroupMemberRecord,
   GroupRecord,
   MessageRecord,
+  OnlineDeviceRecord,
+  RosterSnapshot,
 } from "@cheeseim/sdk";
 import type { ConnectionPhase, SharePreviewProjection } from "../shared/events";
 
@@ -36,13 +41,79 @@ export interface SessionService {
   signOutInteractive(): Promise<void>;
   openConversation(conversationId: string, title?: string): Promise<MessageRecord[]>;
   loadOlderMessages(conversationId: string): Promise<{ added: number; hasMore: boolean; reachedLocalLimit: boolean }>;
-  sendText(conversationId: string, text: string): Promise<MessageRecord>;
+  sendText(
+    conversationId: string,
+    text: string,
+    replyTo?: { serverMsgId: string; preview: string },
+  ): Promise<MessageRecord>;
+  revokeMessage?(conversationId: string, serverMsgId: string): Promise<void>;
+  getMyProfile?(): Promise<{ userId: string; nickname: string; avatarUrl: string }>;
+  updateMyProfile?(patch: {
+    nickname?: string;
+    avatarUrl?: string;
+  }): Promise<{ userId: string; nickname: string; avatarUrl: string }>;
+  uploadAvatarFile?(filePath: string): Promise<{ avatarUrl: string; dataUrl?: string }>;
+  getAvatarDataUrl?(): string | undefined;
+  getUserSettings?(): Promise<{ receiveOpt: number }>;
+  updateUserSettings?(receiveOpt: number): Promise<void>;
+  listOnlineDevices?(): Promise<OnlineDeviceRecord[]>;
+  kickoffDevice?(deviceId: string): Promise<void>;
+  kickoffAllDevices?(): Promise<void>;
+  getDiagnostics?(): DiagnosticsSnapshot | null;
+  sendAttachmentFile(conversationId: string, filePath: string): Promise<MessageRecord>;
+  fetchAttachmentBytes(
+    attachmentId: string,
+    variant?: "thumbnail" | "original",
+    maxBytes?: number,
+  ): Promise<{ bytes: Uint8Array; mimeType: string }>;
   retryFailedMessage(conversationId: string, clientMsgId: string): Promise<MessageRecord>;
   listJoinedGroups(): Promise<GroupRecord[]>;
+  getRoster(): RosterSnapshot;
+  refreshRoster(): Promise<RosterSnapshot>;
+  sendFriendRequest(friendUserId: string, requestMessage: string): Promise<void>;
+  acceptFriendRequest(friendUserId: string): Promise<void>;
+  rejectFriendRequest(friendUserId: string): Promise<void>;
+  cancelFriendRequest(friendUserId: string): Promise<void>;
+  createGroup(groupName: string, memberUserIds: string[]): Promise<GroupDetailRecord>;
+  ensureDirectConversation(targetUserId: string, title?: string): ConversationRecord | null;
   ensureGroupConversation(groupId: string, groupName: string): ConversationRecord | null;
+  addFriendInteractive(): Promise<boolean>;
+  createGroupInteractive(): Promise<GroupDetailRecord | null>;
+  manageFriendRequestsInteractive(): Promise<void>;
+  startDirectChatInteractive(): Promise<{ conversationId: string; title: string } | null>;
   setActiveReadConversation(conversationId: string): void;
   markReadUpTo(conversationId: string, renderedMaxSeq: number): Promise<void>;
+  updateConversationSettings?(
+    conversationId: string,
+    patch: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 },
+  ): Promise<void>;
+  deleteConversation?(conversationId: string): Promise<void>;
+  getGroupDetail?(groupId: string): Promise<GroupDetailRecord>;
+  listGroupMembers?(groupId: string): Promise<GroupMemberRecord[]>;
+  updateGroupInfo?(
+    groupId: string,
+    patch: { groupName?: string; notification?: string; introduction?: string },
+  ): Promise<GroupDetailRecord>;
+  inviteGroupMembers?(groupId: string, userIds: string[]): Promise<void>;
+  removeGroupMembers?(groupId: string, userIds: string[]): Promise<void>;
+  updateGroupMemberRole?(
+    groupId: string,
+    userId: string,
+    roleLevel: number,
+  ): Promise<void>;
+  muteGroupMember?(
+    groupId: string,
+    userId: string,
+    muteSeconds: number,
+  ): Promise<void>;
+  updateMyGroupNickname?(groupId: string, nickname: string): Promise<void>;
+  leaveGroup?(groupId: string): Promise<void>;
+  dismissGroup?(groupId: string): Promise<void>;
+  listBlacklist?(): Promise<string[]>;
+  blockUser?(targetUserId: string): Promise<void>;
+  unblockUser?(targetUserId: string): Promise<void>;
   onStateChange(listener: () => void): vscode.Disposable;
+  onRosterChange(listener: () => void): vscode.Disposable;
   onMessagesChange(listener: (conversationId: string) => void): vscode.Disposable;
   onGroupDismissed(listener: (groupId: string, groupName?: string) => void): vscode.Disposable;
   dispose(): Promise<void>;
@@ -73,6 +144,8 @@ export interface ProjectGroupService {
     | { ok: false; reason: "not_member" | "unavailable"; message: string }
   >;
   handleGroupDismissed(groupId: string): Promise<void>;
+  toggleGroupBinding?(groupId: string): Promise<boolean>;
+  toggleDefaultGroup?(groupId: string): Promise<boolean>;
   onDidChangeBindings(listener: () => void): vscode.Disposable;
   dispose(): void;
 }
@@ -109,8 +182,8 @@ export interface SharePreviewSink {
 
 export interface ShareService {
   shareSelectionCommand(): Promise<void>;
-  shareCommitCommand(): Promise<void>;
-  shareLogCommand(): Promise<void>;
+  shareCommitCommand(preferredConversationId?: string): Promise<void>;
+  shareLogCommand(preferredConversationId?: string): Promise<void>;
   cancelPreview(previewId: string): void;
   editLogPreview(previewId: string, editedText: string): void;
   invalidateAllPreviews(reason?: string): void;

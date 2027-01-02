@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./tokens.css": "./src/styles/tokens.css",
     "./styles.css": "./src/styles/theme.css",
+    "./primitives": "./src/primitives/index.ts",
     "./types": "./src/types/im.ts",
     "./utils": "./src/utils/format.ts",
     "./icons/appicon.png": "./src/assets/icons/appicon.png",

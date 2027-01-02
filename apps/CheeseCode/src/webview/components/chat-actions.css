@@ -1,0 +1,112 @@
+.msg-bubble-line > .msg-bubble {
+  align-self: center;
+}
+
+.msg-actions {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 12%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.msg-row-self .msg-actions {
+  order: -1;
+}
+
+.msg-row:hover .msg-actions,
+.msg-row:focus-within .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.msg-actions button:is(:hover, :focus-visible):enabled {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+.msg-actions .msg-revoke-action:is(:hover, :focus-visible):enabled {
+  background: var(--cheese-danger-soft);
+  color: var(--cheese-danger);
+}
+
+.msg-actions .msg-revoke-confirm {
+  width: auto;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--cheese-danger);
+  color: #ffffff;
+}
+
+.msg-actions .msg-revoke-confirm:is(:hover, :focus-visible):enabled {
+  background: var(--cheese-danger);
+  color: #ffffff;
+}
+
+.msg-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.msg-quote,
+.composer-reply {
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--cheese-accent);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.msg-quote {
+  margin: 0 0 5px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.composer-reply {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 7px 8px 2px;
+}
+
+.composer-reply span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-shell[data-density="compact"] .msg-row {
+  margin-top: 5px;
+}
+
+.chat-shell[data-density="compact"] .msg-row-grouped {
+  margin-top: 2px;
+}
+
+.chat-shell[data-density="compact"] .msg-bubble {
+  padding: 5px 9px;
+}

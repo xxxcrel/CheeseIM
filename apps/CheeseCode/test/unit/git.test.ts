@@ -91,6 +91,7 @@ import {
   GitReadOnlyService,
   extractHalfOpenRange,
   findAllExactOccurrences,
+  parseDiffTreeNameStatus,
   resolveSafeWorkspaceFile,
 } from "../../src/host/git";
 import { isSensitiveFilePath } from "../../src/host/share";
@@ -380,5 +381,24 @@ describe("GitReadOnlyService locateFromMessage", () => {
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
     service.dispose();
+  });
+});
+
+describe("parseDiffTreeNameStatus", () => {
+  it("parses added, modified, deleted, renamed, and copied entries", () => {
+    const sample = [
+      "A\tsrc/newFile.ts",
+      "M\tsrc/app.ts",
+      "D\tsrc/old.ts",
+      "R100\tsrc/from.ts\tsrc/to.ts",
+      "C090\tsrc/base.ts\tsrc/copy.ts",
+    ].join("\n");
+    expect(parseDiffTreeNameStatus(sample)).toEqual([
+      { status: "A", newPath: "src/newFile.ts" },
+      { status: "M", oldPath: "src/app.ts", newPath: "src/app.ts" },
+      { status: "D", oldPath: "src/old.ts" },
+      { status: "R", oldPath: "src/from.ts", newPath: "src/to.ts" },
+      { status: "C", oldPath: "src/base.ts", newPath: "src/copy.ts" },
+    ]);
   });
 });

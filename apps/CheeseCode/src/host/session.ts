@@ -1,18 +1,28 @@
 import { randomBytes } from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   CheeseHttpClient,
   CheeseSyncEngine,
+  FriendRequestStatus,
+  formatMediaPreview,
   HttpApiError,
   MemoryUserCacheStore,
   PlatformType,
+  buildDirectConversationId,
+  buildGroupConversationId,
   decodeImTokenClaims,
   isNotificationConversation,
   type CheeseSyncEngineOptions,
   type ConnectionStatus,
   type ConversationRecord,
+  type GroupDetailRecord,
+  type GroupMemberRecord,
   type GroupRecord,
+  type MediaUploadInput,
   type MessageRecord,
+  type RosterSnapshot,
   type SessionState,
   type SyncEngineListener,
 } from "@cheeseim/sdk";
@@ -25,6 +35,7 @@ const DEVICE_ID_KEY = "cheeseim.deviceId.v1";
 const LAST_PHONE_KEY = "cheeseim.lastPhone.v1";
 export const DEFAULT_DEV_SERVER_API_SECRET =
   "cheeseim-dev-server-secret-change-in-production-32bytes";
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const SDK_LOCAL_MESSAGE_LIMIT = 200;
 const AUTH_CONNECT_TIMEOUT_MS = 15_000;
 
@@ -217,10 +228,69 @@ function isValidAccountRef(value: unknown): value is ActiveAccountRef {
   );
 }
 
+const MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
+
+function inferMimeFromFileName(fileName: string): string {
+  const ext = path.extname(fileName).toLowerCase();
+  switch (ext) {
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".gif":
+      return "image/gif";
+    case ".webp":
+      return "image/webp";
+    case ".bmp":
+      return "image/bmp";
+    case ".webm":
+      return "audio/webm";
+    case ".mp3":
+      return "audio/mpeg";
+    case ".wav":
+      return "audio/wav";
+    case ".ogg":
+      return "audio/ogg";
+    case ".m4a":
+      return "audio/mp4";
+    case ".aac":
+      return "audio/aac";
+    case ".mp4":
+      return "video/mp4";
+    case ".mov":
+      return "video/quicktime";
+    case ".mkv":
+      return "video/x-matroska";
+    case ".pdf":
+      return "application/pdf";
+    case ".zip":
+      return "application/zip";
+    case ".json":
+      return "application/json";
+    case ".txt":
+    case ".log":
+    case ".md":
+      return "text/plain";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+function createEmptyRoster(): RosterSnapshot {
+  return {
+    friends: [],
+    incomingRequests: [],
+    outgoingRequests: [],
+    groups: [],
+  };
+}
+
 export class SessionController implements SessionService {
   private readonly context: vscode.ExtensionContext;
   private readonly options: SessionControllerOptions;
   private readonly stateListeners = new Set<() => void>();
+  private readonly rosterListeners = new Set<() => void>();
   private readonly messageListeners = new Set<(conversationId: string) => void>();
   private readonly groupDismissedListeners = new Set<(groupId: string, groupName?: string) => void>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -235,9 +305,11 @@ export class SessionController implements SessionService {
 
   private activeUserId: string | undefined;
   private activeDisplayName: string | undefined;
+  private avatar?: { ref: string; dataUrl?: string; pending?: Promise<void> };
   private activeToken: string | null = null;
   private engine: CheeseSyncEngine | null = null;
   private authConfirmed = false;
+  private roster: RosterSnapshot = createEmptyRoster();
 
   private startupPromise: Promise<void> | null = null;
   private startupEpoch = -1;
@@ -251,6 +323,7 @@ export class SessionController implements SessionService {
   private readonly catchUpInFlight = new Set<string>();
   private readonly trackedConversations = new Set<string>();
   private readonly syntheticGroups = new Map<string, ConversationRecord>();
+  private readonly syntheticDirects = new Map<string, ConversationRecord>();
   private lastKnownPhase: ConnectionPhase = "signed_out";
 
   constructor(context: vscode.ExtensionContext, options: SessionControllerOptions = {}) {
@@ -276,6 +349,16 @@ export class SessionController implements SessionService {
 
   private emitStateChange(): void {
     for (const listener of this.stateListeners) {
+      try {
+        listener();
+      } catch {
+        // Keep other listeners running.
+      }
+    }
+  }
+
+  private emitRosterChange(): void {
+    for (const listener of this.rosterListeners) {
       try {
         listener();
       } catch {
@@ -383,6 +466,7 @@ export class SessionController implements SessionService {
     this.engine = null;
     this.authConfirmed = false;
     this.activeToken = null;
+    this.avatar = undefined;
     this.activeUserId = undefined;
     this.activeDisplayName = undefined;
     this.activeReadConvId = "";
@@ -393,6 +477,8 @@ export class SessionController implements SessionService {
     this.catchUpInFlight.clear();
     this.trackedConversations.clear();
     this.syntheticGroups.clear();
+    this.syntheticDirects.clear();
+    this.roster = createEmptyRoster();
 
     this.phase = nextPhase;
     this.lastKnownPhase = nextPhase;
@@ -420,6 +506,7 @@ export class SessionController implements SessionService {
       await this.context.globalState.update(ACTIVE_ACCOUNT_REF_KEY, undefined);
     }
 
+    this.emitRosterChange();
     this.emitStateChange();
   }
 
@@ -450,6 +537,17 @@ export class SessionController implements SessionService {
     const listener: SyncEngineListener = {
       onConversationsChanged: () => {
         if (originEpoch !== this.epoch || !this.authConfirmed) return;
+        this.emitStateChange();
+      },
+      onRosterChanged: (nextRoster) => {
+        if (originEpoch !== this.epoch || !this.authConfirmed) return;
+        this.roster = {
+          friends: [...(nextRoster.friends ?? [])],
+          incomingRequests: [...(nextRoster.incomingRequests ?? [])],
+          outgoingRequests: [...(nextRoster.outgoingRequests ?? [])],
+          groups: [...(nextRoster.groups ?? [])],
+        };
+        this.emitRosterChange();
         this.emitStateChange();
       },
       onMessagesChanged: (conversationId) => {
@@ -484,8 +582,9 @@ export class SessionController implements SessionService {
         }
         this.emitStateChange();
       },
-      onProfileUpdated: (nickname) => {
+      onProfileUpdated: (nickname, avatarRef) => {
         if (originEpoch !== this.epoch) return;
+        if (avatarRef !== undefined) void this.resolveAvatar(avatarRef);
         if (nickname && nickname.trim()) {
           this.activeDisplayName = nickname.trim();
           this.emitStateChange();
@@ -635,6 +734,13 @@ export class SessionController implements SessionService {
     for (const synth of this.syntheticGroups.values()) {
       if (!seen.has(synth.conversationId)) {
         filtered.push(synth);
+        seen.add(synth.conversationId);
+      }
+    }
+    for (const synth of this.syntheticDirects.values()) {
+      if (!seen.has(synth.conversationId)) {
+        filtered.push(synth);
+        seen.add(synth.conversationId);
       }
     }
     return filtered;
@@ -1092,6 +1198,7 @@ export class SessionController implements SessionService {
     this.epoch += 1;
     const loginEpoch = this.epoch;
     this.engine = null;
+    this.avatar = undefined;
     this.authConfirmed = false;
     this.activeReadConvId = "";
     this.startupPromise = null;
@@ -1101,6 +1208,8 @@ export class SessionController implements SessionService {
     this.catchUpInFlight.clear();
     this.trackedConversations.clear();
     this.syntheticGroups.clear();
+    this.syntheticDirects.clear();
+    this.roster = createEmptyRoster();
 
     if (prevEngine) {
       await prevEngine.stop(false).catch(() => {});
@@ -1207,19 +1316,116 @@ export class SessionController implements SessionService {
     return promise;
   }
 
-  async sendText(conversationId: string, text: string): Promise<MessageRecord> {
+  async sendText(conversationId: string, text: string, replyTo?: { serverMsgId: string; preview: string }): Promise<MessageRecord> {
     if (!this.isConnected() || !this.engine) {
       throw new Error("当前未连接到服务端，无法发送消息");
     }
     const originEpoch = this.epoch;
     this.trackedConversations.add(conversationId);
-    const sent = await this.engine.sendTextMessage(conversationId, text);
+    const target = replyTo && this.getMessages(conversationId).find(m => m.serverMsgId === replyTo.serverMsgId);
+    if (replyTo && (!target || target.revoked)) throw new Error("引用的消息已撤回或不在当前会话");
+    const sent = target
+      ? await this.engine.sendTextMessage(conversationId, text, {
+          serverMsgId: target.serverMsgId,
+          preview: formatMediaPreview(target.contentType, target.text).slice(0, 80),
+        })
+      : await this.engine.sendTextMessage(conversationId, text);
     if (originEpoch === this.epoch) {
       // Do not clobber newer snapshots from SDK listeners; just trigger refresh.
       this.emitMessagesChange(conversationId);
       this.emitStateChange();
     }
     return sent;
+  }
+
+  async sendAttachmentFile(
+    conversationId: string,
+    filePath: string,
+  ): Promise<MessageRecord> {
+    if (!this.isConnected() || !this.engine) {
+      throw new Error("当前未连接到服务端，无法发送附件");
+    }
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile()) {
+      throw new Error("仅支持发送普通文件");
+    }
+    if (stat.size <= 0) {
+      throw new Error("不能发送空文件");
+    }
+    if (stat.size > MAX_UPLOAD_FILE_BYTES) {
+      throw new Error("单次发送附件不能超过 100 MB");
+    }
+
+    const fileName = path.basename(filePath);
+    const mimeType = inferMimeFromFileName(fileName);
+    const data = await fs.readFile(filePath);
+    const blob = new Blob([data], { type: mimeType }) as MediaUploadInput;
+    Object.defineProperty(blob, "name", {
+      value: fileName,
+      configurable: true,
+    });
+
+    const originEpoch = this.epoch;
+    this.trackedConversations.add(conversationId);
+    const sent = await this.engine.sendMediaFile(conversationId, blob);
+    if (originEpoch === this.epoch) {
+      this.emitMessagesChange(conversationId);
+      this.emitStateChange();
+    }
+    return sent;
+  }
+
+  async fetchAttachmentBytes(
+    attachmentId: string,
+    variant: "thumbnail" | "original" = "original",
+    maxBytes: number = MAX_UPLOAD_FILE_BYTES,
+  ): Promise<{ bytes: Uint8Array; mimeType: string }> {
+    if (!this.authConfirmed || !this.engine) {
+      throw new Error("当前未登录，无法获取附件");
+    }
+    const cleanId = attachmentId.trim();
+    if (!cleanId) {
+      throw new Error("无效的附件 ID");
+    }
+    let downloadUrl = await this.engine.getMediaDownloadUrl(cleanId, variant);
+    if (!downloadUrl && variant !== "original") {
+      downloadUrl = await this.engine.getMediaDownloadUrl(cleanId, "original");
+    }
+    if (!downloadUrl) {
+      throw new Error("无法获取附件下载授权或附件已失效");
+    }
+
+    const resolvedFetch =
+      this.options.fetch ??
+      (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
+    if (!resolvedFetch) {
+      throw new Error("当前运行环境缺少 fetch 支持，无法下载附件");
+    }
+
+    const resp = await resolvedFetch(downloadUrl, { method: "GET" });
+    if (!resp.ok) {
+      throw new Error(`下载附件失败 (HTTP ${resp.status})`);
+    }
+    const contentLengthHeader = resp.headers?.get?.("content-length");
+    if (contentLengthHeader) {
+      const declaredSize = Number(contentLengthHeader);
+      if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+        throw new Error(`附件体积超过内联预览上限（${Math.round(maxBytes / (1024 * 1024))} MB），请点击保存下载`);
+      }
+    }
+    const arrayBuffer = await resp.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`附件体积超过内联预览上限（${Math.round(maxBytes / (1024 * 1024))} MB），请点击保存下载`);
+    }
+    const headerMime = (resp.headers?.get?.("content-type") || "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    return {
+      bytes,
+      mimeType: headerMime || "application/octet-stream",
+    };
   }
 
   async retryFailedMessage(conversationId: string, clientMsgId: string): Promise<MessageRecord> {
@@ -1267,6 +1473,200 @@ export class SessionController implements SessionService {
     return this.engine.http.listGroups(this.activeToken);
   }
 
+  getRoster(): RosterSnapshot {
+    if (!this.authConfirmed || !this.engine) {
+      return createEmptyRoster();
+    }
+    return {
+      friends: [...this.roster.friends],
+      incomingRequests: [...this.roster.incomingRequests],
+      outgoingRequests: [...this.roster.outgoingRequests],
+      groups: [...this.roster.groups],
+    };
+  }
+
+  async refreshRoster(): Promise<RosterSnapshot> {
+    if (!this.authConfirmed || !this.engine || !this.activeToken) {
+      return createEmptyRoster();
+    }
+    const originEpoch = this.epoch;
+    let next: RosterSnapshot;
+    if (typeof this.engine.refreshRoster === "function") {
+      next = await this.engine.refreshRoster();
+    } else {
+      const token = this.activeToken;
+      const [friends, incomingRequests, outgoingRequests, groups] = await Promise.all([
+        typeof this.engine.http.listFriends === "function"
+          ? this.engine.http.listFriends(token).catch(() => this.roster.friends)
+          : Promise.resolve(this.roster.friends),
+        typeof this.engine.http.listIncomingFriendRequests === "function"
+          ? this.engine.http.listIncomingFriendRequests(token).catch(() => this.roster.incomingRequests)
+          : Promise.resolve(this.roster.incomingRequests),
+        typeof this.engine.http.listOutgoingFriendRequests === "function"
+          ? this.engine.http.listOutgoingFriendRequests(token).catch(() => this.roster.outgoingRequests)
+          : Promise.resolve(this.roster.outgoingRequests),
+        typeof this.engine.http.listGroups === "function"
+          ? this.engine.http.listGroups(token).catch(() => this.roster.groups)
+          : Promise.resolve(this.roster.groups),
+      ]);
+      next = { friends, incomingRequests, outgoingRequests, groups };
+    }
+    if (originEpoch !== this.epoch) {
+      return createEmptyRoster();
+    }
+    this.roster = {
+      friends: [...(next.friends ?? [])],
+      incomingRequests: [...(next.incomingRequests ?? [])],
+      outgoingRequests: [...(next.outgoingRequests ?? [])],
+      groups: [...(next.groups ?? [])],
+    };
+    this.emitRosterChange();
+    this.emitStateChange();
+    return this.getRoster();
+  }
+
+  async sendFriendRequest(friendUserId: string, requestMessage: string): Promise<void> {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端，无法发送好友申请");
+    }
+    const target = friendUserId.trim();
+    if (!target) {
+      throw new Error("对方用户 ID 不能为空");
+    }
+    if (this.activeUserId && target === this.activeUserId) {
+      throw new Error("不能添加自己为好友");
+    }
+    await this.engine.http.sendFriendRequest(
+      this.activeToken,
+      target,
+      requestMessage.trim(),
+    );
+    await this.refreshRoster().catch(() => {});
+  }
+
+  async acceptFriendRequest(friendUserId: string): Promise<void> {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端，无法同意好友申请");
+    }
+    const target = friendUserId.trim();
+    if (!target) {
+      throw new Error("申请人用户 ID 不能为空");
+    }
+    await this.engine.http.acceptFriendRequest(this.activeToken, target);
+    await this.refreshRoster().catch(() => {});
+  }
+
+  async rejectFriendRequest(friendUserId: string): Promise<void> {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端，无法拒绝好友申请");
+    }
+    const target = friendUserId.trim();
+    if (!target) {
+      throw new Error("申请人用户 ID 不能为空");
+    }
+    await this.engine.http.rejectFriendRequest(this.activeToken, target);
+    await this.refreshRoster().catch(() => {});
+  }
+
+  async cancelFriendRequest(friendUserId: string): Promise<void> {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端，无法撤回好友申请");
+    }
+    const target = friendUserId.trim();
+    if (!target) {
+      throw new Error("对方用户 ID 不能为空");
+    }
+    await this.engine.http.cancelFriendRequest(this.activeToken, target);
+    await this.refreshRoster().catch(() => {});
+  }
+
+  async createGroup(
+    groupName: string,
+    memberUserIds: string[],
+  ): Promise<GroupDetailRecord> {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端，无法创建群聊");
+    }
+    const cleanName = groupName.trim();
+    if (!cleanName) {
+      throw new Error("群聊名称不能为空");
+    }
+    const cleanMembers = Array.from(
+      new Set(memberUserIds.map((id) => id.trim()).filter(Boolean)),
+    );
+    const created = await this.engine.http.createGroup(this.activeToken, {
+      groupName: cleanName,
+      memberUserIds: cleanMembers,
+    });
+    if (typeof this.engine.bootstrapHttp === "function") {
+      await this.engine.bootstrapHttp().catch(() => {});
+    }
+    await this.refreshRoster().catch(() => {});
+    this.ensureGroupConversation(created.groupId, created.groupName || cleanName);
+    return created;
+  }
+
+  ensureDirectConversation(targetUserId: string, title?: string): ConversationRecord | null {
+    if (!this.authConfirmed || !this.engine || !this.activeUserId) {
+      return null;
+    }
+    const trimmedTarget = targetUserId.trim();
+    if (!trimmedTarget) {
+      return null;
+    }
+    const conversationId = buildDirectConversationId(this.activeUserId, trimmedTarget);
+    const friend = this.roster.friends.find((f) => f.userId === trimmedTarget);
+    const resolvedTitle = title?.trim() || friend?.displayName || trimmedTarget;
+
+    if (typeof this.engine.ensureConversationRecord === "function") {
+      const ensured = this.engine.ensureConversationRecord(conversationId, resolvedTitle);
+      this.syntheticDirects.delete(conversationId);
+      this.emitStateChange();
+      return ensured;
+    }
+
+    const existing = this.engine
+      .getConversations()
+      .find((c) => c.conversationId === conversationId);
+    if (existing) {
+      this.syntheticDirects.delete(conversationId);
+      return existing;
+    }
+    const cached = this.syntheticDirects.get(conversationId);
+    if (cached) {
+      if (resolvedTitle && cached.title !== resolvedTitle) {
+        const updated = { ...cached, title: resolvedTitle };
+        this.syntheticDirects.set(conversationId, updated);
+        this.emitStateChange();
+        return updated;
+      }
+      return cached;
+    }
+    const now = Date.now();
+    const synth: ConversationRecord = {
+      conversationId,
+      conversationType: 1,
+      targetId: trimmedTarget,
+      kind: "direct",
+      title: resolvedTitle,
+      subtitle: "",
+      lastMessagePreview: "",
+      lastMessageTime: now,
+      unreadCount: 0,
+      pinned: false,
+      receiveOpt: 0,
+      notification: false,
+      readSeq: 0,
+      maxSeq: 0,
+      peerReadSeq: 0,
+      peerDeliveredSeq: 0,
+      updatedAt: now,
+    };
+    this.syntheticDirects.set(conversationId, synth);
+    this.emitStateChange();
+    return synth;
+  }
+
   ensureGroupConversation(groupId: string, groupName: string): ConversationRecord | null {
     if (!this.authConfirmed || !this.engine) {
       return null;
@@ -1275,8 +1675,21 @@ export class SessionController implements SessionService {
     if (!trimmedId) {
       return null;
     }
-    const conversationId = trimmedId.startsWith("g:") ? trimmedId : `g:${trimmedId}`;
+    const conversationId = trimmedId.startsWith("g:")
+      ? trimmedId
+      : buildGroupConversationId(trimmedId);
     const rawGroupId = conversationId.slice(2);
+
+    if (typeof this.engine.ensureConversationRecord === "function") {
+      const ensured = this.engine.ensureConversationRecord(
+        conversationId,
+        groupName || rawGroupId,
+      );
+      this.syntheticGroups.delete(conversationId);
+      this.emitStateChange();
+      return ensured;
+    }
+
     const existing = this.engine
       .getConversations()
       .find((c) => c.conversationId === conversationId);
@@ -1319,8 +1732,645 @@ export class SessionController implements SessionService {
     return synth;
   }
 
+  private async ensureSignedInForAction(actionLabel: string): Promise<boolean> {
+    await this.ensureStarted();
+    if (this.isConnected()) {
+      return true;
+    }
+    const choice = await vscode.window.showInformationMessage(
+      `CheeseIM: 执行“${actionLabel}”前请先登录并连接。`,
+      "登录",
+    );
+    if (choice === "登录") {
+      return this.signInInteractive();
+    }
+    return false;
+  }
+
+  async addFriendInteractive(): Promise<boolean> {
+    if (!(await this.ensureSignedInForAction("添加好友"))) {
+      return false;
+    }
+    const rawUserId = await vscode.window.showInputBox({
+      title: "CheeseIM: 添加好友",
+      prompt: "请输入对方的用户 ID 或手机号",
+      placeHolder: "例如 13800000002",
+      ignoreFocusOut: true,
+      validateInput: (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) {
+          return "对方用户 ID 不能为空";
+        }
+        if (this.activeUserId && trimmed === this.activeUserId) {
+          return "不能添加自己为好友";
+        }
+        return null;
+      },
+    });
+    if (rawUserId === undefined) {
+      return false;
+    }
+    const targetUserId = rawUserId.trim();
+    const roster = await this.refreshRoster().catch(() => this.getRoster());
+    if (roster.friends.some((f) => f.userId === targetUserId)) {
+      void vscode.window.showInformationMessage(
+        `CheeseIM: ${targetUserId} 已经是你的好友，可直接发起单聊。`,
+      );
+      return false;
+    }
+    const pendingIncoming = roster.incomingRequests.find(
+      (r) =>
+        r.fromUserId === targetUserId &&
+        r.status === FriendRequestStatus.PENDING,
+    );
+    if (pendingIncoming) {
+      const choice = await vscode.window.showInformationMessage(
+        `CheeseIM: ${targetUserId} 已向你发送过好友申请，是否直接同意？`,
+        "立即同意",
+      );
+      if (choice === "立即同意") {
+        try {
+          await this.acceptFriendRequest(targetUserId);
+          void vscode.window.showInformationMessage(
+            `CheeseIM: 已同意 ${targetUserId} 的好友申请。`,
+          );
+          return true;
+        } catch (err) {
+          void vscode.window.showErrorMessage(
+            `CheeseIM: 同意好友申请失败 — ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      return false;
+    }
+
+    const defaultGreeting = this.activeDisplayName
+      ? `你好，我是 ${this.activeDisplayName}`
+      : "你好，请求添加你为好友";
+    const rawMessage = await vscode.window.showInputBox({
+      title: `CheeseIM: 向 ${targetUserId} 发送好友申请`,
+      prompt: "验证附言（可选，直接回车跳过）",
+      value: defaultGreeting,
+      ignoreFocusOut: true,
+    });
+    if (rawMessage === undefined) {
+      return false;
+    }
+
+    try {
+      await this.sendFriendRequest(targetUserId, rawMessage);
+      void vscode.window.showInformationMessage(
+        `CheeseIM: 已向 ${targetUserId} 发送好友申请。`,
+      );
+      return true;
+    } catch (err) {
+      const isInvalidParam =
+        err instanceof HttpApiError && (err.code === 1001 || err.status === 400);
+      const detail = isInvalidParam
+        ? "对方可能已是你的好友、已向你发送待处理申请，或用户 ID 无效（可切到「通讯录」查看）"
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      void vscode.window.showErrorMessage(`CheeseIM: 发送好友申请失败 — ${detail}`);
+      return false;
+    }
+  }
+
+  async createGroupInteractive(): Promise<GroupDetailRecord | null> {
+    if (!(await this.ensureSignedInForAction("创建群聊"))) {
+      return null;
+    }
+    await this.refreshRoster().catch(() => {});
+
+    const rawName = await vscode.window.showInputBox({
+      title: "CheeseIM: 创建群聊（第 1 步）",
+      prompt: "请输入群聊名称",
+      placeHolder: "例如 后端研发群",
+      ignoreFocusOut: true,
+      validateInput: (value) => {
+        const trimmed = value.trim();
+        if (!trimmed) {
+          return "群聊名称不能为空";
+        }
+        if (trimmed.length > 64) {
+          return "群聊名称不能超过 64 个字符";
+        }
+        return null;
+      },
+    });
+    if (rawName === undefined) {
+      return null;
+    }
+    const groupName = rawName.trim();
+
+    const selectedMemberIds: string[] = [];
+    const friends = this.roster.friends.filter(
+      (f) => f.userId && f.userId !== this.activeUserId,
+    );
+
+    if (friends.length > 0) {
+      interface FriendPickItem extends vscode.QuickPickItem {
+        userId: string;
+      }
+      const friendItems: FriendPickItem[] = friends.map((f) => ({
+        label: f.displayName || f.userId,
+        description: f.displayName && f.displayName !== f.userId ? f.userId : undefined,
+        userId: f.userId,
+      }));
+      const picked = await vscode.window.showQuickPick<FriendPickItem>(friendItems, {
+        title: `CheeseIM: 创建群聊「${groupName}」（第 2 步：选择好友成员）`,
+        placeHolder: "可多选好友加入群聊，也可不选直接回车跳过",
+        canPickMany: true,
+        matchOnDescription: true,
+        ignoreFocusOut: true,
+      });
+      if (picked === undefined) {
+        return null;
+      }
+      for (const item of picked) {
+        selectedMemberIds.push(item.userId);
+      }
+    }
+
+    const extraPrompt =
+      friends.length > 0
+        ? "补充邀请其他成员 ID（可选，多个用英文逗号分隔，直接回车跳过）"
+        : "当前暂无好友，可输入初始成员 ID（可选，多个用英文逗号分隔，直接回车创建仅含自己的群）";
+    const rawExtra = await vscode.window.showInputBox({
+      title: `CheeseIM: 创建群聊「${groupName}」（补充成员）`,
+      prompt: extraPrompt,
+      placeHolder: "例如 13800000002, 13800000003",
+      ignoreFocusOut: true,
+    });
+    if (rawExtra === undefined) {
+      return null;
+    }
+
+    const extraIds = rawExtra
+      .split(/[,，\s]+/)
+      .map((id: string) => id.trim())
+      .filter(Boolean);
+    const memberUserIds = Array.from(
+      new Set([...selectedMemberIds, ...extraIds].filter((id) => id !== this.activeUserId)),
+    );
+
+    try {
+      const created = await this.createGroup(groupName, memberUserIds);
+      void vscode.window.showInformationMessage(
+        `CheeseIM: 已创建群聊「${created.groupName || groupName}」。`,
+      );
+      return created;
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `CheeseIM: 创建群聊失败 — ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    }
+  }
+
+  async manageFriendRequestsInteractive(): Promise<void> {
+    if (!(await this.ensureSignedInForAction("处理好友申请"))) {
+      return;
+    }
+    const roster = await this.refreshRoster().catch(() => this.getRoster());
+    const pendingIncoming = roster.incomingRequests.filter(
+      (r) => r.status === FriendRequestStatus.PENDING,
+    );
+    const pendingOutgoing = roster.outgoingRequests.filter(
+      (r) => r.status === FriendRequestStatus.PENDING,
+    );
+
+    if (pendingIncoming.length === 0 && pendingOutgoing.length === 0) {
+      void vscode.window.showInformationMessage("CheeseIM: 当前暂无待处理的好友申请。");
+      return;
+    }
+
+    interface RequestPickItem extends vscode.QuickPickItem {
+      direction: "incoming" | "outgoing";
+      friendUserId: string;
+    }
+    const items: RequestPickItem[] = [
+      ...pendingIncoming.map((r) => ({
+        label: `收到申请 · ${r.fromUserId}`,
+        description: "待处理",
+        detail: r.requestMessage || "无附言",
+        direction: "incoming" as const,
+        friendUserId: r.fromUserId,
+      })),
+      ...pendingOutgoing.map((r) => ({
+        label: `发出申请 · ${r.toUserId}`,
+        description: "等待对方确认",
+        detail: r.requestMessage || "无附言",
+        direction: "outgoing" as const,
+        friendUserId: r.toUserId,
+      })),
+    ];
+
+    const selected = await vscode.window.showQuickPick(items, {
+      title: "CheeseIM: 处理好友申请",
+      placeHolder: "选择要处理的好友申请",
+      matchOnDescription: true,
+      matchOnDetail: true,
+      ignoreFocusOut: true,
+    });
+    if (!selected) {
+      return;
+    }
+
+    try {
+      if (selected.direction === "incoming") {
+        const action = await vscode.window.showQuickPick(
+          [
+            { label: "同意好友申请", action: "accept" as const },
+            { label: "拒绝好友申请", action: "reject" as const },
+          ],
+          {
+            title: `处理来自 ${selected.friendUserId} 的好友申请`,
+            placeHolder: "选择操作",
+            ignoreFocusOut: true,
+          },
+        );
+        if (!action) return;
+        if (action.action === "accept") {
+          await this.acceptFriendRequest(selected.friendUserId);
+          void vscode.window.showInformationMessage(
+            `CheeseIM: 已同意 ${selected.friendUserId} 的好友申请。`,
+          );
+        } else {
+          await this.rejectFriendRequest(selected.friendUserId);
+          void vscode.window.showInformationMessage(
+            `CheeseIM: 已拒绝 ${selected.friendUserId} 的好友申请。`,
+          );
+        }
+      } else {
+        const action = await vscode.window.showQuickPick(
+          [{ label: "撤回此好友申请", action: "cancel" as const }],
+          {
+            title: `管理发给 ${selected.friendUserId} 的好友申请`,
+            placeHolder: "选择操作",
+            ignoreFocusOut: true,
+          },
+        );
+        if (!action) return;
+        await this.cancelFriendRequest(selected.friendUserId);
+        void vscode.window.showInformationMessage(
+          `CheeseIM: 已撤回发给 ${selected.friendUserId} 的好友申请。`,
+        );
+      }
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `CheeseIM: 处理好友申请失败 — ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async startDirectChatInteractive(): Promise<{ conversationId: string; title: string } | null> {
+    if (!(await this.ensureSignedInForAction("发起单聊"))) {
+      return null;
+    }
+    const roster = await this.refreshRoster().catch(() => this.getRoster());
+
+    interface DirectPickItem extends vscode.QuickPickItem {
+      manual?: boolean;
+      userId?: string;
+      displayName?: string;
+    }
+    const items: DirectPickItem[] = [
+      ...roster.friends.map((f) => ({
+        label: f.displayName || f.userId,
+        description: f.displayName && f.displayName !== f.userId ? f.userId : "好友",
+        userId: f.userId,
+        displayName: f.displayName || f.userId,
+      })),
+      {
+        label: "$(person-add) 输入其他用户 ID / 手机号发起单聊…",
+        description: "直接输入对方 ID",
+        manual: true,
+      },
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+      title: "CheeseIM: 发起单聊",
+      placeHolder: "选择好友或输入对方用户 ID",
+      matchOnDescription: true,
+      ignoreFocusOut: true,
+    });
+    if (!picked) {
+      return null;
+    }
+
+    let targetUserId = picked.userId;
+    let title = picked.displayName;
+
+    if (picked.manual || !targetUserId) {
+      const rawId = await vscode.window.showInputBox({
+        title: "CheeseIM: 输入单聊对象",
+        prompt: "请输入对方的用户 ID 或手机号",
+        placeHolder: "例如 13800000002",
+        ignoreFocusOut: true,
+        validateInput: (value) => {
+          const trimmed = value.trim();
+          if (!trimmed) return "对方用户 ID 不能为空";
+          if (this.activeUserId && trimmed === this.activeUserId) {
+            return "不能与自己发起单聊";
+          }
+          return null;
+        },
+      });
+      if (rawId === undefined) {
+        return null;
+      }
+      targetUserId = rawId.trim();
+      title = targetUserId;
+    }
+
+    const ensured = this.ensureDirectConversation(targetUserId, title);
+    if (!ensured) {
+      return null;
+    }
+    return { conversationId: ensured.conversationId, title: ensured.title };
+  }
+
   setActiveReadConversation(conversationId: string): void {
     this.activeReadConvId = conversationId;
+  }
+
+  private requireConnectedHttp(): {
+    engine: CheeseSyncEngine;
+    token: string;
+  } {
+    if (!this.isConnected() || !this.engine || !this.activeToken) {
+      throw new Error("当前未连接到服务端");
+    }
+    return { engine: this.engine, token: this.activeToken };
+  }
+
+  async revokeMessage(conversationId: string, serverMsgId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    const target = this.getMessages(conversationId).find(m => m.serverMsgId === serverMsgId);
+    if (!target || target.revoked || target.senderId !== this.activeUserId) {
+      throw new Error("只能撤回当前会话中自己发送的有效消息");
+    }
+    await engine.http.revokeMessageHttp(token, conversationId, serverMsgId);
+    if (engine === this.engine) await engine.syncConversationMutations(conversationId);
+  }
+
+  private async resolveAvatar(ref: string): Promise<void> {
+    if (this.avatar?.ref === ref) return this.avatar.pending;
+    const avatar: NonNullable<typeof this.avatar> = { ref };
+    this.avatar = avatar;
+    if (!ref.startsWith("media:")) return;
+    avatar.pending = this.fetchAttachmentBytes(ref.slice(6), "original", MAX_AVATAR_BYTES)
+      .then(({ bytes, mimeType }) => {
+        if (this.avatar === avatar && /^image\/(png|jpeg|gif|webp)$/i.test(mimeType)) {
+          avatar.dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`;
+          this.emitStateChange();
+        }
+      })
+      .catch(() => {
+        if (this.avatar === avatar) this.avatar = undefined;
+      });
+    return avatar.pending;
+  }
+
+  getAvatarDataUrl(): string | undefined {
+    return this.authConfirmed ? this.avatar?.dataUrl : undefined;
+  }
+
+  async getMyProfile() {
+    const { engine, token } = this.requireConnectedHttp();
+    const profile = await engine.http.getMyProfile(token);
+    if (engine === this.engine) await this.resolveAvatar(profile.avatarUrl);
+    return profile;
+  }
+
+  async updateMyProfile(patch: { nickname?: string; avatarUrl?: string }) {
+    const { engine, token } = this.requireConnectedHttp();
+    const profile = await engine.http.updateMyProfile(token, patch);
+    if (engine === this.engine) {
+      void this.resolveAvatar(profile.avatarUrl);
+      engine.updateSelfProfile(profile.nickname, profile.avatarUrl);
+      this.activeDisplayName = profile.nickname || this.activeUserId;
+      this.emitStateChange();
+    }
+    return profile;
+  }
+
+  async uploadAvatarFile(filePath: string) {
+    const { engine, token } = this.requireConnectedHttp();
+    const mimeType = inferMimeFromFileName(filePath);
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile() || stat.size < 1 || stat.size > MAX_AVATAR_BYTES ||
+        !/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) {
+      throw new Error("请选择 5 MB 以内的 PNG、JPEG、GIF 或 WebP 图片");
+    }
+    const bytes = await fs.readFile(filePath);
+    if (bytes.length > MAX_AVATAR_BYTES) throw new Error("头像超过 5 MB");
+    const file = Object.assign(new Blob([bytes], { type: mimeType }), { name: path.basename(filePath) });
+    const completed = await engine.http.uploadMediaFile(token, file, "AVATAR");
+    if (!completed.media?.mediaId) throw new Error("头像上传未返回媒体标识");
+    return { avatarUrl: `media:${completed.media.mediaId}` };
+  }
+
+  async getUserSettings() {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.getUserSettings(token);
+  }
+
+  async updateUserSettings(receiveOpt: number): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.updateUserSettings(token, receiveOpt);
+  }
+
+  async listOnlineDevices() {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.listOnlineDevices(token);
+  }
+
+  async kickoffDevice(deviceId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    const current = engine.getDiagnostics().deviceId === deviceId;
+    await engine.http.kickoffDevice(token, deviceId);
+    if (current && engine === this.engine) {
+      await this.resetSessionState("signed_out", undefined, false, true);
+    }
+  }
+
+  async kickoffAllDevices(): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.kickoffAll(token, engine.getDiagnostics().userId);
+    if (engine === this.engine) {
+      await this.resetSessionState("signed_out", undefined, false, true);
+    }
+  }
+
+  getDiagnostics() {
+    return this.getEngine()?.getDiagnostics() ?? null;
+  }
+
+  async updateConversationSettings(
+    conversationId: string,
+    patch: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 },
+  ): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    const conv = this.getConversations().find(
+      (c) => c.conversationId === conversationId,
+    );
+    const isGroup = conversationId.startsWith("g:");
+    const conversationType = conv?.conversationType ?? (isGroup ? 2 : 1);
+    const targetId =
+      conv?.targetId ??
+      (isGroup
+        ? conversationId.slice(2)
+        : conversationId
+            .slice(2)
+            .split(":")
+            .find((part) => part && part !== this.activeUserId) ?? "");
+    await engine.http.setConversationSettings(token, {
+      conversationId,
+      conversationType,
+      targetId,
+      pinned: patch.pinned,
+      recvMsgOpt: patch.recvMsgOpt,
+    });
+    if (conv) {
+      if (patch.pinned !== undefined) {
+        conv.pinned = patch.pinned;
+      }
+      if (patch.recvMsgOpt !== undefined) {
+        conv.receiveOpt = patch.recvMsgOpt;
+      }
+    }
+    const synthGroup = this.syntheticGroups.get(conversationId);
+    if (synthGroup) {
+      this.syntheticGroups.set(conversationId, {
+        ...synthGroup,
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        ...(patch.recvMsgOpt !== undefined ? { receiveOpt: patch.recvMsgOpt } : {}),
+      });
+    }
+    const synthDirect = this.syntheticDirects.get(conversationId);
+    if (synthDirect) {
+      this.syntheticDirects.set(conversationId, {
+        ...synthDirect,
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        ...(patch.recvMsgOpt !== undefined ? { receiveOpt: patch.recvMsgOpt } : {}),
+      });
+    }
+    if (typeof engine.bootstrapHttp === "function") {
+      await engine.bootstrapHttp().catch(() => {});
+    }
+    this.emitStateChange();
+  }
+
+  async deleteConversation(conversationId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.deleteConversation(token, conversationId);
+    this.syntheticGroups.delete(conversationId);
+    this.syntheticDirects.delete(conversationId);
+    if (typeof engine.bootstrapHttp === "function") {
+      await engine.bootstrapHttp().catch(() => {});
+    }
+    this.emitStateChange();
+  }
+
+  async getGroupDetail(groupId: string): Promise<GroupDetailRecord> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.getGroupDetail(token, groupId);
+  }
+
+  async listGroupMembers(groupId: string): Promise<GroupMemberRecord[]> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.listGroupMembers(token, groupId);
+  }
+
+  async updateGroupInfo(
+    groupId: string,
+    patch: { groupName?: string; notification?: string; introduction?: string },
+  ): Promise<GroupDetailRecord> {
+    const { engine, token } = this.requireConnectedHttp();
+    const updated = await engine.http.updateGroupInfo(token, groupId, patch);
+    await this.refreshRoster().catch(() => {});
+    this.emitStateChange();
+    return updated;
+  }
+
+  async inviteGroupMembers(groupId: string, userIds: string[]): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.inviteGroupMembers(token, groupId, userIds);
+    this.emitStateChange();
+  }
+
+  async removeGroupMembers(groupId: string, userIds: string[]): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.removeGroupMembers(token, groupId, userIds);
+    this.emitStateChange();
+  }
+
+  async updateGroupMemberRole(
+    groupId: string,
+    userId: string,
+    roleLevel: number,
+  ): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.updateGroupMemberRole(token, groupId, userId, roleLevel);
+    this.emitStateChange();
+  }
+
+  async muteGroupMember(
+    groupId: string,
+    userId: string,
+    muteSeconds: number,
+  ): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.muteGroupMember(token, groupId, userId, muteSeconds);
+    this.emitStateChange();
+  }
+
+  async updateMyGroupNickname(groupId: string, nickname: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.updateMyGroupNickname(token, groupId, nickname);
+    this.emitStateChange();
+  }
+
+  async leaveGroup(groupId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.leaveGroup(token, groupId);
+    this.syntheticGroups.delete(buildGroupConversationId(groupId));
+    await this.refreshRoster().catch(() => {});
+    if (typeof engine.bootstrapHttp === "function") {
+      await engine.bootstrapHttp().catch(() => {});
+    }
+    this.emitStateChange();
+  }
+
+  async dismissGroup(groupId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.dismissGroup(token, groupId);
+    this.syntheticGroups.delete(buildGroupConversationId(groupId));
+    this.emitGroupDismissed(groupId);
+    await this.refreshRoster().catch(() => {});
+    if (typeof engine.bootstrapHttp === "function") {
+      await engine.bootstrapHttp().catch(() => {});
+    }
+    this.emitStateChange();
+  }
+
+  async listBlacklist(): Promise<string[]> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.listBlacklist(token);
+  }
+
+  async blockUser(targetUserId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.blockUser(token, targetUserId);
+    this.emitStateChange();
+  }
+
+  async unblockUser(targetUserId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.unblockUser(token, targetUserId);
+    this.emitStateChange();
   }
 
   async markReadUpTo(conversationId: string, renderedMaxSeq: number): Promise<void> {
@@ -1364,6 +2414,13 @@ export class SessionController implements SessionService {
     });
   }
 
+  onRosterChange(listener: () => void): vscode.Disposable {
+    this.rosterListeners.add(listener);
+    return new vscode.Disposable(() => {
+      this.rosterListeners.delete(listener);
+    });
+  }
+
   onMessagesChange(listener: (conversationId: string) => void): vscode.Disposable {
     this.messageListeners.add(listener);
     return new vscode.Disposable(() => {
@@ -1384,6 +2441,7 @@ export class SessionController implements SessionService {
     const prevEngine = this.engine;
     this.epoch += 1;
     this.engine = null;
+    this.avatar = undefined;
     this.authConfirmed = false;
     this.activeReadConvId = "";
     this.startupPromise = null;
@@ -1394,6 +2452,7 @@ export class SessionController implements SessionService {
     this.disposables.length = 0;
 
     this.stateListeners.clear();
+    this.rosterListeners.clear();
     this.messageListeners.clear();
     this.groupDismissedListeners.clear();
 

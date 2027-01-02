@@ -614,6 +614,8 @@ export function createVscodeHarness(initialConfig: Record<string, unknown> = {})
     })),
     showInputBox: vi.fn(),
     showQuickPick: vi.fn(),
+    showOpenDialog: vi.fn(),
+    showSaveDialog: vi.fn(),
     showInformationMessage: vi.fn(),
     showWarningMessage: vi.fn(),
     showErrorMessage: vi.fn(),

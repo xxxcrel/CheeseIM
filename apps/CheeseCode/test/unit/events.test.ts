@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { WebviewBridge } from "../../src/webview/vscodeApi";
 import {
   MAX_DRAFT_CHARS,
   MAX_EVENT_PAYLOAD_BYTES,
@@ -27,6 +28,31 @@ describe("events protocol v1", () => {
           ...baseEnv,
           type: "open",
           payload: { conversationId: "g_1001" },
+        },
+        {
+          ...baseEnv,
+          type: "openDirect",
+          payload: { targetUserId: "u2", title: "Bob" },
+        },
+        {
+          ...baseEnv,
+          type: "openGroup",
+          payload: { groupId: "g100", groupName: "研发群" },
+        },
+        {
+          ...baseEnv,
+          type: "friendRequestAction",
+          payload: { action: "accept", friendUserId: "u2" },
+        },
+        {
+          ...baseEnv,
+          type: "friendRequestAction",
+          payload: { action: "reject", friendUserId: "u3" },
+        },
+        {
+          ...baseEnv,
+          type: "friendRequestAction",
+          payload: { action: "cancel", friendUserId: "u4" },
         },
         {
           ...baseEnv,
@@ -75,13 +101,63 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "loadAttachmentMedia",
+          payload: { localId: "loc-att-1", serverMsgId: "srv-att-1", variant: "thumbnail" },
+        },
+        {
+          ...baseEnv,
+          type: "downloadAttachment",
+          payload: { localId: "loc-att-1" },
+        },
+        {
+          ...baseEnv,
+          type: "uiAction",
+          payload: { action: "sendAttachment" },
+        },
+        {
+          ...baseEnv,
           type: "uiAction",
           payload: { action: "openSideChat" },
         },
         {
           ...baseEnv,
+          type: "uiAction",
+          payload: { action: "addFriend" },
+        },
+        {
+          ...baseEnv,
+          type: "uiAction",
+          payload: { action: "createGroup" },
+        },
+        {
+          ...baseEnv,
+          type: "uiAction",
+          payload: { action: "refreshRoster" },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
+        },
+        {
+          ...baseEnv,
+          type: "loadConversationDetail",
+          payload: {},
+        },
+        {
+          ...baseEnv,
+          type: "updateConversationPref",
+          payload: { pinned: true, recvMsgOpt: 1 },
+        },
+        {
+          ...baseEnv,
+          type: "conversationAction",
+          payload: { action: "toggleProjectBind" },
+        },
+        {
+          ...baseEnv,
+          type: "groupMemberAction",
+          payload: { action: "setAdmin", userId: "u2" },
         },
       ];
 
@@ -92,6 +168,50 @@ describe("events protocol v1", () => {
     });
   });
 
+  it("routes chat and settings actions with the active account epoch and panel binding", () => {
+    const posted: unknown[] = [];
+    const bridge = new WebviewBridge({ postMessage: message => posted.push(message) });
+    const settings = {
+      sendKey: "mod+enter",
+      density: "compact",
+      receiveOpt: 1,
+      devices: [],
+      diagnostics: [{ label: "连接状态", value: "已连接" }],
+      loading: false,
+    };
+    expect(bridge.handleRawMessage({
+      v: PROTOCOL_VERSION, epoch: 3, binding: 4, revision: 1,
+      type: "settingsState", payload: settings,
+    })).not.toBeNull();
+    bridge.sendText(2, { serverMsgId: "s1", preview: "原文" });
+    bridge.copyText("原文");
+    bridge.revokeMessage("g:42", "s1");
+    bridge.loadSettingsState();
+    bridge.updateProfile({ nickname: "奶酪" });
+    bridge.updateSettings({ sendKey: "mod+enter", density: "compact", receiveOpt: 1 });
+    bridge.deviceAction("kickoff", "other-device");
+    bridge.uiAction("reconnect");
+    expect(posted).toHaveLength(8);
+    for (const message of posted) {
+      expect(message).toMatchObject({ epoch: 3, binding: 4 });
+      expect(parseWebviewToHostMessage(message).ok).toBe(true);
+    }
+    expect(bridge.handleRawMessage({
+      v: PROTOCOL_VERSION, epoch: 2, binding: 4, revision: 9,
+      type: "settingsState", payload: settings,
+    })).toBeNull();
+  });
+
+  it.each([
+    ["deviceAction", { action: "kickoff" }],
+    ["deviceAction", { action: "kickoffAll", deviceId: "single-device" }],
+    ["sendText", { draftVersion: 1, replyTo: { serverMsgId: "", preview: "" } }],
+    ["updateSettings", { density: "invalid" }],
+    ["updateSettings", { receiveOpt: 3 }],
+  ])("rejects invalid %s parameters", (type, payload) => {
+    expect(parseWebviewToHostMessage({ ...baseEnv, type, payload }).ok).toBe(false);
+  });
+
   describe("parseWebviewToHostMessage rejects invalid/spoofed inputs", () => {
     it("rejects confirmSend event type", () => {
       const res = parseWebviewToHostMessage({
@@ -100,6 +220,72 @@ describe("events protocol v1", () => {
         payload: { previewId: "p1" },
       });
       expect(res.ok).toBe(false);
+    });
+
+    it("rejects invalid friendRequestAction and extra keys on openDirect/openGroup", () => {
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "friendRequestAction",
+          payload: { action: "deleteAll", friendUserId: "u2" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "openDirect",
+          payload: { targetUserId: "u2", extra: "bad" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "openGroup",
+          payload: { groupId: "", groupName: "bad" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "loadAttachmentMedia",
+          payload: { localId: "l1", url: "https://evil.example/a.png" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "downloadAttachment",
+          payload: { localId: "l1", attachmentId: "spoofed" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "loadConversationDetail",
+          payload: { conversationId: "g:spoofed" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "updateConversationPref",
+          payload: { recvMsgOpt: 9 },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "conversationAction",
+          payload: { action: "dropDatabase" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "groupMemberAction",
+          payload: { action: "mute", userId: "" },
+        }).ok,
+      ).toBe(false);
     });
 
     it("rejects spoofed targetConversationId or text on sendText", () => {
@@ -258,6 +444,96 @@ describe("events protocol v1", () => {
             code: "OFFLINE",
             message: "当前离线",
             actions: ["retry", "dismiss"],
+          },
+        }).ok,
+      ).toBe(true);
+
+      expect(
+        parseHostToWebviewMessage({
+          ...env,
+          type: "roster",
+          payload: {
+            friends: [{ userId: "u2", displayName: "Bob", pinned: false }],
+            incomingRequests: [
+              {
+                fromUserId: "u3",
+                toUserId: "u1",
+                requestMessage: "hi",
+                status: 0,
+                createTime: 1000,
+              },
+            ],
+            outgoingRequests: [
+              {
+                fromUserId: "u1",
+                toUserId: "u4",
+                requestMessage: "hello",
+                status: -1,
+                createTime: 2000,
+              },
+            ],
+            groups: [{ groupId: "g1", groupName: "研发群" }],
+            loading: false,
+          },
+        }).ok,
+      ).toBe(true);
+
+      expect(
+        parseHostToWebviewMessage({
+          ...env,
+          type: "attachmentMedia",
+          payload: {
+            localId: "loc-1",
+            attachmentId: "med_123",
+            mimeType: "audio/webm",
+            dataUrl: "data:audio/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYECGFOAZwH/////////",
+          },
+        }).ok,
+      ).toBe(true);
+
+      expect(
+        parseHostToWebviewMessage({
+          ...env,
+          type: "attachmentMedia",
+          payload: {
+            localId: "loc-1",
+            attachmentId: "med_123",
+            mimeType: "text/html",
+            dataUrl: "data:text/html;base64,PHNjcmlwdD4=",
+          },
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        parseHostToWebviewMessage({
+          ...env,
+          type: "conversationDetail",
+          payload: {
+            conversationId: "g:grp-1",
+            kind: "group",
+            targetId: "grp-1",
+            title: "研发群",
+            pinned: true,
+            receiveOpt: 1,
+            maxSeq: 100,
+            readSeq: 95,
+            peerDeliveredSeq: 98,
+            peerReadSeq: 95,
+            isProjectGroup: true,
+            isDefaultProjectGroup: false,
+            groupDetail: {
+              groupId: "grp-1",
+              groupName: "研发群",
+              notification: "每周五发版",
+              memberCount: 2,
+              myRoleLevel: 2,
+              ownerUserId: "user-a",
+            },
+            members: [
+              { userId: "user-a", displayName: "Alice", roleLevel: 2, muted: false },
+              { userId: "user-b", displayName: "Bob", roleLevel: 1, muted: false },
+            ],
+            loading: false,
           },
         }).ok,
       ).toBe(true);

@@ -99,7 +99,7 @@ export const WALLPAPER_PRESETS: WallpaperPreset[] = [
     label: "曜石光束",
     subtitle: "柔和顶光呼吸",
     previewCss:
-      "radial-gradient(ellipse 80% 65% at 50% -10%, rgba(147, 197, 253, 0.55), transparent 70%), linear-gradient(180deg, #0b0f19 0%, #050608 100%)",
+      "radial-gradient(ellipse 80% 65% at 50% -10%, rgba(245, 184, 0, 0.45), transparent 70%), linear-gradient(180deg, #14120c 0%, #060607 100%)",
     isDarkSurface: true,
   },
   {
@@ -117,7 +117,7 @@ export const WALLPAPER_PRESETS: WallpaperPreset[] = [
     label: "精密点阵",
     subtitle: "工程网格与呼吸顶光",
     previewCss:
-      "radial-gradient(ellipse 75% 55% at 50% 0%, rgba(99, 134, 246, 0.32), transparent 70%), radial-gradient(rgba(255,255,255,0.16) 1px, transparent 1px) 0 0 / 12px 12px, #090b10",
+      "radial-gradient(ellipse 75% 55% at 50% 0%, rgba(245, 184, 0, 0.30), transparent 70%), radial-gradient(rgba(255,255,255,0.16) 1px, transparent 1px) 0 0 / 12px 12px, #09090b",
     isDarkSurface: true,
   },
 

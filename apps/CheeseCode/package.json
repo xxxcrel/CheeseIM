@@ -2,7 +2,7 @@
   "name": "cheeseim-vscode",
   "displayName": "CheeseIM",
   "description": "CheeseIM for VS Code — 研发协作聊天、代码片段分享、只读版本定位与脱敏日志分享",
-  "version": "0.1.0",
+  "version": "0.2.9",
   "publisher": "cheeseim",
   "private": true,
   "type": "module",
@@ -28,10 +28,15 @@
   "activationEvents": [
     "onView:cheeseim.conversations",
     "onView:cheeseim.sideChat",
+    "onCommand:cheeseim.openSettings",
     "onCommand:cheeseim.signIn",
     "onCommand:cheeseim.signOut",
     "onCommand:cheeseim.switchConversation",
     "onCommand:cheeseim.openSideChat",
+    "onCommand:cheeseim.addFriend",
+    "onCommand:cheeseim.createGroup",
+    "onCommand:cheeseim.manageFriendRequests",
+    "onCommand:cheeseim.startDirectChat",
     "onCommand:cheeseim.manageProjectGroups",
     "onCommand:cheeseim.shareSelection",
     "onCommand:cheeseim.shareCommit",
@@ -63,6 +68,11 @@
     },
     "commands": [
       {
+        "command": "cheeseim.openSettings",
+        "title": "CheeseIM: 个人设置",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "cheeseim.signIn",
         "title": "CheeseIM: 登录",
         "icon": "$(sign-in)"
@@ -81,6 +91,26 @@
         "command": "cheeseim.openSideChat",
         "title": "CheeseIM: 打开侧栏聊天",
         "icon": "$(layout-sidebar-right)"
+      },
+      {
+        "command": "cheeseim.addFriend",
+        "title": "CheeseIM: 添加好友",
+        "icon": "$(person-add)"
+      },
+      {
+        "command": "cheeseim.createGroup",
+        "title": "CheeseIM: 创建群聊",
+        "icon": "$(organization)"
+      },
+      {
+        "command": "cheeseim.manageFriendRequests",
+        "title": "CheeseIM: 处理好友申请",
+        "icon": "$(bell)"
+      },
+      {
+        "command": "cheeseim.startDirectChat",
+        "title": "CheeseIM: 发起单聊",
+        "icon": "$(comment)"
       },
       {
         "command": "cheeseim.manageProjectGroups",
@@ -117,29 +147,49 @@
       ],
       "view/title": [
         {
-          "command": "cheeseim.switchConversation",
+          "command": "cheeseim.addFriend",
           "when": "view == cheeseim.conversations",
           "group": "navigation@1"
         },
         {
-          "command": "cheeseim.openSideChat",
+          "command": "cheeseim.createGroup",
           "when": "view == cheeseim.conversations",
           "group": "navigation@2"
         },
         {
-          "command": "cheeseim.manageProjectGroups",
+          "command": "cheeseim.switchConversation",
           "when": "view == cheeseim.conversations",
           "group": "navigation@3"
         },
         {
+          "command": "cheeseim.openSideChat",
+          "when": "view == cheeseim.conversations",
+          "group": "navigation@4"
+        },
+        {
+          "command": "cheeseim.manageProjectGroups",
+          "when": "view == cheeseim.conversations",
+          "group": "navigation@5"
+        },
+        {
+          "command": "cheeseim.manageFriendRequests",
+          "when": "view == cheeseim.conversations",
+          "group": "1_social@1"
+        },
+        {
+          "command": "cheeseim.startDirectChat",
+          "when": "view == cheeseim.conversations",
+          "group": "1_social@2"
+        },
+        {
           "command": "cheeseim.signIn",
           "when": "view == cheeseim.conversations",
-          "group": "1_auth@1"
+          "group": "2_auth@1"
         },
         {
           "command": "cheeseim.signOut",
           "when": "view == cheeseim.conversations",
-          "group": "1_auth@2"
+          "group": "2_auth@2"
         }
       ],
       "commandPalette": [
@@ -152,6 +202,18 @@
         },
         {
           "command": "cheeseim.signOut"
+        },
+        {
+          "command": "cheeseim.addFriend"
+        },
+        {
+          "command": "cheeseim.createGroup"
+        },
+        {
+          "command": "cheeseim.manageFriendRequests"
+        },
+        {
+          "command": "cheeseim.startDirectChat"
         },
         {
           "command": "cheeseim.switchConversation"
@@ -191,6 +253,20 @@
           "scope": "application",
           "description": "测试阶段手机号模拟登录使用的 S2S 密钥（与 CheeseWeb 默认一致，生产环境应关闭/使用 Token 登录）。"
         },
+        "cheeseim.sendKey": {
+          "type": "string",
+          "enum": ["enter", "mod+enter"],
+          "default": "enter",
+          "scope": "application",
+          "description": "聊天发送快捷键。可选择 Enter 或 Ctrl+Enter（macOS 为 Cmd+Enter）。"
+        },
+        "cheeseim.density": {
+          "type": "string",
+          "enum": ["comfortable", "compact"],
+          "default": "comfortable",
+          "scope": "application",
+          "description": "聊天消息的显示密度。"
+        },
         "cheeseim.maxMessageBytes": {
           "type": "number",
           "default": 16384,
@@ -222,6 +298,7 @@
   },
   "dependencies": {
     "@cheeseim/sdk": "file:../../sdks/ts",
+    "lucide-react": "^1.88.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

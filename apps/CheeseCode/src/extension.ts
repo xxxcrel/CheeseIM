@@ -52,13 +52,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     if (!requireTrustedWorkspace("分享代码选区")) return;
     await share.shareSelectionCommand();
   };
-  const runShareCommit = async () => {
+  const runShareCommit = async (preferredConversationId?: unknown) => {
     if (!requireTrustedWorkspace("分享提交摘要")) return;
-    await share.shareCommitCommand();
+    await share.shareCommitCommand(
+      typeof preferredConversationId === "string"
+        ? preferredConversationId
+        : undefined,
+    );
   };
-  const runShareLog = async () => {
+  const runShareLog = async (preferredConversationId?: unknown) => {
     if (!requireTrustedWorkspace("分享脱敏日志")) return;
-    await share.shareLogCommand();
+    await share.shareLogCommand(
+      typeof preferredConversationId === "string"
+        ? preferredConversationId
+        : undefined,
+    );
   };
 
   const views = new ViewsController({
@@ -88,8 +96,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     ),
   );
 
-  // Register all 8 cheeseim.* commands.
+  // Register all cheeseim.* commands.
   context.subscriptions.push(
+    vscode.commands.registerCommand("cheeseim.openSettings", () => views.openSettingsPanel()),
     vscode.commands.registerCommand("cheeseim.signIn", async () => {
       await session.signInInteractive();
     }),
@@ -101,6 +110,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     }),
     vscode.commands.registerCommand("cheeseim.openSideChat", async () => {
       await views.openSideChatCommand();
+    }),
+    vscode.commands.registerCommand("cheeseim.addFriend", async () => {
+      await session.addFriendInteractive();
+    }),
+    vscode.commands.registerCommand("cheeseim.createGroup", async () => {
+      await views.createGroupCommand();
+    }),
+    vscode.commands.registerCommand("cheeseim.manageFriendRequests", async () => {
+      await session.manageFriendRequestsInteractive();
+    }),
+    vscode.commands.registerCommand("cheeseim.startDirectChat", async () => {
+      await views.startDirectChatCommand();
     }),
     vscode.commands.registerCommand("cheeseim.manageProjectGroups", runManageProjectGroups),
     vscode.commands.registerCommand("cheeseim.shareSelection", runShareSelection),

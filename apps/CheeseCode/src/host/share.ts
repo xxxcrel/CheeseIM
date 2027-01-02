@@ -305,7 +305,9 @@ export class ShareController implements ShareService {
     return true;
   }
 
-  private async pickTargetConversation(): Promise<TargetConversationChoice | null> {
+  private async pickTargetConversation(
+    preferredConversationId?: string,
+  ): Promise<TargetConversationChoice | null> {
     const binding = await this.projects.getBindingForActiveContext();
     const defaultGroupId = binding?.defaultGroupId ?? null;
     const conversations = this.session
@@ -315,19 +317,33 @@ export class ShareController implements ShareService {
     const items: Array<
       vscode.QuickPickItem & {
         choice: TargetConversationChoice;
-        isDefault: boolean;
+        priority: number;
       }
     > = conversations.map((c) => {
       const kind = c.kind === "group" ? "group" : "direct";
+      const isPreferred =
+        Boolean(preferredConversationId) &&
+        c.conversationId === preferredConversationId;
       const isDefault = kind === "group" && defaultGroupId === c.targetId;
       const kindLabel = kind === "group" ? "群聊" : "单聊";
-      return {
-        label: isDefault ? `$(star-full) ${c.title}` : c.title,
-        description: `${kindLabel} · ${c.targetId}`,
-        detail: isDefault
+      const priority = isPreferred ? 2 : isDefault ? 1 : 0;
+      const label = isPreferred
+        ? `$(comment-discussion) ${c.title}`
+        : isDefault
+          ? `$(star-full) ${c.title}`
+          : c.title;
+      const detail = isPreferred
+        ? isDefault
+          ? "当前聊天会话 · 默认项目群"
+          : "当前聊天会话（直接回车发送到这里）"
+        : isDefault
           ? "默认项目群（临时切换不会修改默认设置）"
-          : undefined,
-        isDefault,
+          : undefined;
+      return {
+        label,
+        description: `${kindLabel} · ${c.targetId}`,
+        detail,
+        priority,
         choice: {
           conversationId: c.conversationId,
           kind,
@@ -356,7 +372,7 @@ export class ShareController implements ShareService {
               detail: isDefault
                 ? "默认项目群（临时切换不会修改默认设置）"
                 : "项目绑定群",
-              isDefault,
+              priority: isDefault ? 1 : 0,
               choice: {
                 conversationId: "",
                 kind: "group",
@@ -376,13 +392,15 @@ export class ShareController implements ShareService {
       return null;
     }
 
-    items.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+    items.sort((a, b) => b.priority - a.priority);
 
     const picked = await vscode.window.showQuickPick(items, {
       title: "选择分享目标会话",
-      placeHolder: defaultGroupId
-        ? `已置顶默认项目群 (${defaultGroupId})`
-        : "选择要发送到的群聊或单聊",
+      placeHolder: preferredConversationId
+        ? "已置顶当前聊天会话，回车即可发往当前会话"
+        : defaultGroupId
+          ? `已置顶默认项目群 (${defaultGroupId})`
+          : "选择要发送到的群聊或单聊",
     });
     if (!picked) {
       return null;
@@ -692,7 +710,7 @@ export class ShareController implements ShareService {
     await this.confirmAndSendPreview(preview);
   }
 
-  async shareCommitCommand(): Promise<void> {
+  async shareCommitCommand(preferredConversationId?: string): Promise<void> {
     if (!vscode.workspace.isTrusted) {
       void vscode.window.showErrorMessage(
         "当前工作区未受信任，已禁用提交分享。",
@@ -747,7 +765,7 @@ export class ShareController implements ShareService {
       return;
     }
 
-    const target = await this.pickTargetConversation();
+    const target = await this.pickTargetConversation(preferredConversationId);
     if (!target) {
       return;
     }
@@ -788,7 +806,7 @@ export class ShareController implements ShareService {
     await this.confirmAndSendPreview(preview);
   }
 
-  async shareLogCommand(): Promise<void> {
+  async shareLogCommand(preferredConversationId?: string): Promise<void> {
     if (!this.ensureSignedInAndConnected()) {
       return;
     }
@@ -867,7 +885,7 @@ export class ShareController implements ShareService {
       return;
     }
 
-    const target = await this.pickTargetConversation();
+    const target = await this.pickTargetConversation(preferredConversationId);
     if (!target) {
       return;
     }

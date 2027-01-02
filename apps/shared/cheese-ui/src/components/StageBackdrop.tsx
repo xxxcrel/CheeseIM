@@ -55,14 +55,14 @@ function TopBeamCanvas({ effectiveTheme }: { effectiveTheme: "light" | "dark" })
         beamRadius,
       );
       if (isDark) {
-        mainGrad.addColorStop(0, "rgba(186, 214, 255, 0.24)");
-        mainGrad.addColorStop(0.32, "rgba(96, 165, 250, 0.11)");
-        mainGrad.addColorStop(0.68, "rgba(30, 58, 138, 0.04)");
+        mainGrad.addColorStop(0, "rgba(253, 224, 71, 0.18)");
+        mainGrad.addColorStop(0.32, "rgba(245, 184, 0, 0.10)");
+        mainGrad.addColorStop(0.68, "rgba(180, 83, 9, 0.04)");
         mainGrad.addColorStop(1, "rgba(5, 6, 8, 0)");
       } else {
-        mainGrad.addColorStop(0, "rgba(59, 130, 246, 0.22)");
-        mainGrad.addColorStop(0.36, "rgba(148, 163, 184, 0.14)");
-        mainGrad.addColorStop(0.72, "rgba(226, 232, 240, 0.05)");
+        mainGrad.addColorStop(0, "rgba(245, 184, 0, 0.20)");
+        mainGrad.addColorStop(0.36, "rgba(217, 119, 6, 0.10)");
+        mainGrad.addColorStop(0.72, "rgba(245, 238, 220, 0.06)");
         mainGrad.addColorStop(1, "rgba(241, 245, 249, 0)");
       }
       ctx.fillStyle = mainGrad;
@@ -72,12 +72,12 @@ function TopBeamCanvas({ effectiveTheme }: { effectiveTheme: "light" | "dark" })
       const sideY = height * (0.14 + Math.sin(tSec * 0.13) * 0.04);
       const sideGrad = ctx.createRadialGradient(sideX, sideY, 10, sideX, sideY, width * 0.36);
       if (isDark) {
-        sideGrad.addColorStop(0, "rgba(147, 197, 253, 0.13)");
-        sideGrad.addColorStop(0.5, "rgba(56, 189, 248, 0.05)");
+        sideGrad.addColorStop(0, "rgba(254, 240, 138, 0.10)");
+        sideGrad.addColorStop(0.5, "rgba(245, 184, 0, 0.04)");
         sideGrad.addColorStop(1, "rgba(5, 6, 8, 0)");
       } else {
-        sideGrad.addColorStop(0, "rgba(96, 165, 250, 0.14)");
-        sideGrad.addColorStop(0.55, "rgba(186, 230, 253, 0.06)");
+        sideGrad.addColorStop(0, "rgba(245, 184, 0, 0.12)");
+        sideGrad.addColorStop(0.55, "rgba(254, 240, 138, 0.06)");
         sideGrad.addColorStop(1, "rgba(241, 245, 249, 0)");
       }
       ctx.fillStyle = sideGrad;

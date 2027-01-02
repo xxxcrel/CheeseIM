@@ -42,7 +42,7 @@ export function LiquidSegmentedControl<T extends string>({
   orientation = "horizontal",
   fullWidth = false,
   size = "sm",
-  highlightClassName = "bg-white shadow-xs dark:bg-[#2d354c]",
+  highlightClassName = "bg-white shadow-xs dark:bg-[#23232c]",
   className = "",
 }: LiquidSegmentedControlProps<T>) {
   const defaultTrack =
@@ -93,7 +93,7 @@ export function LiquidToggleSwitch({
         label=""
         size={size}
         theme={theme}
-        color={theme === "dark" ? "#5b93ff" : "#1d4ed8"}
+        color={theme === "dark" ? "#f5b800" : "#e5ac00"}
         disabled={disabled}
       />
     </span>
@@ -131,7 +131,7 @@ export function LiquidCheckbox({
         size={size}
         shape="rounded"
         theme={theme}
-        color={theme === "dark" ? "#5b93ff" : "#1d4ed8"}
+        color={theme === "dark" ? "#f5b800" : "#e5ac00"}
         disabled={disabled}
       />
     </span>
@@ -150,11 +150,11 @@ export interface LiquidButtonProps
 }
 
 const VARIANT_GLASS_CLASSES: Record<AdaptiveButtonVariant, string> = {
-  primary: "bg-[#1d4ed8] text-white dark:bg-[#2563eb] dark:text-white",
+  primary: "bg-[#f5b800] text-[#181404] dark:bg-[#f5b800] dark:text-[#181404]",
   secondary:
-    "bg-white text-[#111827] dark:bg-[#1c2130] dark:text-[#f7f8f8]",
+    "bg-white text-[#111827] dark:bg-[#1c1d24] dark:text-[#f7f8f8]",
   subtle:
-    "bg-[#eef1f6] text-[#374151] dark:bg-[#1e2434] dark:text-[#e5e7eb]",
+    "bg-[#eef1f6] text-[#374151] dark:bg-[#1e1f26] dark:text-[#e5e7eb]",
   danger:
     "bg-[#fef2f2] text-[#b91c1c] dark:bg-[#3a1d24] dark:text-[#f87171]",
 };
@@ -277,7 +277,7 @@ export function LiquidButtonGroup({
               : item.active
                 ? tone === "dark"
                   ? "text-white"
-                  : "text-[#1d4ed8] dark:text-[#60a5fa]"
+                  : "text-[#b45309] dark:text-[#fde047]"
                 : ""
           }`}
         >
@@ -374,7 +374,7 @@ export function LiquidInput({
       autoFocus={autoFocus}
       disabled={disabled}
       material="tinted"
-      className={`w-full bg-[#eef1f6] text-[#111827] dark:bg-[#1d2333] dark:text-[#f7f8f8] ${className}`}
+      className={`w-full bg-[#eef1f6] text-[#111827] dark:bg-[#1b1c24] dark:text-[#f7f8f8] ${className}`}
       inputClassName={inputClassName}
     />
   );
@@ -418,7 +418,7 @@ export function LiquidModalDialog({
         optics={{
           dark: {
             tint: 0.84,
-            tintColor: "#141926",
+            tintColor: "#141419",
             borderColor: "#ffffff",
             borderAlpha: 0.22,
           },

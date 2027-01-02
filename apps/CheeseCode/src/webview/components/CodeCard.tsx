@@ -187,7 +187,7 @@ export const CodeCard: React.FC<CodeCardProps> = ({ message, onLocate }) => {
             className="btn-secondary btn-xs"
             onClick={handleLocate}
           >
-            核对提交
+            查看提交
           </button>
         </div>
       </div>

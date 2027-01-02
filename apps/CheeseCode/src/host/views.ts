@@ -1,15 +1,33 @@
 import * as crypto from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as vscode from "vscode";
-import type { ConversationRecord, MessageRecord } from "@cheeseim/sdk";
+import {
+  ContentType,
+  formatMediaPreview,
+  parseAttachmentPayload,
+  type ConversationRecord,
+  type MessageRecord,
+} from "@cheeseim/sdk";
 import {
   PROTOCOL_VERSION,
   parseWebviewToHostMessage,
+  type AttachmentKind,
+  type AttachmentProjection,
+  type ConversationActionKind,
+  type ConversationDetailPayload,
   type ConversationProjection,
+  type GroupDetailProjection,
+  type GroupMemberActionKind,
+  type GroupMemberProjection,
   type HostErrorAction,
   type HostToWebviewMessage,
   type MessageDeliveryState,
   type MessageProjection,
+  type RosterPayload,
   type SessionStatusPayload,
+  type SettingsStatePayload,
   type SharePreviewProjection,
   type ViewKind,
   type WebviewToHostMessage,
@@ -44,6 +62,7 @@ interface ViewState {
   loadingOlder: boolean;
   olderError?: string;
   lastPreview: SharePreviewProjection | null;
+  lastAvatarDataUrl?: string | null;
   postMessage(message: HostToWebviewMessage): PromiseLike<boolean>;
   readonly inFlightRequests: Set<string>;
 }
@@ -56,8 +75,110 @@ export interface ViewsControllerDeps {
   share: ShareService;
   outputChannel: vscode.OutputChannel;
   onManageProjectGroups: () => Promise<void>;
-  onShareCommit: () => Promise<void>;
-  onShareLog: () => Promise<void>;
+  onShareCommit: (preferredConversationId?: string) => Promise<void>;
+  onShareLog: (preferredConversationId?: string) => Promise<void>;
+}
+
+const INLINE_MEDIA_MAX_BYTES = 6 * 1024 * 1024;
+const INLINE_MEDIA_CACHE_LIMIT = 48;
+
+function resolveAttachmentKind(
+  contentType: number,
+  mimeType?: string,
+  fileName?: string,
+): AttachmentKind {
+  if (contentType === ContentType.IMAGE) return "image";
+  if (contentType === ContentType.VOICE) return "voice";
+  if (contentType === ContentType.VIDEO) return "video";
+  if (contentType === ContentType.FILE) return "file";
+  const lowerMime = (mimeType || "").toLowerCase();
+  if (lowerMime.startsWith("image/")) return "image";
+  if (lowerMime.startsWith("audio/")) return "voice";
+  if (lowerMime.startsWith("video/")) return "video";
+  const lowerName = (fileName || "").toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|bmp)$/.test(lowerName)) return "image";
+  if (/\.(mp3|wav|ogg|m4a|amr|aac|webm)$/.test(lowerName)) return "voice";
+  if (/\.(mp4|mov|mkv)$/.test(lowerName)) return "video";
+  return "file";
+}
+
+function toSafeNonNegInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+  return Math.floor(value);
+}
+
+function extractAttachmentProjection(
+  msg: Pick<MessageRecord, "contentType" | "text" | "revoked">,
+): AttachmentProjection | undefined {
+  if (msg.revoked || !msg.text) {
+    return undefined;
+  }
+  let parsed = parseAttachmentPayload(msg.contentType, msg.text);
+  if (!parsed) {
+    const trimmed = msg.text.trim();
+    if (trimmed.startsWith("{") && trimmed.includes('"attachmentId"')) {
+      try {
+        const candidate = JSON.parse(trimmed) as Record<string, unknown>;
+        if (
+          candidate &&
+          typeof candidate.attachmentId === "string" &&
+          candidate.attachmentId.trim()
+        ) {
+          parsed = {
+            attachmentId: candidate.attachmentId.trim(),
+            fileName:
+              typeof candidate.fileName === "string" ? candidate.fileName : undefined,
+            mimeType:
+              typeof candidate.mimeType === "string" ? candidate.mimeType : undefined,
+            fileSize:
+              typeof candidate.fileSize === "number" ? candidate.fileSize : undefined,
+            width: typeof candidate.width === "number" ? candidate.width : undefined,
+            height:
+              typeof candidate.height === "number" ? candidate.height : undefined,
+            durationMs:
+              typeof candidate.durationMs === "number"
+                ? candidate.durationMs
+                : undefined,
+          };
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  if (!parsed) {
+    return undefined;
+  }
+  const kind = resolveAttachmentKind(
+    msg.contentType,
+    parsed.mimeType,
+    parsed.fileName,
+  );
+  const projection: AttachmentProjection = {
+    kind,
+    attachmentId: parsed.attachmentId,
+  };
+  if (parsed.fileName) projection.fileName = parsed.fileName.slice(0, 512);
+  if (parsed.mimeType) projection.mimeType = parsed.mimeType.slice(0, 256);
+  const fileSize = toSafeNonNegInt(parsed.fileSize);
+  if (fileSize !== undefined) projection.fileSize = fileSize;
+  const width = toSafeNonNegInt(parsed.width);
+  if (width !== undefined) projection.width = width;
+  const height = toSafeNonNegInt(parsed.height);
+  if (height !== undefined) projection.height = height;
+  const durationMs = toSafeNonNegInt(parsed.durationMs);
+  if (durationMs !== undefined) projection.durationMs = durationMs;
+  return projection;
+}
+
+function isSafeInlineMime(mimeType: string): boolean {
+  const clean = mimeType.split(";")[0].trim().toLowerCase();
+  if (clean === "image/svg+xml") {
+    return false;
+  }
+  return /^(?:image|audio|video)\/[a-z0-9.+-]+$/i.test(clean);
 }
 
 function mapDeliveryState(state: MessageRecord["deliveryState"]): MessageDeliveryState {
@@ -90,6 +211,7 @@ export function buildWebviewHtml(
   const csp = [
     "default-src 'none'",
     `img-src ${webview.cspSource} data:`,
+    `media-src ${webview.cspSource} data:`,
     `style-src ${webview.cspSource}`,
     `font-src ${webview.cspSource}`,
     `script-src 'nonce-${nonce}'`,
@@ -132,6 +254,10 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
   private conversationsView: vscode.WebviewView | null = null;
   private sideChatView: vscode.WebviewView | null = null;
+  private settingsPanel: vscode.WebviewPanel | null = null;
+  private settingsGeneration = 0;
+  private settingsPhase?: SessionStatusPayload["phase"];
+  private settingsState?: SettingsStatePayload;
   private chatPanel: vscode.WebviewPanel | null = null;
 
   private readonly viewStates = new Map<ViewKind, ViewState>();
@@ -139,6 +265,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
   private readonly drafts = new Map<string, DraftEntry>();
   private readonly draftOwnerByConv = new Map<string, ViewKind>();
+  private readonly inlineMediaCache = new Map<string, { mimeType: string; dataUrl: string }>();
   private lastKnownEpoch: number;
   private activeReadViewKind: ViewKind | null = null;
   private cachedProjectContext: ActiveProjectContext | null = null;
@@ -170,6 +297,13 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       deps.session.onStateChange(() => {
         this.handleSessionStateChanged();
       }),
+      ...(typeof deps.session.onRosterChange === "function"
+        ? [
+            deps.session.onRosterChange(() => {
+              this.handleRosterChanged();
+            }),
+          ]
+        : []),
       deps.session.onMessagesChange((conversationId) => {
         this.handleMessagesChanged(conversationId);
       }),
@@ -177,6 +311,15 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         // Project switch isolation (§1.1 #4): refresh list pinning/grouping ONLY;
         // NEVER switch open chat views, drafts, or send targets.
         void this.refreshProjectContextAndPushList();
+      }),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (!event.affectsConfiguration("cheeseim.sendKey") && !event.affectsConfiguration("cheeseim.density")) return;
+        for (const state of this.viewStates.values()) this.pushSessionStatus(state);
+        const settings = this.viewStates.get("settings");
+        if (settings && this.settingsState) {
+          Object.assign(this.settingsState, this.readPreferences());
+          this.postToView(settings, "settingsState", this.settingsState);
+        }
       }),
       vscode.window.onDidChangeWindowState((state) => {
         this.windowFocused = state.focused;
@@ -268,6 +411,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         if (webviewView.visible) {
           this.pushSessionStatus(s);
           this.pushConversations(s);
+          this.pushRoster(s);
         }
       }),
       webviewView.onDidDispose(() => {
@@ -332,6 +476,89 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     this.viewDisposables.set("sideChat", subs);
 
     void this.deps.session.ensureStarted();
+  }
+
+  /** 在编辑区打开独立的账户与偏好设置。 */
+  openSettingsPanel(): void {
+    if (this.settingsPanel) {
+      this.settingsPanel.reveal(vscode.ViewColumn.One, false);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel("cheeseim.settings", "CheeseIM 设置", vscode.ViewColumn.One, {
+      ...this.getWebviewOptions(),
+      retainContextWhenHidden: true,
+    });
+    this.settingsPanel = panel;
+    const state = this.makeViewState("settings", message => panel.webview.postMessage(message));
+    this.viewStates.set("settings", state);
+    this.viewDisposables.set("settings", [
+      panel.webview.onDidReceiveMessage(raw => { void this.handleIncomingMessage("settings", raw); }),
+      panel.onDidDispose(() => {
+        this.disposeViewSubscriptions("settings");
+        this.settingsPanel = null;
+        this.viewStates.delete("settings");
+        this.settingsState = undefined;
+        this.settingsGeneration++;
+      }),
+    ]);
+    panel.webview.html = buildWebviewHtml(panel.webview, this.deps.extensionUri, "settings");
+    void this.deps.session.ensureStarted();
+  }
+
+  private readPreferences(): Pick<SettingsStatePayload, "sendKey" | "density"> {
+    const config = vscode.workspace.getConfiguration("cheeseim");
+    return {
+      sendKey: config.get<string>("sendKey") === "mod+enter" ? "mod+enter" : "enter",
+      density: config.get<string>("density") === "compact" ? "compact" : "comfortable",
+    };
+  }
+
+  private async loadSettings(state: ViewState, notice?: string): Promise<void> {
+    const session = this.deps.session;
+    const epoch = session.getEpoch();
+    const generation = ++this.settingsGeneration;
+    const snap = session.getSnapshot();
+    const diag = session.getDiagnostics?.();
+    this.settingsPhase = snap.phase;
+    const payload: SettingsStatePayload = {
+      ...this.readPreferences(), userId: snap.userId, displayName: snap.displayName,
+      avatarDataUrl: session.getAvatarDataUrl?.(), deviceId: diag?.deviceId,
+      devices: this.settingsState?.devices ?? [], receiveOpt: this.settingsState?.receiveOpt ?? 0,
+      loading: session.isConnected(), notice,
+      diagnostics: [
+        { label: "连接状态", value: snap.phase },
+        { label: "往返延迟", value: diag?.latencyMs == null ? "—" : `${diag.latencyMs} ms` },
+        { label: "WS 端点", value: snap.endpoints?.wsUrl.split("?")[0] || "未配置", fullWidth: true },
+        { label: "HTTP 端点", value: snap.endpoints?.apiBaseUrl || "未配置", fullWidth: true },
+        { label: "缓存消息", value: String(diag?.cachedMessageCount ?? 0) },
+        { label: "重连次数", value: String(diag?.reconnectAttempts ?? 0) },
+      ],
+    };
+    this.settingsState = payload;
+    this.postToView(state, "settingsState", payload);
+    if (!payload.loading) return;
+    const [profile, prefs, devices] = await Promise.allSettled([
+      session.getMyProfile?.(), session.getUserSettings?.(), session.listOnlineDevices?.(),
+    ]);
+    if (epoch !== session.getEpoch() || generation !== this.settingsGeneration) return;
+    if (profile.status === "fulfilled" && profile.value) {
+      payload.displayName = profile.value.nickname || snap.displayName;
+      payload.avatarDataUrl = session.getAvatarDataUrl?.();
+    }
+    if (prefs.status === "fulfilled" && prefs.value) {
+      const opt = prefs.value.receiveOpt;
+      if (opt === 0 || opt === 1 || opt === 2) payload.receiveOpt = opt;
+    }
+    if (devices.status === "fulfilled" && devices.value) {
+      payload.devices = devices.value.map(({ deviceId, platformName, connectedAt, lastActiveTime, current }) =>
+        ({ deviceId, platformName, connectedAt, lastActiveTime, current }));
+    }
+    const failed = [profile, prefs, devices].flatMap((r, i) =>
+      r.status === "rejected" ? [["个人资料", "消息策略", "在线设备"][i]] : []);
+    if (failed.length) payload.error = `读取${failed.join("、")}失败，请刷新重试`;
+    payload.loading = false;
+    Object.assign(payload, this.readPreferences());
+    this.postToView(state, "settingsState", payload);
   }
 
   private ensureChatPanel(title = "CheeseIM 聊天"): ViewState {
@@ -399,6 +626,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         if (this.chatPanel === panel) {
           this.chatPanel = null;
           this.viewStates.delete("chat");
+          this.syncActiveConversationToSidebar();
         }
       }),
     ];
@@ -508,6 +736,29 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     await this.openConversationInView(picked.conversationId, "chat", picked.label);
   }
 
+  async createGroupCommand(): Promise<void> {
+    const created = await this.deps.session.createGroupInteractive();
+    if (!created) {
+      return;
+    }
+    const conversationId = created.groupId.startsWith("g:")
+      ? created.groupId
+      : `g:${created.groupId}`;
+    await this.openConversationInView(
+      conversationId,
+      "chat",
+      created.groupName || created.groupId,
+    );
+  }
+
+  async startDirectChatCommand(): Promise<void> {
+    const started = await this.deps.session.startDirectChatInteractive();
+    if (!started) {
+      return;
+    }
+    await this.openConversationInView(started.conversationId, "chat", started.title);
+  }
+
   showPreview(preview: SharePreviewProjection | null): void {
     this.globalPreview = preview;
     for (const viewKind of ["chat", "sideChat"] as const) {
@@ -539,6 +790,9 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       const s = this.viewStates.get(kind);
       if (s) {
         this.pushSessionStatus(s);
+        if (s.conversationId) {
+          this.pushConversationDetailBase(s, false);
+        }
       }
     }
     this.updateBadge();
@@ -548,8 +802,12 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     const currentEpoch = this.deps.session.getEpoch();
     if (currentEpoch !== this.lastKnownEpoch) {
       this.lastKnownEpoch = currentEpoch;
+      this.settingsGeneration++;
+      this.settingsState = undefined;
+      this.settingsPhase = undefined;
       this.drafts.clear();
       this.draftOwnerByConv.clear();
+      this.inlineMediaCache.clear();
       this.globalPreview = null;
       this.revokeReadQualification();
       for (const state of this.viewStates.values()) {
@@ -558,6 +816,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         state.conversationTitle = "";
         state.renderedMaxSeq = 0;
         state.lastPreview = null;
+        state.lastAvatarDataUrl = undefined;
         state.inFlightRequests.clear();
       }
     }
@@ -565,13 +824,31 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     this.updateBadge();
     for (const state of this.viewStates.values()) {
       this.pushSessionStatus(state);
-      if (state.viewKind === "conversations") {
+      if (state.viewKind === "settings") {
+        if (this.settingsPhase !== this.deps.session.getSnapshot().phase) void this.loadSettings(state);
+      } else if (state.viewKind === "conversations") {
         this.pushConversations(state);
-      } else if (state.conversationId) {
-        this.pushDraftState(state, state.conversationId, false);
+        this.pushRoster(state);
+      } else {
+        if (state.viewKind === "sideChat") {
+          this.pushConversations(state);
+          this.pushRoster(state);
+        }
+        if (state.conversationId) {
+          this.pushDraftState(state, state.conversationId, false);
+        }
       }
     }
     this.evaluateReadQualification();
+  }
+
+  private handleRosterChanged(): void {
+    for (const kind of ["conversations", "sideChat"] as const) {
+      const state = this.viewStates.get(kind);
+      if (state) {
+        this.pushRoster(state);
+      }
+    }
   }
 
   private handleMessagesChanged(conversationId: string): void {
@@ -616,11 +893,12 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     const snap = this.deps.session.getSnapshot();
     const binding = this.cachedProjectContext?.binding ?? null;
     return {
+      ...this.readPreferences(),
       phase: snap.phase,
       userId: snap.userId,
       displayName: snap.displayName,
       apiBaseUrl: snap.endpoints?.apiBaseUrl,
-      wsUrl: snap.endpoints?.wsUrl,
+      wsUrl: snap.endpoints?.wsUrl.split("?")[0],
       endpointsConfigured: snap.endpointsConfigured,
       workspaceTrusted: vscode.workspace.isTrusted,
       gitAvailable: this.deps.git.isGitAvailable(),
@@ -658,6 +936,8 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           lastMessageTime: Math.max(0, Math.floor(c.lastMessageTime || 0)),
           unreadCount: Math.max(0, Math.floor(c.unreadCount || 0)),
           pinned: Boolean(c.pinned),
+          receiveOpt:
+            c.receiveOpt === 1 || c.receiveOpt === 2 ? c.receiveOpt : 0,
           isProjectGroup,
           isDefaultProjectGroup,
         };
@@ -693,6 +973,22 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     return this.deps.session.getMessages(conversationId).map((m) => {
       const isSelf = Boolean(selfId && m.senderId === selfId);
       const deliveryState = mapDeliveryState(m.deliveryState);
+      const attachment = extractAttachmentProjection(m);
+      const displayText = m.revoked
+        ? ""
+        : attachment
+          ? formatMediaPreview(
+              m.contentType ||
+                (attachment.kind === "image"
+                  ? ContentType.IMAGE
+                  : attachment.kind === "voice"
+                    ? ContentType.VOICE
+                    : attachment.kind === "video"
+                      ? ContentType.VIDEO
+                      : ContentType.FILE),
+              m.text || "",
+            )
+          : m.text || "";
       return {
         localId: m.localId,
         serverMsgId: m.serverMsgId || undefined,
@@ -702,7 +998,9 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         senderName: m.senderName || m.senderId,
         seq: Math.max(0, Math.floor(m.seq || 0)),
         sendTime: Math.max(0, Math.floor(m.sendTime || 0)),
-        text: m.revoked ? "" : m.text || "",
+        text: displayText,
+        replyToMsgId: m.revoked ? undefined : m.replyToMsgId,
+        replyToPreview: m.revoked ? undefined : m.replyToPreview?.slice(0, 512),
         deliveryState,
         isSelf,
         revoked: Boolean(m.revoked),
@@ -714,6 +1012,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           !m.revoked &&
           !groupDismissed &&
           Boolean(m.clientMsgId),
+        attachment,
       };
     });
   }
@@ -744,7 +1043,30 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
   }
 
   private pushSessionStatus(state: ViewState): void {
-    this.postToView(state, "sessionStatus", this.buildSessionStatus());
+    const status = this.buildSessionStatus();
+    if (state.viewKind === "conversations") {
+      const avatar = this.deps.session.getAvatarDataUrl?.() ?? null;
+      if (state.lastAvatarDataUrl !== avatar) {
+        status.avatarDataUrl = avatar;
+        state.lastAvatarDataUrl = avatar;
+      }
+    }
+    this.postToView(state, "sessionStatus", status);
+  }
+
+  private getActiveConversationId(): string | undefined {
+    return (
+      this.viewStates.get("chat")?.conversationId ??
+      this.viewStates.get("sideChat")?.conversationId ??
+      undefined
+    );
+  }
+
+  private syncActiveConversationToSidebar(): void {
+    const listState = this.viewStates.get("conversations");
+    if (listState) {
+      this.pushConversations(listState);
+    }
   }
 
   private pushConversations(state: ViewState): void {
@@ -753,7 +1075,74 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       loading:
         this.deps.session.getSnapshot().phase === "connecting" ||
         this.deps.session.getSnapshot().phase === "authenticating",
+      activeConversationId: this.getActiveConversationId(),
     });
+  }
+
+  private projectRoster(): RosterPayload {
+    const snap = this.deps.session.getSnapshot();
+    const loading =
+      snap.phase === "connecting" || snap.phase === "authenticating";
+    if (typeof this.deps.session.getRoster !== "function") {
+      return {
+        friends: [],
+        incomingRequests: [],
+        outgoingRequests: [],
+        groups: [],
+        loading,
+      };
+    }
+    const raw = this.deps.session.getRoster();
+    const friends = [...raw.friends]
+      .filter((f) => Boolean(f.userId))
+      .map((f) => ({
+        userId: f.userId,
+        displayName: f.displayName || f.userId,
+        pinned: Boolean(f.pinned),
+      }))
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return a.displayName.localeCompare(b.displayName);
+      });
+    const incomingRequests = [...raw.incomingRequests]
+      .filter((r) => Boolean(r.fromUserId) && Boolean(r.toUserId))
+      .map((r) => ({
+        fromUserId: r.fromUserId,
+        toUserId: r.toUserId,
+        requestMessage: r.requestMessage || "",
+        status: Math.trunc(r.status || 0),
+        createTime: Math.max(0, Math.floor(r.createTime || 0)),
+      }))
+      .sort((a, b) => b.createTime - a.createTime);
+    const outgoingRequests = [...raw.outgoingRequests]
+      .filter((r) => Boolean(r.fromUserId) && Boolean(r.toUserId))
+      .map((r) => ({
+        fromUserId: r.fromUserId,
+        toUserId: r.toUserId,
+        requestMessage: r.requestMessage || "",
+        status: Math.trunc(r.status || 0),
+        createTime: Math.max(0, Math.floor(r.createTime || 0)),
+      }))
+      .sort((a, b) => b.createTime - a.createTime);
+    const groups = [...raw.groups]
+      .filter((g) => Boolean(g.groupId))
+      .map((g) => ({
+        groupId: g.groupId,
+        groupName: g.groupName || g.groupId,
+      }))
+      .sort((a, b) => a.groupName.localeCompare(b.groupName));
+
+    return {
+      friends,
+      incomingRequests,
+      outgoingRequests,
+      groups,
+      loading,
+    };
+  }
+
+  private pushRoster(state: ViewState): void {
+    this.postToView(state, "roster", this.projectRoster());
   }
 
   private pushMessages(state: ViewState): void {
@@ -780,6 +1169,162 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       olderError: state.olderError,
     });
     state.lastMessagesRevision = rev;
+  }
+
+  private buildConversationDetailBase(
+    state: ViewState,
+    loading: boolean,
+    extras?: Partial<
+      Pick<
+        ConversationDetailPayload,
+        "blocked" | "groupDetail" | "members" | "error"
+      >
+    >,
+  ): ConversationDetailPayload | null {
+    if (!state.conversationId) {
+      return null;
+    }
+    const conv = this.deps.session
+      .getConversations()
+      .find((c) => c.conversationId === state.conversationId);
+    const kind: "direct" | "group" =
+      conv?.kind === "group" || state.conversationId.startsWith("g:")
+        ? "group"
+        : "direct";
+    const targetId = conv?.targetId ?? state.conversationId.slice(2);
+    const title = conv?.title || state.conversationTitle || targetId;
+    const binding = this.cachedProjectContext?.binding ?? null;
+    const boundIds = new Set(binding?.groupIds ?? []);
+    const defaultId = binding?.defaultGroupId ?? null;
+    const receiveOpt: 0 | 1 | 2 =
+      conv?.receiveOpt === 1 || conv?.receiveOpt === 2 ? conv.receiveOpt : 0;
+
+    return {
+      conversationId: state.conversationId,
+      kind,
+      targetId,
+      title,
+      pinned: Boolean(conv?.pinned),
+      receiveOpt,
+      maxSeq: Math.max(0, Math.floor(conv?.maxSeq ?? 0)),
+      readSeq: Math.max(0, Math.floor(conv?.readSeq ?? 0)),
+      peerDeliveredSeq: Math.max(0, Math.floor(conv?.peerDeliveredSeq ?? 0)),
+      peerReadSeq: Math.max(0, Math.floor(conv?.peerReadSeq ?? 0)),
+      dismissed: conv?.dismissed ? true : undefined,
+      blocked: extras?.blocked,
+      isProjectGroup: kind === "group" && boundIds.has(targetId),
+      isDefaultProjectGroup:
+        kind === "group" && defaultId !== null && targetId === defaultId,
+      groupDetail: extras?.groupDetail,
+      members: extras?.members,
+      loading,
+      error: extras?.error,
+    };
+  }
+
+  private pushConversationDetailBase(
+    state: ViewState,
+    loading: boolean,
+    extras?: Partial<
+      Pick<
+        ConversationDetailPayload,
+        "blocked" | "groupDetail" | "members" | "error"
+      >
+    >,
+  ): void {
+    const payload = this.buildConversationDetailBase(state, loading, extras);
+    if (payload) {
+      this.postToView(state, "conversationDetail", payload);
+    }
+  }
+
+  private async loadAndPushConversationDetail(state: ViewState): Promise<void> {
+    if (!state.conversationId) {
+      return;
+    }
+    const convId = state.conversationId;
+    const originEpoch = this.deps.session.getEpoch();
+    const originBinding = state.binding;
+    const base = this.buildConversationDetailBase(state, true);
+    if (!base) {
+      return;
+    }
+    this.postToView(state, "conversationDetail", base);
+
+    if (!this.deps.session.isConnected()) {
+      this.pushConversationDetailBase(state, false, {
+        error: "当前离线，无法加载详情",
+      });
+      return;
+    }
+
+    try {
+      if (base.kind === "group") {
+        const [detailRaw, membersRaw] = await Promise.all([
+          typeof this.deps.session.getGroupDetail === "function"
+            ? this.deps.session.getGroupDetail(base.targetId)
+            : Promise.resolve(null),
+          typeof this.deps.session.listGroupMembers === "function"
+            ? this.deps.session.listGroupMembers(base.targetId)
+            : Promise.resolve([]),
+        ]);
+        if (
+          this.deps.session.getEpoch() !== originEpoch ||
+          state.binding !== originBinding ||
+          state.conversationId !== convId
+        ) {
+          return;
+        }
+        const now = Date.now();
+        const groupDetail: GroupDetailProjection | undefined = detailRaw
+          ? {
+              groupId: detailRaw.groupId,
+              groupName: detailRaw.groupName || detailRaw.groupId,
+              notification: detailRaw.notification || undefined,
+              introduction: detailRaw.introduction || undefined,
+              memberCount: Math.max(0, Math.floor(detailRaw.memberCount || 0)),
+              myRoleLevel: Math.trunc(detailRaw.myRoleLevel || 1),
+              ownerUserId: detailRaw.ownerUserId || undefined,
+            }
+          : undefined;
+        const members: GroupMemberProjection[] = membersRaw.map((m) => ({
+          userId: m.userId,
+          displayName:
+            m.groupNickname || m.displayName || m.userNickname || m.userId,
+          roleLevel: Math.trunc(m.roleLevel || 1),
+          muted: typeof m.muteEndTime === "number" && m.muteEndTime > now,
+        }));
+        this.pushConversationDetailBase(state, false, {
+          groupDetail,
+          members,
+        });
+      } else {
+        const blacklist =
+          typeof this.deps.session.listBlacklist === "function"
+            ? await this.deps.session.listBlacklist()
+            : [];
+        if (
+          this.deps.session.getEpoch() !== originEpoch ||
+          state.binding !== originBinding ||
+          state.conversationId !== convId
+        ) {
+          return;
+        }
+        const blocked = blacklist.includes(base.targetId);
+        this.pushConversationDetailBase(state, false, { blocked });
+      }
+    } catch (err) {
+      if (
+        this.deps.session.getEpoch() !== originEpoch ||
+        state.binding !== originBinding ||
+        state.conversationId !== convId
+      ) {
+        return;
+      }
+      this.pushConversationDetailBase(state, false, {
+        error: err instanceof Error ? err.message : "加载会话详情失败",
+      });
+    }
   }
 
   private pushError(
@@ -852,6 +1397,10 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
   private hydrateChatView(state: ViewState): void {
     this.pushSessionStatus(state);
+    if (state.viewKind === "sideChat") {
+      this.pushConversations(state);
+      this.pushRoster(state);
+    }
     if (state.conversationId) {
       this.pushMessages(state);
       this.pushDraftState(state, state.conversationId, false);
@@ -892,6 +1441,8 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     if (state.viewKind === "chat" && this.chatPanel) {
       this.chatPanel.title = state.conversationTitle;
     }
+
+    this.syncActiveConversationToSidebar();
 
     const originBinding = state.binding;
     const originEpoch = this.deps.session.getEpoch();
@@ -976,9 +1527,13 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
     // `ready` bootstraps the view, so allow epoch 0 / binding 0.
     if (msg.type === "ready") {
+      state.lastAvatarDataUrl = undefined;
       this.pushSessionStatus(state);
-      if (viewKind === "conversations") {
+      if (viewKind === "settings") {
+        await this.loadSettings(state);
+      } else if (viewKind === "conversations") {
         this.pushConversations(state);
+        this.pushRoster(state);
       } else {
         this.hydrateChatView(state);
       }
@@ -1000,6 +1555,11 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
 
     try {
       await this.dispatchMessage(state, msg);
+    } catch (err) {
+      if (state.binding === msg.binding && currentEpoch === this.deps.session.getEpoch()) {
+        const detail = err instanceof Error ? err.message : "操作失败，请重试";
+        this.pushError(state, "ACTION_FAILED", detail, ["dismiss"], msg.requestId);
+      }
     } finally {
       state.inFlightRequests.delete(reqKey);
     }
@@ -1016,6 +1576,79 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           state.viewKind === "sideChat" ? "sideChat" : "chat",
           conv?.title,
         );
+        return;
+      }
+
+      case "openDirect": {
+        if (!this.deps.session.isConnected()) {
+          this.pushError(state, "OFFLINE", "当前未连接，无法发起单聊", ["signIn", "dismiss"], msg.requestId);
+          return;
+        }
+        const conv = this.deps.session.ensureDirectConversation(
+          msg.payload.targetUserId,
+          msg.payload.title,
+        );
+        if (!conv) {
+          this.pushError(state, "OPEN_DIRECT_FAILED", "无法打开单聊会话", ["dismiss"], msg.requestId);
+          return;
+        }
+        await this.openConversationInView(
+          conv.conversationId,
+          state.viewKind === "sideChat" ? "sideChat" : "chat",
+          conv.title,
+        );
+        return;
+      }
+
+      case "openGroup": {
+        if (!this.deps.session.isConnected()) {
+          this.pushError(state, "OFFLINE", "当前未连接，无法打开群聊", ["signIn", "dismiss"], msg.requestId);
+          return;
+        }
+        const conv = this.deps.session.ensureGroupConversation(
+          msg.payload.groupId,
+          msg.payload.groupName || msg.payload.groupId,
+        );
+        if (!conv) {
+          this.pushError(state, "OPEN_GROUP_FAILED", "无法打开群聊会话", ["dismiss"], msg.requestId);
+          return;
+        }
+        await this.openConversationInView(
+          conv.conversationId,
+          state.viewKind === "sideChat" ? "sideChat" : "chat",
+          conv.title,
+        );
+        return;
+      }
+
+      case "friendRequestAction": {
+        if (!this.deps.session.isConnected()) {
+          this.pushError(state, "OFFLINE", "当前离线，无法处理好友申请", ["retry", "dismiss"], msg.requestId);
+          return;
+        }
+        try {
+          const { action, friendUserId } = msg.payload;
+          if (action === "accept") {
+            await this.deps.session.acceptFriendRequest(friendUserId);
+            void vscode.window.showInformationMessage(
+              `CheeseIM: 已同意 ${friendUserId} 的好友申请。`,
+            );
+          } else if (action === "reject") {
+            await this.deps.session.rejectFriendRequest(friendUserId);
+            void vscode.window.showInformationMessage(
+              `CheeseIM: 已拒绝 ${friendUserId} 的好友申请。`,
+            );
+          } else if (action === "cancel") {
+            await this.deps.session.cancelFriendRequest(friendUserId);
+            void vscode.window.showInformationMessage(
+              `CheeseIM: 已撤回发给 ${friendUserId} 的好友申请。`,
+            );
+          }
+          this.pushRoster(state);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "处理好友申请失败";
+          this.pushError(state, "FRIEND_REQUEST_FAILED", message, ["dismiss"], msg.requestId);
+        }
         return;
       }
 
@@ -1065,6 +1698,54 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       }
 
+      case "copyText":
+        await vscode.env.clipboard.writeText(msg.payload.text);
+        return;
+      case "revokeMessage":
+        if (!state.conversationId || state.conversationId !== msg.payload.conversationId) return;
+        await this.deps.session.revokeMessage?.(state.conversationId, msg.payload.serverMsgId);
+        return;
+      case "loadSettingsState":
+        if (state.viewKind === "settings") await this.loadSettings(state);
+        return;
+      case "updateProfile": {
+        if (state.viewKind !== "settings") return;
+        const nickname = msg.payload.nickname?.trim();
+        if (!nickname) throw new Error("昵称不能为空");
+        await this.deps.session.updateMyProfile?.({ nickname });
+        if (msg.epoch === this.deps.session.getEpoch()) await this.loadSettings(state, "昵称已保存");
+        return;
+      }
+      case "updateSettings": {
+        if (state.viewKind !== "settings") return;
+        const config = vscode.workspace.getConfiguration("cheeseim");
+        const { receiveOpt, sendKey, density } = msg.payload;
+        if (receiveOpt !== undefined) await this.deps.session.updateUserSettings?.(receiveOpt);
+        if (sendKey) await config.update("sendKey", sendKey, vscode.ConfigurationTarget.Global);
+        if (density) await config.update("density", density, vscode.ConfigurationTarget.Global);
+        if (msg.epoch === this.deps.session.getEpoch()) await this.loadSettings(state, "偏好已保存");
+        return;
+      }
+      case "deviceAction": {
+        if (state.viewKind !== "settings") return;
+        const { action, deviceId } = msg.payload;
+        if (action !== "refresh") {
+          const all = action === "kickoffAll";
+          if (!all && !this.settingsState?.devices.some(device => device.deviceId === deviceId)) {
+            throw new Error("请刷新在线设备后重试");
+          }
+          const confirmed = await vscode.window.showWarningMessage(
+            all ? "下线该账号的所有设备（包含本机）？" : `下线设备 ${deviceId}？`,
+            { modal: true }, "确认下线",
+          );
+          if (confirmed !== "确认下线" || msg.epoch !== this.deps.session.getEpoch()) return;
+          if (all) await this.deps.session.kickoffAllDevices?.();
+          else await this.deps.session.kickoffDevice?.(deviceId!);
+        }
+        if (msg.epoch === this.deps.session.getEpoch()) await this.loadSettings(state);
+        return;
+      }
+
       case "sendText": {
         if (!state.conversationId) return;
         const convId = state.conversationId;
@@ -1100,14 +1781,19 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         this.pushDraftState(state, convId, false);
 
         try {
-          await this.deps.session.sendText(convId, textToSend);
+          await this.deps.session.sendText(convId, textToSend, msg.payload.replyTo);
         } catch (err) {
-          // Restore draft ONLY if the user hasn't typed newer text since send started.
+          if (msg.epoch !== this.deps.session.getEpoch()) return;
+          const stillBound = this.viewStates.get(state.viewKind) === state &&
+            state.binding === msg.binding && state.conversationId === convId;
           if (entry.version === consumedVersion && entry.text === "") {
             entry.version += 1;
             entry.text = textToSend;
-            this.pushDraftState(state, convId, false);
+            for (const view of this.viewStates.values()) {
+              if (view.conversationId === convId) this.pushDraftState(view, convId, false);
+            }
           }
+          if (!stillBound) return;
           const message = err instanceof Error ? err.message : "发送消息失败";
           this.pushError(state, "SEND_FAILED", message, ["retry", "dismiss"], msg.requestId);
         }
@@ -1204,10 +1890,273 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       }
 
+      case "loadAttachmentMedia": {
+        await this.handleLoadAttachmentMedia(
+          state,
+          msg.payload.localId,
+          msg.payload.serverMsgId,
+          msg.payload.variant ?? "original",
+        );
+        return;
+      }
+
+      case "downloadAttachment": {
+        await this.handleDownloadAttachment(
+          state,
+          msg.payload.localId,
+          msg.payload.serverMsgId,
+          msg.requestId,
+        );
+        return;
+      }
+
       case "uiAction": {
         await this.handleUiAction(msg.payload.action, state);
         return;
       }
+
+      case "loadConversationDetail": {
+        await this.loadAndPushConversationDetail(state);
+        return;
+      }
+
+      case "updateConversationPref": {
+        if (!state.conversationId) {
+          this.pushError(state, "NO_CONVERSATION", "当前未绑定会话", ["dismiss"], msg.requestId);
+          return;
+        }
+        if (typeof this.deps.session.updateConversationSettings !== "function") {
+          this.pushError(state, "UNSUPPORTED", "当前版本不支持更新会话偏好", ["dismiss"], msg.requestId);
+          return;
+        }
+        try {
+          await this.deps.session.updateConversationSettings(state.conversationId, {
+            pinned: msg.payload.pinned,
+            recvMsgOpt: msg.payload.recvMsgOpt,
+          });
+          await this.loadAndPushConversationDetail(state);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "更新会话设置失败";
+          this.pushError(state, "UPDATE_PREF_FAILED", message, ["dismiss"], msg.requestId);
+        }
+        return;
+      }
+
+      case "conversationAction": {
+        await this.handleConversationAction(state, msg.payload.action, msg.requestId);
+        return;
+      }
+
+      case "groupMemberAction": {
+        await this.handleGroupMemberAction(
+          state,
+          msg.payload.action,
+          msg.payload.userId,
+          msg.requestId,
+        );
+        return;
+      }
+    }
+  }
+
+  private async handleConversationAction(
+    state: ViewState,
+    action: ConversationActionKind,
+    requestId: string,
+  ): Promise<void> {
+    if (!state.conversationId) {
+      this.pushError(state, "NO_CONVERSATION", "当前未绑定会话", ["dismiss"], requestId);
+      return;
+    }
+    const convId = state.conversationId;
+    const conv = this.deps.session
+      .getConversations()
+      .find((c) => c.conversationId === convId);
+    const kind: "direct" | "group" =
+      conv?.kind === "group" || convId.startsWith("g:") ? "group" : "direct";
+    const targetId = conv?.targetId ?? convId.slice(2);
+
+    try {
+      switch (action) {
+        case "blockPeer": {
+          if (kind !== "direct") return;
+          if (typeof this.deps.session.blockUser !== "function") return;
+          await this.deps.session.blockUser(targetId);
+          void vscode.window.showInformationMessage(`CheeseIM: 已屏蔽 ${targetId}`);
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "unblockPeer": {
+          if (kind !== "direct") return;
+          if (typeof this.deps.session.unblockUser !== "function") return;
+          await this.deps.session.unblockUser(targetId);
+          void vscode.window.showInformationMessage(`CheeseIM: 已取消屏蔽 ${targetId}`);
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "deleteConversation": {
+          if (typeof this.deps.session.deleteConversation !== "function") return;
+          await this.deps.session.deleteConversation(convId);
+          void vscode.window.showInformationMessage("CheeseIM: 已删除会话");
+          state.conversationId = null;
+          state.conversationTitle = "";
+          if (this.conversationsView) {
+            const listState = this.viewStates.get("conversations");
+            if (listState) {
+              this.pushConversations(listState);
+            }
+          }
+          return;
+        }
+        case "leaveGroup": {
+          if (kind !== "group") return;
+          if (typeof this.deps.session.leaveGroup !== "function") return;
+          await this.deps.session.leaveGroup(targetId);
+          void vscode.window.showInformationMessage("CheeseIM: 已退出群聊");
+          state.conversationId = null;
+          state.conversationTitle = "";
+          this.syncActiveConversationToSidebar();
+          return;
+        }
+        case "dismissGroup": {
+          if (kind !== "group") return;
+          if (typeof this.deps.session.dismissGroup !== "function") return;
+          await this.deps.session.dismissGroup(targetId);
+          void vscode.window.showInformationMessage("CheeseIM: 已解散群聊");
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "inviteGroupMembers": {
+          if (kind !== "group") return;
+          if (typeof this.deps.session.inviteGroupMembers !== "function") return;
+          const raw = await vscode.window.showInputBox({
+            title: "CheeseIM: 邀请群成员",
+            prompt: "输入要邀请的用户 ID，多个用英文逗号分隔",
+            placeHolder: "例如 user-1, user-2",
+            ignoreFocusOut: true,
+          });
+          if (!raw) return;
+          const userIds: string[] = Array.from(
+            new Set(
+              raw
+                .split(/[,，\s]+/)
+                .map((s: string) => s.trim())
+                .filter(Boolean),
+            ),
+          );
+          if (userIds.length === 0) return;
+          await this.deps.session.inviteGroupMembers(targetId, userIds);
+          void vscode.window.showInformationMessage(
+            `CheeseIM: 已邀请 ${userIds.length} 名成员`,
+          );
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "editGroupNotice": {
+          if (kind !== "group") return;
+          if (typeof this.deps.session.updateGroupInfo !== "function") return;
+          const notice = await vscode.window.showInputBox({
+            title: "CheeseIM: 编辑群公告",
+            prompt: "输入新的群公告内容",
+            ignoreFocusOut: true,
+          });
+          if (notice === undefined) return;
+          await this.deps.session.updateGroupInfo(targetId, {
+            notification: notice.trim(),
+          });
+          void vscode.window.showInformationMessage("CheeseIM: 群公告已更新");
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "editMyGroupNick": {
+          if (kind !== "group") return;
+          if (typeof this.deps.session.updateMyGroupNickname !== "function") return;
+          const nick = await vscode.window.showInputBox({
+            title: "CheeseIM: 修改我的群昵称",
+            prompt: "输入你在当前群内的显示昵称",
+            ignoreFocusOut: true,
+          });
+          if (nick === undefined) return;
+          await this.deps.session.updateMyGroupNickname(targetId, nick.trim());
+          void vscode.window.showInformationMessage("CheeseIM: 群昵称已更新");
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "toggleProjectBind": {
+          if (kind !== "group") return;
+          if (!vscode.workspace.isTrusted) {
+            this.pushError(state, "UNTRUSTED_WORKSPACE", "未受信任工作区已禁用项目群绑定", ["dismiss"], requestId);
+            return;
+          }
+          if (typeof this.deps.projects.toggleGroupBinding !== "function") return;
+          const bound = await this.deps.projects.toggleGroupBinding(targetId);
+          void vscode.window.showInformationMessage(
+            bound ? "CheeseIM: 已关联到当前项目" : "CheeseIM: 已取消与当前项目的关联",
+          );
+          await this.refreshProjectContextAndPushList();
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "toggleDefaultProject": {
+          if (kind !== "group") return;
+          if (!vscode.workspace.isTrusted) {
+            this.pushError(state, "UNTRUSTED_WORKSPACE", "未受信任工作区已禁用项目群绑定", ["dismiss"], requestId);
+            return;
+          }
+          if (typeof this.deps.projects.toggleDefaultGroup !== "function") return;
+          const isDefault = await this.deps.projects.toggleDefaultGroup(targetId);
+          void vscode.window.showInformationMessage(
+            isDefault ? "CheeseIM: 已设为当前项目默认群" : "CheeseIM: 已取消默认项目群",
+          );
+          await this.refreshProjectContextAndPushList();
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "执行会话操作失败";
+      this.pushError(state, "CONVERSATION_ACTION_FAILED", message, ["dismiss"], requestId);
+    }
+  }
+
+  private async handleGroupMemberAction(
+    state: ViewState,
+    action: GroupMemberActionKind,
+    userId: string,
+    requestId: string,
+  ): Promise<void> {
+    if (!state.conversationId || !state.conversationId.startsWith("g:")) {
+      this.pushError(state, "INVALID_CONVERSATION", "仅群聊支持成员管理", ["dismiss"], requestId);
+      return;
+    }
+    const groupId = state.conversationId.slice(2);
+    try {
+      switch (action) {
+        case "setAdmin":
+          if (typeof this.deps.session.updateGroupMemberRole !== "function") return;
+          await this.deps.session.updateGroupMemberRole(groupId, userId, 3);
+          break;
+        case "unsetAdmin":
+          if (typeof this.deps.session.updateGroupMemberRole !== "function") return;
+          await this.deps.session.updateGroupMemberRole(groupId, userId, 1);
+          break;
+        case "mute":
+          if (typeof this.deps.session.muteGroupMember !== "function") return;
+          await this.deps.session.muteGroupMember(groupId, userId, 3600);
+          break;
+        case "unmute":
+          if (typeof this.deps.session.muteGroupMember !== "function") return;
+          await this.deps.session.muteGroupMember(groupId, userId, 0);
+          break;
+        case "kick":
+          if (typeof this.deps.session.removeGroupMembers !== "function") return;
+          await this.deps.session.removeGroupMembers(groupId, [userId]);
+          break;
+      }
+      await this.loadAndPushConversationDetail(state);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "成员操作失败";
+      this.pushError(state, "GROUP_MEMBER_ACTION_FAILED", message, ["dismiss"], requestId);
     }
   }
 
@@ -1227,6 +2176,30 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         await this.deps.session.signOutInteractive();
         return;
       case "openSettings":
+      case "openSettingsPanel":
+        this.openSettingsPanel();
+        return;
+      case "reconnect": {
+        const engine = this.deps.session.getEngine();
+        if (engine) engine.reconnect();
+        else await this.deps.session.signInInteractive();
+        return;
+      }
+      case "changeAvatar": {
+        if (state.viewKind !== "settings") return;
+        const epoch = this.deps.session.getEpoch();
+        const selected = await vscode.window.showOpenDialog({
+          canSelectMany: false, canSelectFolders: false, canSelectFiles: true,
+          filters: { "头像图片": ["png", "jpg", "jpeg", "gif", "webp"] },
+        });
+        if (!selected?.length || epoch !== this.deps.session.getEpoch()) return;
+        const file = await this.deps.session.uploadAvatarFile?.(selected[0].fsPath);
+        if (!file || epoch !== this.deps.session.getEpoch()) return;
+        await this.deps.session.updateMyProfile?.({ avatarUrl: file.avatarUrl });
+        if (epoch === this.deps.session.getEpoch()) await this.loadSettings(state, "头像已保存");
+        return;
+      }
+      case "openVscodeSettings":
         await vscode.commands.executeCommand("workbench.action.openSettings", "cheeseim");
         return;
       case "manageProjectGroups":
@@ -1237,17 +2210,211 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       case "refreshConversations":
         await this.deps.session.ensureStarted();
+        if (typeof this.deps.session.refreshRoster === "function") {
+          await this.deps.session.refreshRoster().catch(() => {});
+        }
         this.pushSessionStatus(state);
         this.pushConversations(state);
+        this.pushRoster(state);
+        return;
+      case "refreshRoster":
+        await this.deps.session.ensureStarted();
+        if (typeof this.deps.session.refreshRoster === "function") {
+          await this.deps.session.refreshRoster().catch(() => {});
+        }
+        this.pushRoster(state);
+        return;
+      case "addFriend":
+        await this.deps.session.addFriendInteractive();
+        return;
+      case "createGroup":
+        await this.createGroupCommand();
+        return;
+      case "sendAttachment":
+        await this.handleSendAttachment(state);
         return;
       case "shareCommit":
-        await this.deps.onShareCommit();
+        await this.deps.onShareCommit(state.conversationId ?? undefined);
         return;
       case "shareLog":
-        await this.deps.onShareLog();
+        await this.deps.onShareLog(state.conversationId ?? undefined);
         return;
       case "clearFilters":
         return;
+    }
+  }
+
+  private findMessageForAttachment(
+    state: ViewState,
+    localId: string,
+    serverMsgId?: string,
+  ): { message: MessageRecord; attachment: AttachmentProjection } | null {
+    if (!state.conversationId) {
+      return null;
+    }
+    const messages = this.deps.session.getMessages(state.conversationId);
+    const found = messages.find((m) =>
+      serverMsgId ? m.serverMsgId === serverMsgId : m.localId === localId,
+    );
+    if (!found || found.revoked) {
+      return null;
+    }
+    const attachment = extractAttachmentProjection(found);
+    if (!attachment) {
+      return null;
+    }
+    return { message: found, attachment };
+  }
+
+  private async handleLoadAttachmentMedia(
+    state: ViewState,
+    localId: string,
+    serverMsgId: string | undefined,
+    variant: "thumbnail" | "original",
+  ): Promise<void> {
+    const resolved = this.findMessageForAttachment(state, localId, serverMsgId);
+    if (!resolved) {
+      return;
+    }
+    const { attachment } = resolved;
+    const cacheKey = `${this.deps.session.getEpoch()}::${attachment.attachmentId}::${variant}`;
+    const cached = this.inlineMediaCache.get(cacheKey);
+    if (cached) {
+      this.postToView(state, "attachmentMedia", {
+        localId,
+        attachmentId: attachment.attachmentId,
+        mimeType: cached.mimeType,
+        dataUrl: cached.dataUrl,
+      });
+      return;
+    }
+
+    const originEpoch = this.deps.session.getEpoch();
+    const originBinding = state.binding;
+    try {
+      const { bytes, mimeType: fetchedMime } =
+        await this.deps.session.fetchAttachmentBytes(
+          attachment.attachmentId,
+          variant,
+          INLINE_MEDIA_MAX_BYTES,
+        );
+      if (originEpoch !== this.deps.session.getEpoch() || originBinding !== state.binding) {
+        return;
+      }
+      const preferredMime =
+        (attachment.mimeType && isSafeInlineMime(attachment.mimeType)
+          ? attachment.mimeType
+          : "") ||
+        (isSafeInlineMime(fetchedMime) ? fetchedMime : "");
+      if (!preferredMime) {
+        this.postToView(state, "attachmentMedia", {
+          localId,
+          attachmentId: attachment.attachmentId,
+          mimeType: attachment.mimeType || fetchedMime || "application/octet-stream",
+          error: "该格式不支持内联预览，请点击「保存」下载后查看",
+        });
+        return;
+      }
+      const cleanMime = preferredMime.split(";")[0].trim().toLowerCase();
+      const dataUrl = `data:${cleanMime};base64,${Buffer.from(bytes).toString("base64")}`;
+      if (this.inlineMediaCache.size >= INLINE_MEDIA_CACHE_LIMIT) {
+        const oldestKey = this.inlineMediaCache.keys().next().value;
+        if (oldestKey) {
+          this.inlineMediaCache.delete(oldestKey);
+        }
+      }
+      this.inlineMediaCache.set(cacheKey, { mimeType: cleanMime, dataUrl });
+      this.postToView(state, "attachmentMedia", {
+        localId,
+        attachmentId: attachment.attachmentId,
+        mimeType: cleanMime,
+        dataUrl,
+      });
+    } catch (err) {
+      if (originEpoch !== this.deps.session.getEpoch() || originBinding !== state.binding) {
+        return;
+      }
+      this.postToView(state, "attachmentMedia", {
+        localId,
+        attachmentId: attachment.attachmentId,
+        mimeType: attachment.mimeType || "application/octet-stream",
+        error: err instanceof Error ? err.message : "加载附件失败",
+      });
+    }
+  }
+
+  private async handleDownloadAttachment(
+    state: ViewState,
+    localId: string,
+    serverMsgId: string | undefined,
+    requestId: string,
+  ): Promise<void> {
+    const resolved = this.findMessageForAttachment(state, localId, serverMsgId);
+    if (!resolved) {
+      this.pushError(state, "ATTACHMENT_NOT_FOUND", "未找到对应的附件记录", ["dismiss"], requestId);
+      return;
+    }
+    const { attachment } = resolved;
+    const safeName = path.basename(
+      (attachment.fileName || attachment.attachmentId).replace(/[\\/]/g, "_"),
+    );
+    const defaultDir = os.homedir();
+    const targetUri = await vscode.window.showSaveDialog({
+      title: "CheeseIM: 保存附件",
+      saveLabel: "保存",
+      defaultUri: vscode.Uri.file(path.join(defaultDir, safeName)),
+    });
+    if (!targetUri) {
+      return;
+    }
+
+    try {
+      const { bytes } = await this.deps.session.fetchAttachmentBytes(
+        attachment.attachmentId,
+        "original",
+      );
+      await fs.writeFile(targetUri.fsPath, bytes);
+      const choice = await vscode.window.showInformationMessage(
+        `CheeseIM: 已保存附件至 ${targetUri.fsPath}`,
+        "打开文件",
+      );
+      if (choice === "打开文件") {
+        await vscode.commands.executeCommand("vscode.open", targetUri);
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "保存附件失败";
+      this.pushError(state, "DOWNLOAD_FAILED", message, ["dismiss"], requestId);
+      void vscode.window.showErrorMessage(`CheeseIM: ${message}`);
+    }
+  }
+
+  private async handleSendAttachment(state: ViewState): Promise<void> {
+    if (!state.conversationId) {
+      return;
+    }
+    if (!this.deps.session.isConnected()) {
+      this.pushError(state, "OFFLINE", "当前离线，无法发送附件", ["retry", "dismiss"]);
+      return;
+    }
+    const picked = await vscode.window.showOpenDialog({
+      title: "CheeseIM: 选择要发送的图片、语音、视频或文件",
+      openLabel: "发送附件",
+      canSelectFiles: true,
+      canSelectFolders: false,
+      canSelectMany: false,
+    });
+    if (!picked || picked.length === 0) {
+      return;
+    }
+    try {
+      await this.deps.session.sendAttachmentFile(
+        state.conversationId,
+        picked[0].fsPath,
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "发送附件失败";
+      this.pushError(state, "SEND_ATTACHMENT_FAILED", message, ["dismiss"]);
+      void vscode.window.showErrorMessage(`CheeseIM: ${message}`);
     }
   }
 
@@ -1255,9 +2422,12 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     if (this.disposed) return;
     this.disposed = true;
     this.revokeReadQualification();
-    for (const kind of ["conversations", "chat", "sideChat"] as const) {
+    for (const kind of ["conversations", "chat", "sideChat", "settings"] as const) {
       this.disposeViewSubscriptions(kind);
     }
+    this.settingsGeneration++;
+    this.settingsPanel?.dispose();
+    this.settingsPanel = null;
     this.chatPanel?.dispose();
     this.chatPanel = null;
     this.conversationsView = null;

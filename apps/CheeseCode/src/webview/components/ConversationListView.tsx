@@ -1,23 +1,43 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConnectionPhase,
   ConversationProjection,
+  FriendRequestActionKind,
+  RosterPayload,
   SessionStatusPayload,
   UiActionKind,
 } from "../../shared/events";
+import { getAvatarTone, getInitials } from "../avatar";
+import {
+  IconBellOff,
+  IconPin,
+  IconPlus,
+  IconRefreshCw,
+  IconSearch,
+  IconSettings,
+  IconUserPlus,
+  IconUsers,
+} from "./Icons";
 
 export interface ConversationListViewProps {
   session: SessionStatusPayload;
   conversations: ConversationProjection[];
+  roster: RosterPayload;
   loading: boolean;
   error?: string;
   activeConversationId?: string;
   compact?: boolean;
   onOpen: (conversationId: string) => void;
+  onOpenDirect: (targetUserId: string, title?: string) => void;
+  onOpenGroup: (groupId: string, groupName?: string) => void;
+  onFriendRequestAction: (
+    action: FriendRequestActionKind,
+    friendUserId: string,
+  ) => void;
   onUiAction: (action: UiActionKind) => void;
 }
 
-type FilterTab = "all" | "unread" | "group";
+type FilterTab = "all" | "unread" | "group" | "contacts";
 
 const STATUS_META: Record<ConnectionPhase, { label: string; tone: string }> = {
   connected: { label: "已连接", tone: "ok" },
@@ -28,38 +48,6 @@ const STATUS_META: Record<ConnectionPhase, { label: string; tone: string }> = {
   signed_out: { label: "未登录", tone: "offline" },
   auth_error: { label: "鉴权失败", tone: "error" },
 };
-
-const AVATAR_PALETTE = [
-  "#d97706",
-  "#2563eb",
-  "#059669",
-  "#7c3aed",
-  "#db2777",
-  "#0891b2",
-  "#4f46e5",
-  "#ca8a04",
-];
-
-function avatarColor(seed: string): string {
-  let hash = 0;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
-  }
-  const idx = Math.abs(hash) % AVATAR_PALETTE.length;
-  return AVATAR_PALETTE[idx];
-}
-
-function getInitials(title: string): string {
-  const trimmed = title.trim();
-  if (!trimmed) {
-    return "?";
-  }
-  const parts = trimmed.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-  return trimmed.slice(0, 2).toUpperCase();
-}
 
 function formatConversationTime(ts: number): string {
   if (!ts) {
@@ -80,20 +68,65 @@ function formatConversationTime(ts: number): string {
 export const ConversationListView: React.FC<ConversationListViewProps> = ({
   session,
   conversations,
+  roster,
   loading,
   error,
   activeConversationId,
   compact = false,
   onOpen,
+  onOpenDirect,
+  onOpenGroup,
+  onFriendRequestAction,
   onUiAction,
 }) => {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterTab>("all");
   const [focusedIndex, setFocusedIndex] = useState<number>(-1);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const plusMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (plusMenuRef.current && !plusMenuRef.current.contains(e.target as Node)) {
+        setPlusMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleOutside);
+    return () => window.removeEventListener("mousedown", handleOutside);
+  }, [plusMenuOpen]);
 
   const statusMeta = STATUS_META[session.phase];
-  const hasFilters = search.trim().length > 0 || filter !== "all";
+  const hasFilters = search.trim().length > 0 || (filter !== "all" && filter !== "contacts");
+
+  const pendingIncomingRequests = useMemo(
+    () => roster.incomingRequests.filter((r) => r.status === 0),
+    [roster.incomingRequests],
+  );
+  const pendingOutgoingRequests = useMemo(
+    () => roster.outgoingRequests.filter((r) => r.status === 0),
+    [roster.outgoingRequests],
+  );
+
+  const filteredContacts = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const matchText = (text: string) => !query || text.toLowerCase().includes(query);
+    return {
+      incoming: pendingIncomingRequests.filter((r) =>
+        matchText(`${r.fromUserId}\n${r.requestMessage}`),
+      ),
+      outgoing: pendingOutgoingRequests.filter((r) =>
+        matchText(`${r.toUserId}\n${r.requestMessage}`),
+      ),
+      friends: roster.friends.filter((f) =>
+        matchText(`${f.displayName}\n${f.userId}`),
+      ),
+      groups: roster.groups.filter((g) =>
+        matchText(`${g.groupName}\n${g.groupId}`),
+      ),
+    };
+  }, [pendingIncomingRequests, pendingOutgoingRequests, roster.friends, roster.groups, search]);
 
   const { projectGroups, recentConversations, flatList } = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -210,6 +243,7 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
       .filter(Boolean)
       .join(" ");
 
+    const tone = getAvatarTone(item.targetId || item.conversationId);
     return (
       <button
         type="button"
@@ -224,15 +258,31 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
       >
         <div
           className="conv-avatar"
-          style={{ backgroundColor: avatarColor(item.conversationId) }}
+          style={{ backgroundColor: tone.bg, color: tone.fg }}
           aria-hidden="true"
         >
-          {getInitials(item.title)}
+          {item.kind === "group" ? (
+            <IconUsers size={16} />
+          ) : (
+            getInitials(item.title)
+          )}
         </div>
         <div className="conv-body">
           <div className="conv-row-top">
-            <span className="conv-title" title={item.title}>
-              {item.title}
+            <span className="conv-title-wrap">
+              <span className="conv-title" title={item.title}>
+                {item.title}
+              </span>
+              {item.pinned && (
+                <span className="conv-indicator-pin" title="已置顶">
+                  <IconPin size={11} />
+                </span>
+              )}
+              {(item.receiveOpt === 1 || item.receiveOpt === 2) && (
+                <span className="conv-indicator-mute" title={item.receiveOpt === 1 ? "已屏蔽" : "免打扰"}>
+                  <IconBellOff size={11} />
+                </span>
+              )}
             </span>
             <span className="conv-time">
               {formatConversationTime(item.lastMessageTime)}
@@ -270,13 +320,33 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
       onKeyDown={handleKeyDown}
     >
       <header className="conv-header">
-        <div className="brand-group">
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">CheeseIM</span>
-          <span className={`status-pill status-${statusMeta.tone}`}>
-            <span className="status-dot" aria-hidden="true" />
-            <span>{statusMeta.label}</span>
+        <div className="conv-user-chip" title={session.userId || statusMeta.label}>
+          {session.avatarDataUrl ? (
+            <img className="conv-user-avatar" src={session.avatarDataUrl} alt="" />
+          ) : session.userId ? (
+            (() => {
+              const userTone = getAvatarTone(`u:${session.userId}`);
+              return (
+                <span
+                  className="conv-user-avatar"
+                  style={{ backgroundColor: userTone.bg, color: userTone.fg }}
+                  aria-hidden="true"
+                >
+                  {getInitials(session.displayName || session.userId)}
+                </span>
+              );
+            })()
+          ) : (
+            <span className="brand-mark" aria-hidden="true" />
+          )}
+          <span className="conv-user-name">
+            {session.displayName || session.userId || "CheeseIM"}
           </span>
+          <span
+            className={`conv-status-dot status-${statusMeta.tone}`}
+            title={statusMeta.label}
+            aria-label={statusMeta.label}
+          />
         </div>
         <div className="header-actions">
           {isAuthBlocked ? (
@@ -290,43 +360,98 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
           ) : (
             <button
               type="button"
-              className="btn-ghost btn-xs"
+              className="btn-icon"
               onClick={() => onUiAction("refreshConversations")}
               title="刷新会话"
+              aria-label="刷新会话"
             >
-              刷新
+              <IconRefreshCw size={14} />
             </button>
           )}
           <button
             type="button"
-            className="btn-ghost btn-xs"
-            onClick={() => onUiAction("openSettings")}
-            title="打开设置"
+            className="btn-icon"
+            onClick={() => onUiAction("openSettingsPanel")}
+            title="个人设置"
+            aria-label="个人设置"
           >
-            设置
+            <IconSettings size={15} />
           </button>
         </div>
       </header>
 
       <div className="conv-toolbar">
-        <input
-          ref={searchInputRef}
-          type="search"
-          className="conv-search"
-          placeholder="搜索会话标题或消息…"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setFocusedIndex(-1);
-          }}
-          aria-label="搜索会话"
-        />
-        <div className="filter-tabs" role="tablist" aria-label="会话筛选">
+        <div className="conv-search-row">
+          <div className="conv-search-wrap">
+            <IconSearch size={13} className="conv-search-icon" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="conv-search"
+              placeholder={
+                filter === "contacts"
+                  ? "搜索好友、群聊或申请…"
+                  : "搜索会话标题或消息…"
+              }
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setFocusedIndex(-1);
+              }}
+              aria-label={filter === "contacts" ? "搜索通讯录" : "搜索会话"}
+            />
+          </div>
+          {!isAuthBlocked && (
+            <div className="conv-plus-wrap" ref={plusMenuRef}>
+              <button
+                type="button"
+                className="conv-plus-btn"
+                disabled={session.phase !== "connected"}
+                onClick={() => setPlusMenuOpen((v) => !v)}
+                aria-label="新建或添加"
+                aria-expanded={plusMenuOpen}
+                title="添加好友或创建群聊"
+              >
+                <IconPlus size={15} />
+              </button>
+              {plusMenuOpen && (
+                <div className="conv-plus-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="conv-plus-menu-item"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      onUiAction("addFriend");
+                    }}
+                  >
+                    <IconUserPlus size={13} />
+                    <span>添加好友</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="conv-plus-menu-item"
+                    onClick={() => {
+                      setPlusMenuOpen(false);
+                      onUiAction("createGroup");
+                    }}
+                  >
+                    <IconUsers size={13} />
+                    <span>创建群聊</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="conv-segmented" role="tablist" aria-label="会话筛选">
           {(
             [
               ["all", "全部"],
               ["unread", "未读"],
               ["group", "群聊"],
+              ["contacts", "通讯录"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -334,13 +459,30 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
               key={key}
               role="tab"
               aria-selected={filter === key}
-              className={filter === key ? "filter-tab filter-tab-active" : "filter-tab"}
+              className={
+                filter === key
+                  ? "conv-seg-tab conv-seg-tab-active"
+                  : "conv-seg-tab"
+              }
               onClick={() => {
                 setFilter(key);
                 setFocusedIndex(-1);
+                if (key === "contacts" && session.phase === "connected") {
+                  onUiAction("refreshRoster");
+                }
               }}
             >
-              {label}
+              <span>{label}</span>
+              {key === "contacts" && pendingIncomingRequests.length > 0 && (
+                <span
+                  className="badge badge-unread filter-tab-badge"
+                  aria-label={`${pendingIncomingRequests.length} 条待处理好友申请`}
+                >
+                  {pendingIncomingRequests.length > 99
+                    ? "99+"
+                    : pendingIncomingRequests.length}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -368,7 +510,7 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
                 <button
                   type="button"
                   className="btn-primary btn-sm"
-                  onClick={() => onUiAction("openSettings")}
+                  onClick={() => onUiAction("openVscodeSettings")}
                 >
                   打开设置
                 </button>
@@ -394,7 +536,7 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
               <button
                 type="button"
                 className="btn-secondary btn-sm"
-                onClick={() => onUiAction("openSettings")}
+                onClick={() => onUiAction("openVscodeSettings")}
               >
                 检查设置
               </button>
@@ -437,64 +579,288 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
           </div>
         )}
 
-        {loading && conversations.length === 0 && !isAuthBlocked && (
-          <div className="state-banner">
-            <p className="state-desc">正在同步会话列表…</p>
-          </div>
-        )}
-
-        {session.workspaceTrusted && session.activeProjectLabel && !isAuthBlocked && (
-          <section className="conv-section" aria-label="当前项目群">
-            <div className="conv-section-header">
-              <span className="conv-section-title" title={session.activeProjectLabel}>
-                当前项目 · {session.activeProjectLabel}
-              </span>
-              <button
-                type="button"
-                className="btn-ghost btn-xs"
-                onClick={() => onUiAction("manageProjectGroups")}
-              >
-                关联项目群
-              </button>
-            </div>
-            {projectGroups.length > 0 ? (
-              projectGroups.map((item, idx) => renderItem(item, idx))
-            ) : (
-              <div className="conv-section-empty">
-                尚未关联项目群，点击右上角「关联项目群」快速绑定。
-              </div>
+        {!isAuthBlocked && filter === "contacts" ? (
+          <div className="contacts-panel" aria-label="通讯录">
+            {(filteredContacts.incoming.length > 0 ||
+              filteredContacts.outgoing.length > 0) && (
+              <section className="conv-section" aria-label="好友申请">
+                <div className="conv-section-header">
+                  <span className="conv-section-title">
+                    好友申请 ({filteredContacts.incoming.length + filteredContacts.outgoing.length})
+                  </span>
+                </div>
+                {filteredContacts.incoming.map((req) => (
+                  <div
+                    key={`in-${req.fromUserId}`}
+                    className="contact-request-card"
+                  >
+                    <div className="contact-request-main">
+                      <span className="conv-title" title={req.fromUserId}>
+                        {req.fromUserId}
+                      </span>
+                      <span className="badge badge-pending">收到申请</span>
+                    </div>
+                    {req.requestMessage && (
+                      <div className="contact-request-msg" title={req.requestMessage}>
+                        {req.requestMessage}
+                      </div>
+                    )}
+                    <div className="contact-request-actions">
+                      <button
+                        type="button"
+                        className="btn-primary btn-xs"
+                        disabled={session.phase !== "connected"}
+                        onClick={() =>
+                          onFriendRequestAction("accept", req.fromUserId)
+                        }
+                      >
+                        同意
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        disabled={session.phase !== "connected"}
+                        onClick={() =>
+                          onFriendRequestAction("reject", req.fromUserId)
+                        }
+                      >
+                        拒绝
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {filteredContacts.outgoing.map((req) => (
+                  <div
+                    key={`out-${req.toUserId}`}
+                    className="contact-request-card"
+                  >
+                    <div className="contact-request-main">
+                      <span className="conv-title" title={req.toUserId}>
+                        {req.toUserId}
+                      </span>
+                      <span className="badge">待对方确认</span>
+                    </div>
+                    {req.requestMessage && (
+                      <div className="contact-request-msg" title={req.requestMessage}>
+                        {req.requestMessage}
+                      </div>
+                    )}
+                    <div className="contact-request-actions">
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        disabled={session.phase !== "connected"}
+                        onClick={() =>
+                          onFriendRequestAction("cancel", req.toUserId)
+                        }
+                      >
+                        撤回
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </section>
             )}
-          </section>
-        )}
 
-        {!isAuthBlocked && (
-          <section className="conv-section" aria-label="最近会话">
-            <div className="conv-section-header">
-              <span className="conv-section-title">最近会话</span>
-            </div>
-            {recentConversations.map((item, idx) =>
-              renderItem(item, projectGroups.length + idx),
-            )}
-          </section>
-        )}
-
-        {!loading && !isAuthBlocked && flatList.length === 0 && (
-          <div className="state-banner">
-            <p className="state-desc">
-              {hasFilters ? "没有符合筛选条件的会话。" : "暂无会话。"}
-            </p>
-            {hasFilters && (
-              <div className="state-actions">
+            <section className="conv-section" aria-label="好友列表">
+              <div className="conv-section-header">
+                <span className="conv-section-title">
+                  好友 ({filteredContacts.friends.length})
+                </span>
                 <button
                   type="button"
-                  className="btn-secondary btn-xs"
-                  onClick={handleClearFilters}
+                  className="btn-ghost btn-xs"
+                  disabled={session.phase !== "connected"}
+                  onClick={() => onUiAction("addFriend")}
                 >
-                  清除筛选
+                  添加
                 </button>
               </div>
-            )}
+              {filteredContacts.friends.length > 0 ? (
+                filteredContacts.friends.map((friend) => {
+                  const tone = getAvatarTone(friend.userId);
+                  return (
+                  <button
+                    type="button"
+                    key={friend.userId}
+                    className="conv-item"
+                    onClick={() => onOpenDirect(friend.userId, friend.displayName)}
+                  >
+                    <div
+                      className="conv-avatar"
+                      style={{ backgroundColor: tone.bg, color: tone.fg }}
+                      aria-hidden="true"
+                    >
+                      {getInitials(friend.displayName || friend.userId)}
+                    </div>
+                    <div className="conv-body">
+                      <div className="conv-row-top">
+                        <span className="conv-title" title={friend.displayName}>
+                          {friend.displayName || friend.userId}
+                        </span>
+                      </div>
+                      <div className="conv-row-bottom">
+                        <span className="conv-preview" title={friend.userId}>
+                          {friend.userId}
+                        </span>
+                        <span className="conv-tags">
+                          <span className="badge">发消息</span>
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                  );
+                })
+              ) : (
+                <div className="conv-section-empty">
+                  {search.trim()
+                    ? "没有匹配的好友。"
+                    : "暂无好友，点击右上角「添加」发送好友申请。"}
+                </div>
+              )}
+            </section>
+
+            <section className="conv-section" aria-label="我的群聊">
+              <div className="conv-section-header">
+                <span className="conv-section-title">
+                  我的群聊 ({filteredContacts.groups.length})
+                </span>
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  disabled={session.phase !== "connected"}
+                  onClick={() => onUiAction("createGroup")}
+                >
+                  新建
+                </button>
+              </div>
+              {filteredContacts.groups.length > 0 ? (
+                filteredContacts.groups.map((group) => {
+                  const tone = getAvatarTone(group.groupId);
+                  return (
+                  <button
+                    type="button"
+                    key={group.groupId}
+                    className="conv-item"
+                    onClick={() => onOpenGroup(group.groupId, group.groupName)}
+                  >
+                    <div
+                      className="conv-avatar"
+                      style={{ backgroundColor: tone.bg, color: tone.fg }}
+                      aria-hidden="true"
+                    >
+                      <IconUsers size={16} />
+                    </div>
+                    <div className="conv-body">
+                      <div className="conv-row-top">
+                        <span className="conv-title" title={group.groupName}>
+                          {group.groupName || group.groupId}
+                        </span>
+                      </div>
+                      <div className="conv-row-bottom">
+                        <span className="conv-preview" title={group.groupId}>
+                          群 ID · {group.groupId}
+                        </span>
+                        <span className="conv-tags">
+                          <span className="badge">进群聊</span>
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                  );
+                })
+              ) : (
+                <div className="conv-section-empty">
+                  {search.trim()
+                    ? "没有匹配的群聊。"
+                    : "暂未加入任何群聊，点击右上角「新建」发起群聊。"}
+                </div>
+              )}
+            </section>
           </div>
+        ) : (
+          <>
+            {loading && conversations.length === 0 && !isAuthBlocked && (
+              <div className="state-banner">
+                <p className="state-desc">正在同步会话列表…</p>
+              </div>
+            )}
+
+            {session.workspaceTrusted && session.activeProjectLabel && !isAuthBlocked && (
+              <section className="conv-section" aria-label="当前项目群">
+                <div className="conv-section-header">
+                  <span className="conv-section-title" title={session.activeProjectLabel}>
+                    当前项目 · {session.activeProjectLabel}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    onClick={() => onUiAction("manageProjectGroups")}
+                  >
+                    关联项目群
+                  </button>
+                </div>
+                {projectGroups.length > 0 ? (
+                  projectGroups.map((item, idx) => renderItem(item, idx))
+                ) : (
+                  <div className="conv-section-empty">
+                    尚未关联项目群，点击右上角「关联项目群」快速绑定。
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!isAuthBlocked && (
+              <section className="conv-section" aria-label="最近会话">
+                <div className="conv-section-header">
+                  <span className="conv-section-title">最近会话</span>
+                </div>
+                {recentConversations.map((item, idx) =>
+                  renderItem(item, projectGroups.length + idx),
+                )}
+              </section>
+            )}
+
+            {!loading && !isAuthBlocked && flatList.length === 0 && (
+              <div className="state-banner">
+                <p className="state-desc">
+                  {hasFilters
+                    ? "没有符合筛选条件的会话。"
+                    : "暂无会话，你可以先添加好友或创建群聊。"}
+                </p>
+                <div className="state-actions">
+                  {hasFilters ? (
+                    <button
+                      type="button"
+                      className="btn-secondary btn-xs"
+                      onClick={handleClearFilters}
+                    >
+                      清除筛选
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="btn-primary btn-xs"
+                        disabled={session.phase !== "connected"}
+                        onClick={() => onUiAction("addFriend")}
+                      >
+                        + 添加好友
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        disabled={session.phase !== "connected"}
+                        onClick={() => onUiAction("createGroup")}
+                      >
+                        + 创建群聊
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

@@ -176,7 +176,7 @@ describe("A5–A8 Host Integration: Project Groups, Share Safety, Read-Only Loca
       "cheeseim.wsUrl": ENDPOINTS.wsUrl,
       "cheeseim.maxMessageBytes": DEFAULT_MAX_MESSAGE_BYTES,
     });
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cheeseim-a5a8-"));
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cheeseim-a5a8-")));
     repoRoot = path.join(tmpDir, "repo");
     fs.mkdirSync(path.join(repoRoot, "src"), { recursive: true });
     filePath = path.join(repoRoot, "src", "app.ts");
@@ -655,13 +655,13 @@ describe("A5–A8 Host Integration: Project Groups, Share Safety, Read-Only Loca
     expect(h.getOpenedEditors().length).toBe(1);
     expect(h.getOpenedEditors()[0].selection?.start.line).toBe(1);
 
-    // 3. Commit summary verifies full hash.
+    // 3. Commit summary verifies full hash and opens read-only diff document.
     const commitShare = encodeCommitShare({
       repo: REPO_KEY,
       rev: COMMIT_C1,
       subject: "feat: initial commit",
     });
-    h.vscodeModule.window.showWarningMessage.mockResolvedValueOnce(undefined);
+    h.vscodeModule.window.showInformationMessage.mockResolvedValueOnce(undefined);
     await git.locateFromMessage({
       localId: "m-commit",
       conversationId: "g:G1",
@@ -673,7 +673,11 @@ describe("A5–A8 Host Integration: Project Groups, Share Safety, Read-Only Loca
       deliveryState: "committed",
       revoked: false,
     } as MessageRecord);
-    expect(h.vscodeModule.window.showWarningMessage).toHaveBeenCalledWith(
+    const commitEditor = h.getOpenedEditors().at(-1);
+    expect(commitEditor?.document.uri.scheme).toBe("cheeseim-readonly");
+    expect(commitEditor?.document.uri.path).toBe(`/commit-${COMMIT_C1.slice(0, 7)}.diff`);
+    expect(commitEditor?.document.getText()).toContain(COMMIT_C1);
+    expect(h.vscodeModule.window.showInformationMessage).toHaveBeenCalledWith(
       expect.stringContaining(COMMIT_C1),
       "复制完整提交 ID",
     );

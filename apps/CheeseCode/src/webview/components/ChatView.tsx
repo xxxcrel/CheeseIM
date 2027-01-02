@@ -1,3 +1,4 @@
+import { Copy, CornerUpLeft, Undo2 } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -7,17 +8,43 @@ import React, {
   useState,
 } from "react";
 import type {
+  AttachmentMediaPayload,
+  AttachmentMediaVariant,
   ConnectionPhase,
+  ConversationActionKind,
+  ConversationDetailPayload,
   ConversationProjection,
+  FriendRequestActionKind,
+  GroupMemberActionKind,
   MessageDeliveryState,
   MessageProjection,
+  ReplyToPayload,
+  RosterPayload,
   SessionStatusPayload,
   SharePreviewProjection,
   UiActionKind,
 } from "../../shared/events";
+import { parseShareMessage } from "../../shared/shareFormat";
+import { getAvatarTone, getInitials } from "../avatar";
+import { AttachmentCard } from "./AttachmentCard";
 import { CodeCard } from "./CodeCard";
 import { ConversationListView } from "./ConversationListView";
+import { ConversationSettingsPanel } from "./ConversationSettingsPanel";
+import {
+  IconArrowUp,
+  IconCheck,
+  IconCheckCheck,
+  IconChevronLeft,
+  IconFileText,
+  IconGitCommit,
+  IconPanelRight,
+  IconPaperclip,
+  IconUsers,
+  IconX,
+} from "./Icons";
 import { SharePreviewPanel } from "./SharePreviewPanel";
+
+import "./chat-actions.css";
 
 export interface MessagesState {
   conversationId: string;
@@ -45,15 +72,26 @@ export interface ChatViewProps {
   viewKind: "chat" | "sideChat";
   session: SessionStatusPayload;
   conversations: ConversationProjection[];
+  roster: RosterPayload;
   conversationsLoading: boolean;
   conversationsError?: string;
   messagesState: MessagesState | null;
   draft: DraftState | null;
+  conversationDetail: ConversationDetailPayload | null;
   sharePreview: SharePreviewProjection | null;
+  attachmentMediaByLocalId: Record<string, AttachmentMediaPayload>;
   onOpenConversation: (conversationId: string) => void;
+  onOpenDirect: (targetUserId: string, title?: string) => void;
+  onOpenGroup: (groupId: string, groupName?: string) => void;
+  onFriendRequestAction: (
+    action: FriendRequestActionKind,
+    friendUserId: string,
+  ) => void;
   onLoadOlder: (earliestSeq: number) => void;
   onDraftChange: (draftVersion: number, text: string) => void;
-  onSendText: (draftVersion: number) => void;
+  onSendText: (draftVersion: number, replyTo?: ReplyToPayload) => void;
+  onCopyText: (text: string) => void;
+  onRevokeMessage: (conversationId: string, serverMsgId: string) => void;
   onRetryMessage: (clientMsgId: string) => void;
   onFocusChange: (focused: boolean) => void;
   onAtBottomChange: (
@@ -64,17 +102,30 @@ export interface ChatViewProps {
   onCancelPreview: (previewId: string) => void;
   onLogPreviewEdit: (previewId: string, editedText: string) => void;
   onLocate: (ref: { serverMsgId?: string; localId: string }) => void;
+  onLoadAttachmentMedia: (ref: {
+    localId: string;
+    serverMsgId?: string;
+    variant?: AttachmentMediaVariant;
+  }) => void;
+  onDownloadAttachment: (ref: { localId: string; serverMsgId?: string }) => void;
+  onLoadConversationDetail: () => void;
+  onUpdateConversationPref: (patch: {
+    pinned?: boolean;
+    recvMsgOpt?: 0 | 1 | 2;
+  }) => void;
+  onConversationAction: (action: ConversationActionKind) => void;
+  onGroupMemberAction: (action: GroupMemberActionKind, userId: string) => void;
   onUiAction: (action: UiActionKind) => void;
 }
 
-const DELIVERY_META: Record<MessageDeliveryState, { icon: string; label: string }> = {
-  sending: { icon: "◔", label: "发送中" },
-  broker_accepted: { icon: "◌", label: "已受理" },
-  sent: { icon: "✓", label: "已提交" },
-  committed: { icon: "✓", label: "已提交" },
-  delivered: { icon: "✓✓", label: "已送达" },
-  read: { icon: "✓✓", label: "已读" },
-  failed: { icon: "!", label: "发送失败" },
+const DELIVERY_META: Record<MessageDeliveryState, { label: string }> = {
+  sending: { label: "发送中" },
+  broker_accepted: { label: "已受理" },
+  sent: { label: "已提交" },
+  committed: { label: "已提交" },
+  delivered: { label: "已送达" },
+  read: { label: "已读" },
+  failed: { label: "发送失败" },
 };
 
 const PHASE_HINT: Partial<Record<ConnectionPhase, string>> = {
@@ -115,25 +166,50 @@ function formatMessageTime(ts: number, compact: boolean): string {
   return `${hh}:${mm}:${ss}`;
 }
 
+const MEDIA_LABELS = { image: "图片", voice: "语音", video: "视频", file: "文件" };
+
+function messageContent(message: MessageProjection): string {
+  if (message.attachment) {
+    return message.attachment.fileName || MEDIA_LABELS[message.attachment.kind];
+  }
+  const share = parseShareMessage(message.text);
+  if (!share) return message.text;
+  return share.kind === "commit" ? share.subject : share.body;
+}
+
 export const ChatView: React.FC<ChatViewProps> = ({
   viewKind,
   session,
   conversations,
+  roster,
   conversationsLoading,
   conversationsError,
   messagesState,
   draft,
+  conversationDetail,
   sharePreview,
+  attachmentMediaByLocalId,
   onOpenConversation,
+  onOpenDirect,
+  onOpenGroup,
+  onFriendRequestAction,
   onLoadOlder,
   onDraftChange,
   onSendText,
+  onCopyText,
+  onRevokeMessage,
   onRetryMessage,
   onFocusChange,
   onAtBottomChange,
   onCancelPreview,
   onLogPreviewEdit,
   onLocate,
+  onLoadAttachmentMedia,
+  onDownloadAttachment,
+  onLoadConversationDetail,
+  onUpdateConversationPref,
+  onConversationAction,
+  onGroupMemberAction,
   onUiAction,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -141,7 +217,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [isCompact, setIsCompact] = useState<boolean>(viewKind === "sideChat");
+  const [isWideInspector, setIsWideInspector] = useState<boolean>(
+    viewKind !== "sideChat",
+  );
   const [showPicker, setShowPicker] = useState<boolean>(false);
+  const [showInspector, setShowInspector] = useState<boolean>(false);
+
+  const [replyId, setReplyId] = useState<string>();
+  const [copiedLocalId, setCopiedLocalId] = useState<string | null>(null);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const revokeConfirmTimerRef = useRef<number | null>(null);
+  const activeReply = replyId
+    ? messagesState?.items.find((msg) => msg.serverMsgId === replyId && !msg.revoked)
+    : undefined;
+  const clearReply = () => {
+    setReplyId(undefined);
+    textareaRef.current?.focus();
+  };
+  const useModEnter = session.sendKey === "mod+enter";
+  const sendHint = useModEnter ? "Ctrl/Cmd+Enter 发送，Enter 换行" : "Enter 发送，Shift+Enter 换行";
+
+  useEffect(() => {
+    setReplyId(undefined);
+    setSendingDraftVersion(null);
+    setCopiedLocalId(null);
+    setConfirmRevokeId(null);
+  }, [messagesState?.conversationId, session.userId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (revokeConfirmTimerRef.current !== null) window.clearTimeout(revokeConfirmTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyMessage = (msg: MessageProjection) => {
+    onCopyText(messageContent(msg));
+    setCopiedLocalId(msg.localId);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedLocalId(null), 1200);
+  };
+
+  const handleRevokeClick = (conversationId: string, serverMsgId: string) => {
+    if (confirmRevokeId !== serverMsgId) {
+      setConfirmRevokeId(serverMsgId);
+      if (revokeConfirmTimerRef.current !== null) window.clearTimeout(revokeConfirmTimerRef.current);
+      revokeConfirmTimerRef.current = window.setTimeout(() => setConfirmRevokeId(null), 3000);
+      return;
+    }
+    setConfirmRevokeId(null);
+    if (revokeConfirmTimerRef.current !== null) window.clearTimeout(revokeConfirmTimerRef.current);
+    onRevokeMessage(conversationId, serverMsgId);
+  };
 
   // IME composition guard (§1.3 / A10)
   const isComposingRef = useRef<boolean>(false);
@@ -169,6 +297,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     const updateWidth = (width: number) => {
       setIsCompact(width < 420);
+      setIsWideInspector(viewKind !== "sideChat" && width >= 680);
     };
     updateWidth(el.getBoundingClientRect().width);
     const observer = new ResizeObserver((entries) => {
@@ -178,7 +307,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [viewKind]);
+
+  // Fetch conversation detail when inspector opens or active conversation changes.
+  useEffect(() => {
+    if (showInspector && messagesState?.conversationId) {
+      onLoadConversationDetail();
+    }
+  }, [showInspector, messagesState?.conversationId, onLoadConversationDetail]);
 
   // Release double-send lock when draftVersion advances or text changes
   useEffect(() => {
@@ -188,6 +324,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       draft.draftVersion !== sendingDraftVersion
     ) {
       setSendingDraftVersion(null);
+      if (!draft.text) setReplyId(undefined);
     }
   }, [draft, sendingDraftVersion]);
 
@@ -347,6 +484,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const canSend =
     Boolean(draft) &&
     Boolean(messagesState) &&
+    draft!.conversationId === messagesState!.conversationId &&
     draft!.editable &&
     session.phase === "connected" &&
     draft!.text.trim().length > 0 &&
@@ -357,11 +495,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
     setSendingDraftVersion(draft.draftVersion);
-    onSendText(draft.draftVersion);
+    const replyTo = activeReply?.serverMsgId
+      ? { serverMsgId: activeReply.serverMsgId, preview: messageContent(activeReply).slice(0, 80) }
+      : undefined;
+    onSendText(draft.draftVersion, replyTo);
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
+      if (activeReply) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearReply();
+        return;
+      }
       if (isCompact) {
         e.preventDefault();
         setShowPicker(true);
@@ -371,7 +518,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       return;
     }
 
-    if (e.key === "Enter" && !e.shiftKey) {
+    const modPressed = e.ctrlKey || e.metaKey;
+    if (e.key === "Enter" && !e.shiftKey && !e.altKey && modPressed === useModEnter) {
       // Strict IME composition guard: never send while selecting Chinese/Japanese/Korean candidates.
       const nativeEvent = e.nativeEvent;
       if (
@@ -413,6 +561,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     onOpenConversation(conversationId);
   };
 
+  const handleOpenDirectFromPicker = (targetUserId: string, title?: string) => {
+    setShowPicker(false);
+    onOpenDirect(targetUserId, title);
+  };
+
+  const handleOpenGroupFromPicker = (groupId: string, groupName?: string) => {
+    setShowPicker(false);
+    onOpenGroup(groupId, groupName);
+  };
+
   // Embedded conversation picker when compact user clicks Back or no conversation is open
   if (showPicker || (!messagesState && viewKind === "sideChat")) {
     return (
@@ -423,11 +581,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <ConversationListView
           session={session}
           conversations={conversations}
+          roster={roster}
           loading={conversationsLoading}
           error={conversationsError}
           activeConversationId={messagesState?.conversationId}
           compact={isCompact}
           onOpen={handleOpenFromPicker}
+          onOpenDirect={handleOpenDirectFromPicker}
+          onOpenGroup={handleOpenGroupFromPicker}
+          onFriendRequestAction={onFriendRequestAction}
           onUiAction={onUiAction}
         />
       </div>
@@ -461,35 +623,60 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const draftText = draft?.text ?? "";
   const draftEditable = draft?.editable ?? false;
 
+  const canReturnToList = viewKind === "sideChat" || isCompact;
+  const returnToList = () => {
+    setShowInspector(false);
+    setShowPicker(true);
+  };
+
   return (
     <div
       ref={rootRef}
       className={isCompact ? "chat-shell chat-compact" : "chat-shell"}
+      data-density={session.density ?? "comfortable"}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && isCompact && document.activeElement !== textareaRef.current) {
-          setShowPicker(true);
+        if (e.key === "Escape" && canReturnToList && document.activeElement !== textareaRef.current) {
+          returnToList();
         }
       }}
     >
       <header className="chat-header">
         <div className="chat-header-left">
-          {isCompact && (
+          {canReturnToList && (
             <button
               type="button"
-              className="btn-ghost btn-xs chat-back-btn"
-              onClick={() => setShowPicker(true)}
+              className="btn-icon btn-xs chat-back-btn"
+              onClick={returnToList}
               aria-label="返回会话列表"
+              title="返回会话列表"
             >
-              ← 返回
+              <IconChevronLeft size={16} />
             </button>
           )}
-          <div className="chat-header-info">
+          {(() => {
+            const hTone = getAvatarTone(
+              messagesState.targetId || messagesState.conversationId,
+            );
+            return (
+              <div
+                className="chat-header-avatar"
+                style={{ backgroundColor: hTone.bg, color: hTone.fg }}
+                aria-hidden="true"
+              >
+                {messagesState.kind === "group" ? (
+                  <IconUsers size={16} />
+                ) : (
+                  getInitials(messagesState.title)
+                )}
+              </div>
+            );
+          })()}
+          <div className="chat-header-title-row">
             <span className="chat-title" title={messagesState.title}>
               {messagesState.title}
             </span>
-            <span className="chat-subtitle">
+            <span className="chat-kind-pill">
               {messagesState.kind === "group" ? "群聊" : "单聊"}
-              {!isCompact && messagesState.targetId ? ` · ${messagesState.targetId}` : ""}
             </span>
           </div>
         </div>
@@ -500,24 +687,40 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <span>{phaseHint}</span>
             </span>
           )}
+          <button
+            type="button"
+            className={
+              showInspector
+                ? "btn-icon btn-icon-active"
+                : "btn-icon"
+            }
+            onClick={() => setShowInspector((v) => !v)}
+            aria-label="会话详情与设置"
+            aria-pressed={showInspector}
+            title="会话详情与设置"
+          >
+            <IconPanelRight size={16} />
+          </button>
         </div>
       </header>
 
-      {sharePreview && (
-        <SharePreviewPanel
-          preview={sharePreview}
-          onCancel={onCancelPreview}
-          onLogEdit={onLogPreviewEdit}
-        />
-      )}
+      <div className="chat-workspace">
+        <div className="chat-main-column">
+          {sharePreview && (
+            <SharePreviewPanel
+              preview={sharePreview}
+              onCancel={onCancelPreview}
+              onLogEdit={onLogPreviewEdit}
+            />
+          )}
 
-      <div
-        ref={scrollRef}
-        className="chat-messages-scroll"
-        onScroll={handleScroll}
-        role="log"
-        aria-label="消息记录"
-      >
+          <div
+            ref={scrollRef}
+            className="chat-messages-scroll"
+            onScroll={handleScroll}
+            role="log"
+            aria-label="消息记录"
+          >
         <div className="chat-history-top">
           {messagesState.loadingOlder && (
             <span className="history-hint">正在加载更早消息…</span>
@@ -575,6 +778,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             msg.sendTime - prev.sendTime < 5 * 60 * 1000;
 
           const delivery = DELIVERY_META[msg.deliveryState];
+          const canReply = Boolean(msg.serverMsgId && !msg.revoked && msg.deliveryState !== "failed");
+          const senderTone = getAvatarTone(msg.senderId || msg.senderName);
 
           return (
             <React.Fragment key={msg.localId}>
@@ -592,43 +797,126 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   .filter(Boolean)
                   .join(" ")}
                 data-local-id={msg.localId}
+                onContextMenu={(event) => {
+                  const firstAction = event.currentTarget.querySelector<HTMLButtonElement>(".msg-actions button");
+                  if (firstAction && !window.getSelection()?.toString()) {
+                    event.preventDefault();
+                    firstAction.focus({ preventScroll: true });
+                  }
+                }}
               >
-                {!grouped && (
-                  <div className="msg-meta">
-                    <span className="msg-sender">{msg.senderName || msg.senderId}</span>
-                    <span className="msg-time">
-                      {formatMessageTime(msg.sendTime, isCompact)}
-                    </span>
+                {!grouped ? (
+                  <div
+                    className="msg-avatar"
+                    style={{ backgroundColor: senderTone.bg, color: senderTone.fg }}
+                    aria-hidden="true"
+                  >
+                    {getInitials(msg.senderName || msg.senderId)}
                   </div>
+                ) : (
+                  <div className="msg-avatar-spacer" aria-hidden="true" />
                 )}
 
-                <div className="msg-bubble">
-                  {msg.revoked ? (
-                    <div className="msg-revoked">
-                      {msg.revokeOperatorName
-                        ? `${msg.revokeOperatorName} 撤回了一条消息`
-                        : "该消息已被撤回"}
+                <div className="msg-content">
+                  {!grouped && (
+                    <div className="msg-meta">
+                      {!msg.isSelf && (
+                        <span className="msg-sender">
+                          {msg.senderName || msg.senderId}
+                        </span>
+                      )}
+                      <span className="msg-time">
+                        {formatMessageTime(msg.sendTime, true)}
+                      </span>
                     </div>
-                  ) : (
-                    <>
-                      <CodeCard message={msg} onLocate={onLocate} />
-                      <PlainTextOrNothing message={msg} />
-                    </>
                   )}
-                </div>
 
-                {msg.isSelf && !msg.revoked && (
-                  <div
-                    className={`msg-status msg-status-${msg.deliveryState}`}
-                  >
-                    <span aria-hidden="true">{delivery.icon}</span>
-                    <span>{delivery.label}</span>
-                    {msg.deliveryState === "failed" && msg.failReason && (
-                      <span className="msg-fail-reason">{msg.failReason}</span>
+                  <div className="msg-bubble-line">
+                    {msg.isSelf && !msg.revoked && (
+                      <span
+                        className={`msg-tick msg-status-${msg.deliveryState}`}
+                        title={delivery.label}
+                        aria-label={delivery.label}
+                      >
+                        {msg.deliveryState === "read" ||
+                        msg.deliveryState === "delivered" ? (
+                          <IconCheckCheck size={14} />
+                        ) : msg.deliveryState === "sent" ||
+                          msg.deliveryState === "committed" ||
+                          msg.deliveryState === "broker_accepted" ? (
+                          <IconCheck size={13} />
+                        ) : null}
+                      </span>
                     )}
-                    {msg.deliveryState === "failed" &&
-                      msg.canRetry &&
-                      msg.clientMsgId && (
+
+                    <div className="msg-bubble">
+                      {!msg.revoked && msg.replyToMsgId && (
+                        <blockquote className="msg-quote">{msg.replyToPreview || "引用消息"}</blockquote>
+                      )}
+                      {msg.revoked ? (
+                        <div className="msg-revoked">
+                          {msg.revokeOperatorName
+                            ? `${msg.revokeOperatorName} 撤回了一条消息`
+                            : "该消息已被撤回"}
+                        </div>
+                      ) : msg.attachment ? (
+                        <AttachmentCard
+                          message={msg}
+                          attachment={msg.attachment}
+                          media={attachmentMediaByLocalId[msg.localId]}
+                          onLoadMedia={onLoadAttachmentMedia}
+                          onDownload={onDownloadAttachment}
+                        />
+                      ) : (
+                        <>
+                          <CodeCard message={msg} onLocate={onLocate} />
+                          <PlainTextOrNothing message={msg} />
+                        </>
+                      )}
+                    </div>
+                    {!msg.revoked && (
+                      <div role="group" aria-label="消息操作" className="msg-actions">
+                        <button
+                          type="button"
+                          title={copiedLocalId === msg.localId ? "已复制" : "复制"}
+                          aria-label={copiedLocalId === msg.localId ? "已复制" : "复制消息"}
+                          onClick={() => handleCopyMessage(msg)}
+                        >
+                          {copiedLocalId === msg.localId ? <IconCheck size={13} /> : <Copy size={13} />}
+                        </button>
+                        {canReply && (
+                          <button type="button" title="引用回复" aria-label="引用回复" disabled={!draftEditable || session.phase !== "connected"}
+                            onClick={() => { setReplyId(msg.serverMsgId); textareaRef.current?.focus(); }}>
+                            <CornerUpLeft size={13} />
+                          </button>
+                        )}
+                        {msg.isSelf && canReply && (
+                          <button
+                            type="button"
+                            className={
+                              confirmRevokeId === msg.serverMsgId
+                                ? "msg-revoke-action msg-revoke-confirm"
+                                : "msg-revoke-action"
+                            }
+                            title={confirmRevokeId === msg.serverMsgId ? "再次点击确认撤回" : "撤回消息"}
+                            aria-label={confirmRevokeId === msg.serverMsgId ? "确认撤回消息" : "撤回消息"}
+                            disabled={session.phase !== "connected"}
+                            onClick={() => handleRevokeClick(messagesState.conversationId, msg.serverMsgId!)}
+                          >
+                            {confirmRevokeId === msg.serverMsgId ? "确认?" : <Undo2 size={13} />}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {msg.isSelf && !msg.revoked && msg.deliveryState === "failed" && (
+                    <div className="msg-status msg-status-failed">
+                      <span>{delivery.label}</span>
+                      {msg.failReason && (
+                        <span className="msg-fail-reason">{msg.failReason}</span>
+                      )}
+                      {msg.canRetry && msg.clientMsgId && (
                         <button
                           type="button"
                           className="btn-secondary btn-xs msg-retry-btn"
@@ -637,66 +925,151 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           重试
                         </button>
                       )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </article>
             </React.Fragment>
           );
         })}
-      </div>
+          </div>
 
-      <footer className="chat-composer">
-        {!draftEditable && (
-          <div className="composer-readonly-note">
-            当前视图为只读（草稿正在另一窗口编辑，聚焦此处后可接管编辑）。
-          </div>
-        )}
-        {draft?.conflict && (
-          <div className="composer-readonly-note composer-conflict-note">
-            检测到草稿版本冲突，已同步为最新内容。
-          </div>
-        )}
-        <div className="composer-row">
-          <textarea
-            ref={textareaRef}
-            className="composer-textarea"
-            value={draftText}
-            onChange={(e) => {
-              if (!draft) {
-                return;
-              }
-              onDraftChange(draft.draftVersion, e.target.value);
-            }}
-            onKeyDown={handleComposerKeyDown}
-            onCompositionStart={handleCompositionStart}
-            onCompositionEnd={handleCompositionEnd}
-            disabled={!draftEditable || session.phase !== "connected"}
-            placeholder={
-              session.phase !== "connected"
-                ? phaseHint || "离线中…"
-                : "输入消息，Enter 发送，Shift+Enter 换行"
-            }
-            rows={isCompact ? 2 : 3}
-            aria-label="输入消息"
-          />
-          <button
-            type="button"
-            className="btn-primary composer-send-btn"
-            disabled={!canSend}
-            onClick={submitDraft}
-          >
-            {sendingDraftVersion !== null && sendingDraftVersion === draft?.draftVersion
-              ? "发送中"
-              : "发送"}
-          </button>
+          <footer className="chat-composer">
+            {!draftEditable && (
+              <div className="composer-readonly-note">
+                当前视图为只读（草稿正在另一窗口编辑，聚焦此处后可接管编辑）。
+              </div>
+            )}
+            {draft?.conflict && (
+              <div className="composer-readonly-note composer-conflict-note">
+                检测到草稿版本冲突，已同步为最新内容。
+              </div>
+            )}
+            <div className="composer-box">
+              {activeReply && (
+                <div className="composer-reply">
+                  <span><strong>回复 {activeReply.senderName || activeReply.senderId}</strong> {messageContent(activeReply).slice(0, 80)}</span>
+                  <button type="button" className="btn-icon btn-xs" aria-label="取消引用" title="取消引用"
+                    onClick={clearReply}>
+                    <IconX size={14} />
+                  </button>
+                </div>
+              )}
+              <div className="composer-box-toolbar" aria-label="快捷分享工具栏">
+                <button
+                  type="button"
+                  className="composer-tool-icon-btn"
+                  disabled={session.phase !== "connected"}
+                  onClick={() => onUiAction("sendAttachment")}
+                  title="发送图片、语音、视频或文件"
+                  aria-label="发送附件"
+                >
+                  <IconPaperclip size={15} />
+                  {!isCompact && <span>附件</span>}
+                </button>
+                <button
+                  type="button"
+                  className="composer-tool-icon-btn"
+                  disabled={
+                    session.phase !== "connected" ||
+                    !session.workspaceTrusted ||
+                    !session.gitAvailable
+                  }
+                  onClick={() => onUiAction("shareCommit")}
+                  title={
+                    !session.workspaceTrusted
+                      ? "未受信任工作区已禁用提交分享"
+                      : !session.gitAvailable
+                        ? "当前工作区未检测到 Git 仓库"
+                        : "选择最近 Commit 摘要分享到会话"
+                  }
+                  aria-label="分享 Commit"
+                >
+                  <IconGitCommit size={15} />
+                  {!isCompact && <span>Commit</span>}
+                </button>
+                <button
+                  type="button"
+                  className="composer-tool-icon-btn"
+                  disabled={
+                    session.phase !== "connected" || !session.workspaceTrusted
+                  }
+                  onClick={() => onUiAction("shareLog")}
+                  title={
+                    !session.workspaceTrusted
+                      ? "未受信任工作区已禁用日志分享"
+                      : "从选区或剪贴板自动脱敏后分享日志"
+                  }
+                  aria-label="分享脱敏日志"
+                >
+                  <IconFileText size={15} />
+                  {!isCompact && <span>脱敏日志</span>}
+                </button>
+              </div>
+              <div className="composer-box-body">
+                <textarea
+                  ref={textareaRef}
+                  className="composer-textarea"
+                  value={draftText}
+                  onChange={(e) => {
+                    if (!draft) {
+                      return;
+                    }
+                    onDraftChange(draft.draftVersion, e.target.value);
+                  }}
+                  onKeyDown={handleComposerKeyDown}
+                  onCompositionStart={handleCompositionStart}
+                  onCompositionEnd={handleCompositionEnd}
+                  disabled={!draftEditable || session.phase !== "connected"}
+                  placeholder={
+                    session.phase !== "connected"
+                      ? phaseHint || "离线中…"
+                      : `给 ${messagesState.title} 发消息（${sendHint}）…`
+                  }
+                  rows={isCompact ? 2 : 2}
+                  aria-label="输入消息"
+                />
+                <button
+                  type="button"
+                  className={
+                    canSend
+                      ? "composer-send-btn-amber"
+                      : "composer-send-btn-ghost"
+                  }
+                  disabled={!canSend}
+                  onClick={submitDraft}
+                  title="发送消息"
+                  aria-label="发送消息"
+                >
+                  <IconArrowUp size={16} />
+                </button>
+              </div>
+            </div>
+          </footer>
         </div>
-      </footer>
+
+        {showInspector && (
+          <ConversationSettingsPanel
+            detail={
+              conversationDetail &&
+              conversationDetail.conversationId === messagesState.conversationId
+                ? conversationDetail
+                : null
+            }
+            messages={messagesState.items}
+            session={session}
+            overlay={!isWideInspector}
+            onClose={() => setShowInspector(false)}
+            onRefresh={onLoadConversationDetail}
+            onUpdatePref={onUpdateConversationPref}
+            onConversationAction={onConversationAction}
+            onGroupMemberAction={onGroupMemberAction}
+          />
+        )}
+      </div>
     </div>
   );
 };
-
-// Avoid re-running parseShareMessage inside ChatView unnecessarily by delegating plain-text check cleanly.
-import { parseShareMessage } from "../../shared/shareFormat";
 
 const PlainTextOrNothing: React.FC<{ message: MessageProjection }> = ({
   message,

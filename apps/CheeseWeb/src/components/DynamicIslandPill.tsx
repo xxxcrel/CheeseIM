@@ -44,6 +44,7 @@ export function DynamicIslandPill() {
               : "island-pill--glass island-pill--glass-dark"
             : ""
         }`}
+        data-theme={isLightGlass ? "light" : "dark"}
         data-glass-host={isLiquidGlass ? "" : undefined}
       >
         {isLiquidGlass && (
@@ -64,8 +65,14 @@ export function DynamicIslandPill() {
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${isReconnecting ? "animate-pulse" : ""}`}
             style={{
-              background: isConnected ? "#34d399" : isReconnecting ? "#fbbf24" : "#f87171",
-              boxShadow: isConnected ? "0 0 8px rgba(52, 211, 153, 0.55)" : "none",
+              background: isConnected
+                ? "var(--status-ok)"
+                : isReconnecting
+                  ? "var(--status-warn)"
+                  : "var(--status-danger)",
+              boxShadow: isConnected
+                ? "0 0 8px color-mix(in srgb, var(--status-ok) 55%, transparent)"
+                : "none",
             }}
           />
           <span className="island-brand text-[13px] font-semibold tracking-tight">
@@ -81,8 +88,8 @@ export function DynamicIslandPill() {
               onClick={reconnect}
               className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11.5px] font-medium border-0 cursor-pointer transition-colors"
               style={{
-                background: "rgba(251, 191, 36, 0.16)",
-                color: "#fde68a",
+                background: "var(--status-warn-bg)",
+                color: "var(--status-warn)",
               }}
             >
               {isReconnecting ? (

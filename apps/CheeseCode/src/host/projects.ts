@@ -495,6 +495,87 @@ export class ProjectGroupStore implements ProjectGroupService {
     await this.removeGroupFromCurrentAccountBindings(groupId);
   }
 
+  async toggleGroupBinding(groupId: string): Promise<boolean> {
+    if (!vscode.workspace.isTrusted) {
+      throw new Error("当前工作区未受信任，已禁用项目群绑定。");
+    }
+    const snap = this.session.getSnapshot();
+    if (!snap.userId || !snap.endpoints) {
+      throw new Error("请先登录 CheeseIM。");
+    }
+    const ctx = await this.getActiveContext();
+    if (!ctx) {
+      throw new Error("当前未检测到可用的本地项目上下文。");
+    }
+    const storageKey = buildBindingStorageKey(
+      snap.endpoints.apiBaseUrl,
+      snap.endpoints.wsUrl,
+      snap.userId,
+      ctx.repoKey,
+    );
+    const map = this.readBindingsMap();
+    const existing: ProjectBinding = map[storageKey]
+      ? normalizeBinding(map[storageKey])
+      : {
+          repoKey: ctx.repoKey,
+          displayLabel: ctx.displayLabel,
+          isLocalOnly: ctx.isLocalOnly,
+          groupIds: [],
+          defaultGroupId: null,
+        };
+    const isBound = existing.groupIds.includes(groupId);
+    const next = isBound
+      ? removeGroupFromBinding(existing, groupId)
+      : normalizeBinding({
+          ...existing,
+          groupIds: [...existing.groupIds, groupId],
+        });
+    map[storageKey] = next;
+    await this.writeBindingsMap(map);
+    return !isBound;
+  }
+
+  async toggleDefaultGroup(groupId: string): Promise<boolean> {
+    if (!vscode.workspace.isTrusted) {
+      throw new Error("当前工作区未受信任，已禁用项目群绑定。");
+    }
+    const snap = this.session.getSnapshot();
+    if (!snap.userId || !snap.endpoints) {
+      throw new Error("请先登录 CheeseIM。");
+    }
+    const ctx = await this.getActiveContext();
+    if (!ctx) {
+      throw new Error("当前未检测到可用的本地项目上下文。");
+    }
+    const storageKey = buildBindingStorageKey(
+      snap.endpoints.apiBaseUrl,
+      snap.endpoints.wsUrl,
+      snap.userId,
+      ctx.repoKey,
+    );
+    const map = this.readBindingsMap();
+    const existing: ProjectBinding = map[storageKey]
+      ? normalizeBinding(map[storageKey])
+      : {
+          repoKey: ctx.repoKey,
+          displayLabel: ctx.displayLabel,
+          isLocalOnly: ctx.isLocalOnly,
+          groupIds: [],
+          defaultGroupId: null,
+        };
+    const willBeDefault = existing.defaultGroupId !== groupId;
+    const nextGroupIds = willBeDefault
+      ? Array.from(new Set([...existing.groupIds, groupId]))
+      : existing.groupIds;
+    map[storageKey] = normalizeBinding({
+      ...existing,
+      groupIds: nextGroupIds,
+      defaultGroupId: willBeDefault ? groupId : null,
+    });
+    await this.writeBindingsMap(map);
+    return willBeDefault;
+  }
+
   async manageProjectGroupsCommand(): Promise<void> {
     if (!vscode.workspace.isTrusted) {
       void vscode.window.showErrorMessage(

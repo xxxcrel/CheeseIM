@@ -1,0 +1,668 @@
+import React, { useMemo, useState } from "react";
+import type {
+  ConversationActionKind,
+  ConversationDetailPayload,
+  GroupMemberActionKind,
+  MessageProjection,
+  SessionStatusPayload,
+} from "../../shared/events";
+import { parseShareMessage } from "../../shared/shareFormat";
+import { getAvatarTone, getInitials } from "../avatar";
+import {
+  IconBell,
+  IconBellOff,
+  IconChevronLeft,
+  IconEdit3,
+  IconFileText,
+  IconFolderGit2,
+  IconPin,
+  IconPlus,
+  IconRefreshCw,
+  IconSearch,
+  IconShield,
+  IconShieldBan,
+  IconTrash2,
+  IconUserMinus,
+  IconUsers,
+  IconVolume2,
+  IconVolumeX,
+  IconX,
+} from "./Icons";
+
+export interface ConversationSettingsPanelProps {
+  detail: ConversationDetailPayload | null;
+  messages: MessageProjection[];
+  session: SessionStatusPayload;
+  overlay: boolean;
+  onClose: () => void;
+  onRefresh: () => void;
+  onUpdatePref: (patch: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 }) => void;
+  onConversationAction: (action: ConversationActionKind) => void;
+  onGroupMemberAction: (action: GroupMemberActionKind, userId: string) => void;
+}
+
+type InspectorTab = "overview" | "settings";
+
+function roleLabel(roleLevel: number): string {
+  if (roleLevel === 2) return "群主";
+  if (roleLevel === 3) return "管理员";
+  return "";
+}
+
+function roleRank(roleLevel: number): number {
+  if (roleLevel === 2) return 3;
+  if (roleLevel === 3) return 2;
+  return 1;
+}
+
+export const ConversationSettingsPanel: React.FC<
+  ConversationSettingsPanelProps
+> = ({
+  detail,
+  messages,
+  session,
+  overlay,
+  onClose,
+  onRefresh,
+  onUpdatePref,
+  onConversationAction,
+  onGroupMemberAction,
+}) => {
+  const [tab, setTab] = useState<InspectorTab>("overview");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [confirmDanger, setConfirmDanger] = useState<
+    "deleteConversation" | "leaveGroup" | "dismissGroup" | null
+  >(null);
+
+  const isGroup = detail?.kind === "group";
+  const myRoleLevel = detail?.groupDetail?.myRoleLevel ?? 1;
+  const isOwner = myRoleLevel === 2;
+  const isAdmin = myRoleLevel === 3;
+  const canManageGroup = isOwner || isAdmin;
+  const canEditProjectBind = Boolean(isGroup && session.workspaceTrusted);
+
+  const resourceCounts = useMemo(() => {
+    let files = 0;
+    let media = 0;
+    let codeShares = 0;
+    for (const msg of messages) {
+      if (msg.revoked) continue;
+      if (msg.attachment) {
+        if (
+          msg.attachment.kind === "image" ||
+          msg.attachment.kind === "video" ||
+          msg.attachment.kind === "voice"
+        ) {
+          media += 1;
+        } else {
+          files += 1;
+        }
+      } else if (parseShareMessage(msg.text) !== null) {
+        codeShares += 1;
+      }
+    }
+    return { files, media, codeShares };
+  }, [messages]);
+
+  const filteredMembers = useMemo(() => {
+    const members = detail?.members ?? [];
+    const q = memberSearch.trim().toLowerCase();
+    const sorted = [...members].sort((a, b) => {
+      const rankDiff = roleRank(b.roleLevel) - roleRank(a.roleLevel);
+      if (rankDiff !== 0) return rankDiff;
+      return a.displayName.localeCompare(b.displayName);
+    });
+    if (!q) return sorted;
+    return sorted.filter(
+      (m) =>
+        m.displayName.toLowerCase().includes(q) ||
+        m.userId.toLowerCase().includes(q),
+    );
+  }, [detail?.members, memberSearch]);
+
+  const handleDangerClick = (
+    action: "deleteConversation" | "leaveGroup" | "dismissGroup",
+  ) => {
+    if (confirmDanger === action) {
+      setConfirmDanger(null);
+      onConversationAction(action);
+      return;
+    }
+    setConfirmDanger(action);
+  };
+
+  return (
+    <aside
+      className={
+        overlay ? "inspector-panel inspector-overlay" : "inspector-panel"
+      }
+      aria-label="会话详情与设置"
+    >
+      <div className="inspector-header">
+        <div className="inspector-header-left">
+          {overlay && (
+            <button
+              type="button"
+              className="btn-icon btn-xs"
+              onClick={onClose}
+              aria-label="返回聊天"
+            >
+              <IconChevronLeft size={15} />
+            </button>
+          )}
+          <span className="inspector-header-title">
+            {isGroup ? "群聊详情" : "会话详情"}
+          </span>
+        </div>
+        <div className="inspector-header-actions">
+          <button
+            type="button"
+            className="btn-icon btn-xs"
+            onClick={onRefresh}
+            title="刷新详情"
+            aria-label="刷新详情"
+          >
+            <IconRefreshCw size={13} />
+          </button>
+          {!overlay && (
+            <button
+              type="button"
+              className="btn-icon btn-xs"
+              onClick={onClose}
+              title="关闭面板"
+              aria-label="关闭面板"
+            >
+              <IconX size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="inspector-segmented" role="tablist" aria-label="详情选项卡">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "overview"}
+          className={
+            tab === "overview"
+              ? "segmented-tab segmented-tab-active"
+              : "segmented-tab"
+          }
+          onClick={() => {
+            setTab("overview");
+            setConfirmDanger(null);
+          }}
+        >
+          概览
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "settings"}
+          className={
+            tab === "settings"
+              ? "segmented-tab segmented-tab-active"
+              : "segmented-tab"
+          }
+          onClick={() => setTab("settings")}
+        >
+          设置
+        </button>
+      </div>
+
+      <div className="inspector-scroll">
+        {!detail ? (
+          <div className="inspector-empty">正在加载会话信息…</div>
+        ) : tab === "overview" ? (
+          <div className="inspector-body">
+            <div className="inspector-profile-card">
+              {(() => {
+                const pTone = getAvatarTone(
+                  detail.targetId || detail.conversationId,
+                );
+                return (
+                  <div
+                    className="inspector-avatar"
+                    style={{ backgroundColor: pTone.bg, color: pTone.fg }}
+                    aria-hidden="true"
+                  >
+                    {isGroup ? (
+                      <IconUsers size={18} />
+                    ) : (
+                      getInitials(detail.title)
+                    )}
+                  </div>
+                );
+              })()}
+              <div className="inspector-profile-meta">
+                <div className="inspector-profile-title" title={detail.title}>
+                  {detail.title}
+                </div>
+                <div className="inspector-profile-sub">
+                  <span>{isGroup ? "群聊" : "单聊"}</span>
+                  {detail.targetId && <span>· {detail.targetId}</span>}
+                </div>
+                {isGroup && detail.groupDetail && (
+                  <div className="inspector-profile-sub">
+                    {detail.groupDetail.memberCount} 名成员
+                    {detail.dismissed && (
+                      <span className="inspector-tag-danger"> · 已解散</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {detail.error && (
+              <div className="inspector-error-note">{detail.error}</div>
+            )}
+
+            {isGroup && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">群公告</span>
+                  {canManageGroup && !detail.dismissed && (
+                    <button
+                      type="button"
+                      className="btn-icon btn-xs"
+                      onClick={() => onConversationAction("editGroupNotice")}
+                      title="编辑群公告"
+                      aria-label="编辑群公告"
+                    >
+                      <IconEdit3 size={12} />
+                    </button>
+                  )}
+                </div>
+                <div className="inspector-notice-box">
+                  {detail.groupDetail?.notification?.trim() || "暂无群公告"}
+                </div>
+              </section>
+            )}
+
+            <section className="inspector-section">
+              <div className="inspector-section-head">
+                <span className="inspector-section-title">会话资源</span>
+              </div>
+              <div className="inspector-stats-grid">
+                <div className="inspector-stat-card">
+                  <span className="inspector-stat-value">
+                    {resourceCounts.files}
+                  </span>
+                  <span className="inspector-stat-label">文件</span>
+                </div>
+                <div className="inspector-stat-card">
+                  <span className="inspector-stat-value">
+                    {resourceCounts.media}
+                  </span>
+                  <span className="inspector-stat-label">媒体</span>
+                </div>
+                <div className="inspector-stat-card">
+                  <span className="inspector-stat-value">
+                    {resourceCounts.codeShares}
+                  </span>
+                  <span className="inspector-stat-label">代码/提交</span>
+                </div>
+              </div>
+            </section>
+
+            {isGroup && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">
+                    群成员 ({detail.members?.length ?? detail.groupDetail?.memberCount ?? 0})
+                  </span>
+                  {!detail.dismissed && (
+                    <button
+                      type="button"
+                      className="btn-icon btn-xs"
+                      onClick={() => onConversationAction("inviteGroupMembers")}
+                      title="邀请成员"
+                      aria-label="邀请成员"
+                    >
+                      <IconPlus size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="inspector-search-box">
+                  <IconSearch size={12} className="inspector-search-icon" />
+                  <input
+                    type="search"
+                    className="inspector-search-input"
+                    placeholder="搜索成员…"
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    aria-label="搜索群成员"
+                  />
+                </div>
+
+                <div className="inspector-member-list">
+                  {detail.loading && (!detail.members || detail.members.length === 0) ? (
+                    <div className="inspector-empty-sm">正在加载成员…</div>
+                  ) : filteredMembers.length === 0 ? (
+                    <div className="inspector-empty-sm">没有匹配的成员</div>
+                  ) : (
+                    filteredMembers.map((m) => {
+                      const isSelf = Boolean(
+                        session.userId && m.userId === session.userId,
+                      );
+                      const badge = roleLabel(m.roleLevel);
+                      const canManageTarget =
+                        !detail.dismissed &&
+                        !isSelf &&
+                        canManageGroup &&
+                        roleRank(myRoleLevel) > roleRank(m.roleLevel);
+
+                      return (
+                        <div key={m.userId} className="inspector-member-row">
+                          <div className="inspector-member-info">
+                            <span
+                              className="inspector-member-name"
+                              title={m.userId}
+                            >
+                              {m.displayName}
+                            </span>
+                            {badge && (
+                              <span
+                                className={
+                                  m.roleLevel === 2
+                                    ? "badge badge-amber-soft"
+                                    : "badge"
+                                }
+                              >
+                                {badge}
+                              </span>
+                            )}
+                            {m.muted && (
+                              <span className="inspector-muted-icon" title="已禁言">
+                                <IconVolumeX size={11} />
+                              </span>
+                            )}
+                          </div>
+                          {canManageTarget && (
+                            <div className="inspector-member-actions">
+                              {isOwner && (
+                                <button
+                                  type="button"
+                                  className="btn-icon btn-xs"
+                                  title={
+                                    m.roleLevel === 3
+                                      ? "取消管理员"
+                                      : "设为管理员"
+                                  }
+                                  onClick={() =>
+                                    onGroupMemberAction(
+                                      m.roleLevel === 3
+                                        ? "unsetAdmin"
+                                        : "setAdmin",
+                                      m.userId,
+                                    )
+                                  }
+                                >
+                                  <IconShield size={12} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn-icon btn-xs"
+                                title={m.muted ? "解除禁言" : "禁言 1 小时"}
+                                onClick={() =>
+                                  onGroupMemberAction(
+                                    m.muted ? "unmute" : "mute",
+                                    m.userId,
+                                  )
+                                }
+                              >
+                                {m.muted ? (
+                                  <IconVolume2 size={12} />
+                                ) : (
+                                  <IconVolumeX size={12} />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-icon btn-xs btn-icon-danger"
+                                title="移出群聊"
+                                onClick={() =>
+                                  onGroupMemberAction("kick", m.userId)
+                                }
+                              >
+                                <IconUserMinus size={12} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        ) : (
+          <div className="inspector-body">
+            <section className="inspector-section inspector-section-compact">
+              <div className="inspector-setting-row">
+                <div className="inspector-setting-label">
+                  <IconPin size={13} />
+                  <span>置顶此会话</span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={detail.pinned}
+                  className={
+                    detail.pinned ? "amber-switch amber-switch-on" : "amber-switch"
+                  }
+                  onClick={() => onUpdatePref({ pinned: !detail.pinned })}
+                >
+                  <span className="amber-switch-thumb" />
+                </button>
+              </div>
+            </section>
+
+            <div className="inspector-setting-block">
+              <div className="inspector-setting-head">
+                <span className="inspector-setting-label inspector-setting-label-muted">
+                  {detail.receiveOpt === 0 ? (
+                    <IconBell size={13} />
+                  ) : (
+                    <IconBellOff size={13} />
+                  )}
+                  <span>消息通知策略</span>
+                </span>
+                <span className="inspector-setting-state">
+                  {detail.receiveOpt === 0
+                    ? "正常接收"
+                    : detail.receiveOpt === 2
+                      ? "勿扰"
+                      : "已屏蔽"}
+                </span>
+              </div>
+              <div className="inspector-segmented inspector-segmented-sm">
+                {(
+                  [
+                    [0, "正常"],
+                    [2, "勿扰"],
+                    [1, "屏蔽"],
+                  ] as const
+                ).map(([opt, label]) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    className={
+                      detail.receiveOpt === opt
+                        ? "segmented-tab segmented-tab-active"
+                        : "segmented-tab"
+                    }
+                    onClick={() => onUpdatePref({ recvMsgOpt: opt })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {canEditProjectBind && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">
+                    <IconFolderGit2 size={12} /> 工作区绑定
+                  </span>
+                </div>
+                <div className="inspector-setting-row">
+                  <span className="inspector-setting-text">关联到当前项目</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={detail.isProjectGroup}
+                    className={
+                      detail.isProjectGroup
+                        ? "amber-switch amber-switch-on"
+                        : "amber-switch"
+                    }
+                    onClick={() => onConversationAction("toggleProjectBind")}
+                  >
+                    <span className="amber-switch-thumb" />
+                  </button>
+                </div>
+                <div className="inspector-setting-row">
+                  <span className="inspector-setting-text">设为默认项目群</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={detail.isDefaultProjectGroup}
+                    className={
+                      detail.isDefaultProjectGroup
+                        ? "amber-switch amber-switch-on"
+                        : "amber-switch"
+                    }
+                    onClick={() => onConversationAction("toggleDefaultProject")}
+                  >
+                    <span className="amber-switch-thumb" />
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {isGroup && !detail.dismissed && (
+              <section className="inspector-section">
+                <button
+                  type="button"
+                  className="inspector-action-row"
+                  onClick={() => onConversationAction("editMyGroupNick")}
+                >
+                  <span className="inspector-setting-label">
+                    <IconEdit3 size={13} />
+                    <span>我在本群的昵称</span>
+                  </span>
+                  <span className="inspector-action-hint">修改</span>
+                </button>
+              </section>
+            )}
+
+            <section className="inspector-section">
+              <div className="inspector-section-head">
+                <span className="inspector-section-title">
+                  <IconFileText size={12} /> 同步水位
+                </span>
+              </div>
+              <div className="watermark-grid">
+                <div className="watermark-cell">
+                  <span className="watermark-label">Max Seq</span>
+                  <span className="watermark-value">{detail.maxSeq}</span>
+                </div>
+                <div className="watermark-cell">
+                  <span className="watermark-label">已读水位</span>
+                  <span className="watermark-value">{detail.readSeq}</span>
+                </div>
+                <div className="watermark-cell">
+                  <span className="watermark-label">对端送达</span>
+                  <span className="watermark-value">
+                    {detail.peerDeliveredSeq}
+                  </span>
+                </div>
+                <div className="watermark-cell">
+                  <span className="watermark-label">对端已读</span>
+                  <span className="watermark-value">{detail.peerReadSeq}</span>
+                </div>
+              </div>
+            </section>
+
+            <section className="inspector-section inspector-danger-zone">
+              {!isGroup && (
+                <button
+                  type="button"
+                  className="inspector-danger-btn"
+                  onClick={() =>
+                    onConversationAction(
+                      detail.blocked ? "unblockPeer" : "blockPeer",
+                    )
+                  }
+                >
+                  <IconShieldBan size={13} />
+                  <span>{detail.blocked ? "取消屏蔽对方" : "屏蔽对方"}</span>
+                </button>
+              )}
+
+              {isGroup && !detail.dismissed && !isOwner && (
+                <button
+                  type="button"
+                  className={
+                    confirmDanger === "leaveGroup"
+                      ? "inspector-danger-btn inspector-danger-confirm"
+                      : "inspector-danger-btn"
+                  }
+                  onClick={() => handleDangerClick("leaveGroup")}
+                >
+                  <IconTrash2 size={13} />
+                  <span>
+                    {confirmDanger === "leaveGroup"
+                      ? "再次点击确认退出群聊"
+                      : "退出群聊"}
+                  </span>
+                </button>
+              )}
+
+              {isGroup && !detail.dismissed && isOwner && (
+                <button
+                  type="button"
+                  className={
+                    confirmDanger === "dismissGroup"
+                      ? "inspector-danger-btn inspector-danger-confirm"
+                      : "inspector-danger-btn"
+                  }
+                  onClick={() => handleDangerClick("dismissGroup")}
+                >
+                  <IconTrash2 size={13} />
+                  <span>
+                    {confirmDanger === "dismissGroup"
+                      ? "再次点击确认解散群聊"
+                      : "解散群聊"}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className={
+                  confirmDanger === "deleteConversation"
+                    ? "inspector-danger-btn inspector-danger-confirm"
+                    : "inspector-danger-btn"
+                }
+                onClick={() => handleDangerClick("deleteConversation")}
+              >
+                <IconTrash2 size={13} />
+                <span>
+                  {confirmDanger === "deleteConversation"
+                    ? "再次点击确认删除会话"
+                    : "删除会话"}
+                </span>
+              </button>
+            </section>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

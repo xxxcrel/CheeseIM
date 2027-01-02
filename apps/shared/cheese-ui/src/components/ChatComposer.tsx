@@ -711,10 +711,10 @@ export function ChatComposer({
         </div>
       )}
 
-      {/* 悬浮输入胶囊 */}
+      {/* 两层一体圆角输入盒 */}
       {recordingVoice ? (
         <div
-          className={`composer-pill ${liquidGlass ? "p-1.5" : "pl-2.5 pr-2.5 py-2"} flex items-center gap-2.5`}
+          className={`composer-pill ${liquidGlass ? "p-2" : "px-3 py-2.5"} flex items-center gap-2.5`}
           role="region"
           aria-label="正在录制语音消息"
         >
@@ -726,7 +726,7 @@ export function ChatComposer({
             className="editorial-icon-btn w-8 h-8 shrink-0"
             style={{ color: "var(--status-danger)" }}
           >
-            <Trash2 size={16} />
+            <Trash2 size={16} strokeWidth={1.5} />
           </button>
 
           <div className="flex-1 min-w-0 flex items-center gap-3 px-2">
@@ -770,7 +770,7 @@ export function ChatComposer({
               title="停止并发送语音"
               className="shrink-0"
             >
-              <ArrowUp size={18} strokeWidth={2.3} />
+              <ArrowUp size={18} strokeWidth={2.2} />
             </AdaptiveButton>
           ) : (
             <button
@@ -780,146 +780,136 @@ export function ChatComposer({
               title="停止并发送语音"
               className="composer-send-btn"
             >
-              <ArrowUp size={17} strokeWidth={2.3} />
+              <ArrowUp size={17} strokeWidth={2.2} />
             </button>
           )}
         </div>
       ) : (
-      <div className={`composer-pill ${liquidGlass ? "p-1.5" : "pl-2.5 pr-2.5 py-2"} flex items-end gap-2.5`}>
-        <div className={`flex items-center gap-0.5 shrink-0 ${liquidGlass ? "" : "pb-0.5"}`}>
-          {liquidGlass ? (
-            <AdaptiveButtonGroup
-              ariaLabel="输入工具"
-              glassSize="md"
-              items={[
-                {
-                  key: "emoji",
-                  ariaLabel: "表情包",
-                  title: "表情",
-                  active: popover === "emoji",
-                  icon: <Smile size={18} />,
-                  onClick: () => setPopover((prev) => (prev === "emoji" ? "none" : "emoji")),
-                },
-                {
-                  key: "attach",
-                  ariaLabel: "上传附件与更多功能",
-                  title: "附件与更多功能",
-                  active: popover === "attach",
-                  icon: <Paperclip size={17} />,
-                  onClick: () => setPopover((prev) => (prev === "attach" ? "none" : "attach")),
-                },
-              ]}
-            />
-          ) : (
-            <>
-              <button
-                type="button"
-                aria-label="表情包"
-                aria-expanded={popover === "emoji"}
-                title="表情"
-                onClick={() => setPopover((prev) => (prev === "emoji" ? "none" : "emoji"))}
-                className="editorial-icon-btn w-8 h-8"
-                style={
-                  popover === "emoji"
-                    ? { background: "var(--accent-soft)", color: "var(--accent)" }
-                    : undefined
-                }
-              >
-                <Smile size={18} />
-              </button>
-              <button
-                type="button"
-                aria-label="上传附件与更多功能"
-                aria-expanded={popover === "attach"}
-                title="附件与更多功能"
-                onClick={() => setPopover((prev) => (prev === "attach" ? "none" : "attach"))}
-                className="editorial-icon-btn w-8 h-8"
-                style={
-                  popover === "attach"
-                    ? { background: "var(--accent-soft)", color: "var(--accent)" }
-                    : undefined
-                }
-              >
-                <Paperclip size={17} />
-              </button>
-            </>
-          )}
-        </div>
-
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={draft}
-          aria-label="消息输入框"
-          onChange={(e) => handleTextChange(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          placeholder={
-            uploadingFile
-              ? "正在上传附件..."
-              : sendKey === "enter"
-                ? `给 ${conversationTitle} 发消息（Enter 发送，支持粘贴/拖拽图片文件）...`
-                : `给 ${conversationTitle} 发消息（⌘/Ctrl+Enter 发送）...`
-          }
-          className={`composer-textarea ${liquidGlass ? "py-[9px] px-1" : "py-1.5 px-1"}`}
-        />
-
-        {uploadingFile && (
-          <span
-            className="inline-flex items-center gap-1 text-xs shrink-0 pb-1.5"
-            style={{ color: "var(--ink-tertiary)" }}
-            title="正在上传媒体附件"
+        <div
+          className="composer-pill flex flex-col overflow-hidden"
+          style={liquidGlass ? { borderRadius: 16 } : undefined}
+        >
+          {/* 上层工具栏：靠左排布 1.5px 单色线框图标 */}
+          <div
+            className="flex items-center justify-between gap-2 px-2.5 h-9 shrink-0"
+            style={{ borderBottom: "1px solid var(--border-hairline)" }}
           >
-            <Loader2 size={15} className="animate-spin" />
-          </span>
-        )}
+            <div className="flex items-center gap-0.5">
+              {liquidGlass ? (
+                <AdaptiveButtonGroup
+                  ariaLabel="输入工具"
+                  glassSize="sm"
+                  items={[
+                    {
+                      key: "emoji",
+                      ariaLabel: "表情包",
+                      title: "表情",
+                      active: popover === "emoji",
+                      icon: <Smile size={16} strokeWidth={1.5} />,
+                      onClick: () => setPopover((prev) => (prev === "emoji" ? "none" : "emoji")),
+                    },
+                    {
+                      key: "attach",
+                      ariaLabel: "上传附件与更多功能",
+                      title: "附件与更多功能",
+                      active: popover === "attach",
+                      icon: <Paperclip size={16} strokeWidth={1.5} />,
+                      onClick: () => setPopover((prev) => (prev === "attach" ? "none" : "attach")),
+                    },
+                    ...(onSendFile
+                      ? [
+                          {
+                            key: "voice",
+                            ariaLabel: "录制语音消息",
+                            title: "录制语音消息",
+                            disabled: uploadingFile,
+                            icon: <Mic size={16} strokeWidth={1.5} />,
+                            onClick: () => void handleStartVoiceRecording(),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-label="表情包"
+                    aria-expanded={popover === "emoji"}
+                    title="表情"
+                    onClick={() => setPopover((prev) => (prev === "emoji" ? "none" : "emoji"))}
+                    className="editorial-icon-btn !w-7 !h-7 !rounded-[7px]"
+                    style={
+                      popover === "emoji"
+                        ? { background: "var(--accent-soft)", color: "var(--selection-ink)" }
+                        : undefined
+                    }
+                  >
+                    <Smile size={16} strokeWidth={1.5} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="上传附件与更多功能"
+                    aria-expanded={popover === "attach"}
+                    title="附件与更多功能"
+                    onClick={() => setPopover((prev) => (prev === "attach" ? "none" : "attach"))}
+                    className="editorial-icon-btn !w-7 !h-7 !rounded-[7px]"
+                    style={
+                      popover === "attach"
+                        ? { background: "var(--accent-soft)", color: "var(--selection-ink)" }
+                        : undefined
+                    }
+                  >
+                    <Paperclip size={16} strokeWidth={1.5} />
+                  </button>
+                  {onSendFile && (
+                    <button
+                      type="button"
+                      disabled={uploadingFile}
+                      onClick={() => void handleStartVoiceRecording()}
+                      aria-label="录制语音消息"
+                      title="录制语音消息"
+                      className="editorial-icon-btn !w-7 !h-7 !rounded-[7px]"
+                    >
+                      <Mic size={16} strokeWidth={1.5} />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {onSendFile &&
-            (liquidGlass ? (
-              <AdaptiveButton
-                variant="subtle"
-                glassSize="md"
-                glassIconOnly
-                disabled={uploadingFile}
-                onClick={() => void handleStartVoiceRecording()}
-                aria-label="录制语音消息"
-                title="录制语音消息"
-                className="shrink-0"
+            {uploadingFile && (
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] shrink-0 pr-1"
+                style={{ color: "var(--ink-tertiary)" }}
+                title="正在上传媒体附件"
               >
-                <Mic size={17} />
-              </AdaptiveButton>
-            ) : (
-              <button
-                type="button"
-                disabled={uploadingFile}
-                onClick={() => void handleStartVoiceRecording()}
-                aria-label="录制语音消息"
-                title="录制语音消息"
-                className="editorial-icon-btn w-8 h-8 shrink-0"
-              >
-                <Mic size={17} />
-              </button>
-            ))}
+                <Loader2 size={13} className="animate-spin" />
+                正在上传...
+              </span>
+            )}
+          </div>
 
-          {liquidGlass ? (
-            <AdaptiveButton
-              variant={draft.trim() ? "primary" : "subtle"}
-              glassSize="md"
-              glassIconOnly
-              disabled={!draft.trim()}
-              onClick={handleSend}
-              aria-label="发送消息"
-              title={
-                sendKey === "enter"
-                  ? "发送（Enter 发送 · Shift+Enter 换行）"
-                  : "发送（⌘/Ctrl+Enter）"
+          {/* 下层输入区：干净文本框 + 右下角圆形半透明芝士黄发送按钮 */}
+          <div className="flex items-end gap-2.5 px-3 pt-2 pb-2">
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              value={draft}
+              aria-label="消息输入框"
+              onChange={(e) => handleTextChange(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={
+                uploadingFile
+                  ? "正在上传附件..."
+                  : sendKey === "enter"
+                    ? `给 ${conversationTitle} 发消息（Enter 发送，支持粘贴/拖拽图片文件）...`
+                    : `给 ${conversationTitle} 发消息（⌘/Ctrl+Enter 发送）...`
               }
-              className="shrink-0"
-            >
-              <ArrowUp size={18} strokeWidth={2.3} />
-            </AdaptiveButton>
-          ) : (
+              className="composer-textarea py-0.5 px-0.5 min-h-[42px]"
+            />
+
             <button
               type="button"
               disabled={!draft.trim()}
@@ -932,11 +922,10 @@ export function ChatComposer({
               }
               className="composer-send-btn"
             >
-              <ArrowUp size={17} strokeWidth={2.3} />
+              <ArrowUp size={16} strokeWidth={2} />
             </button>
-          )}
+          </div>
         </div>
-      </div>
       )}
     </div>
   );

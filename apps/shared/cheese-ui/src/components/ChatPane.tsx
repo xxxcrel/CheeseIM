@@ -111,7 +111,7 @@ function DeliveryBadge({
           title={isEn ? "Read" : "对方已读"}
           aria-label={isEn ? "Read" : "对方已读"}
           className="inline-flex items-center"
-          style={{ color: "var(--status-ok)" }}
+          style={{ color: "var(--status-read)" }}
         >
           <CheckCheck size={15} strokeWidth={2.5} />
         </span>
@@ -849,10 +849,10 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                     ? "var(--bg-bubble-out)"
                                     : "var(--bg-bubble-in)",
                                   color: row.isSelf
-                                    ? "var(--ink-on-accent)"
+                                    ? "var(--ink-bubble-out)"
                                     : "var(--ink-primary)",
                                   border: row.isSelf
-                                    ? "1px solid transparent"
+                                    ? "1px solid var(--bg-bubble-out-border)"
                                     : "1px solid var(--bg-bubble-in-border)",
                                   boxShadow: "var(--shadow-subtle)",
                                 }}
@@ -862,11 +862,14 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                     className="mb-1.5 px-2.5 py-1 text-xs rounded-[6px] truncate max-w-[280px]"
                                     style={{
                                       background: row.isSelf
-                                        ? "rgba(255,255,255,0.16)"
+                                        ? "var(--accent-soft)"
                                         : "var(--bg-surface)",
                                       color: row.isSelf
-                                        ? "rgba(255,255,255,0.88)"
+                                        ? "var(--ink-bubble-out)"
                                         : "var(--ink-secondary)",
+                                      borderLeft: row.isSelf
+                                        ? "2px solid var(--accent)"
+                                        : "none",
                                     }}
                                   >
                                     {row.msg.replyToPreview}

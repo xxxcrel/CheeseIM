@@ -1,7 +1,14 @@
 import {
   PROTOCOL_VERSION,
   parseHostToWebviewMessage,
+  type AttachmentMediaVariant,
+  type ConversationActionKind,
+  type DensityMode,
+  type FriendRequestActionKind,
+  type GroupMemberActionKind,
   type HostToWebviewMessage,
+  type ReplyToPayload,
+  type SendKeyMode,
   type UiActionKind,
   type ViewKind,
   type WebviewToHostMessage,
@@ -146,6 +153,29 @@ export class WebviewBridge {
     this.post("open", { conversationId });
   }
 
+  public openDirect(targetUserId: string, title?: string): void {
+    const payload: { targetUserId: string; title?: string } = { targetUserId };
+    if (title !== undefined) {
+      payload.title = title;
+    }
+    this.post("openDirect", payload);
+  }
+
+  public openGroup(groupId: string, groupName?: string): void {
+    const payload: { groupId: string; groupName?: string } = { groupId };
+    if (groupName !== undefined) {
+      payload.groupName = groupName;
+    }
+    this.post("openGroup", payload);
+  }
+
+  public friendRequestAction(
+    action: FriendRequestActionKind,
+    friendUserId: string,
+  ): void {
+    this.post("friendRequestAction", { action, friendUserId });
+  }
+
   public older(earliestSeq: number): void {
     this.post("older", { earliestSeq });
   }
@@ -154,8 +184,62 @@ export class WebviewBridge {
     this.post("draft", { draftVersion, text });
   }
 
-  public sendText(draftVersion: number): void {
-    this.post("sendText", { draftVersion });
+  public sendText(draftVersion: number, replyTo?: ReplyToPayload): void {
+    const payload: { draftVersion: number; replyTo?: ReplyToPayload } = {
+      draftVersion,
+    };
+    if (replyTo) {
+      payload.replyTo = replyTo;
+    }
+    this.post("sendText", payload);
+  }
+
+  public copyText(text: string): void {
+    this.post("copyText", { text });
+  }
+
+  public revokeMessage(conversationId: string, serverMsgId: string): void {
+    this.post("revokeMessage", { conversationId, serverMsgId });
+  }
+
+  public loadSettingsState(): void {
+    this.post("loadSettingsState", {});
+  }
+
+  public updateProfile(patch: { nickname?: string }): void {
+    const payload: { nickname?: string } = {};
+    if (patch.nickname !== undefined) {
+      payload.nickname = patch.nickname;
+    }
+    this.post("updateProfile", payload);
+  }
+
+  public updateSettings(patch: {
+    sendKey?: SendKeyMode;
+    density?: DensityMode;
+    receiveOpt?: 0 | 1 | 2;
+  }): void {
+    const payload: {
+      sendKey?: SendKeyMode;
+      density?: DensityMode;
+      receiveOpt?: 0 | 1 | 2;
+    } = {};
+    if (patch.sendKey !== undefined) payload.sendKey = patch.sendKey;
+    if (patch.density !== undefined) payload.density = patch.density;
+    if (patch.receiveOpt !== undefined) payload.receiveOpt = patch.receiveOpt;
+    this.post("updateSettings", payload);
+  }
+
+  public deviceAction(
+    action: "refresh" | "kickoff" | "kickoffAll",
+    deviceId?: string,
+  ): void {
+    const payload: {
+      action: "refresh" | "kickoff" | "kickoffAll";
+      deviceId?: string;
+    } = { action };
+    if (deviceId !== undefined) payload.deviceId = deviceId;
+    this.post("deviceAction", payload);
   }
 
   public retry(clientMsgId: string): void {
@@ -188,12 +272,67 @@ export class WebviewBridge {
     this.post("locate", payload);
   }
 
+  public loadAttachmentMedia(ref: {
+    localId: string;
+    serverMsgId?: string;
+    variant?: AttachmentMediaVariant;
+  }): void {
+    const payload: {
+      localId: string;
+      serverMsgId?: string;
+      variant?: AttachmentMediaVariant;
+    } = { localId: ref.localId };
+    if (ref.serverMsgId !== undefined) {
+      payload.serverMsgId = ref.serverMsgId;
+    }
+    if (ref.variant !== undefined) {
+      payload.variant = ref.variant;
+    }
+    this.post("loadAttachmentMedia", payload);
+  }
+
+  public downloadAttachment(ref: { localId: string; serverMsgId?: string }): void {
+    const payload: { localId: string; serverMsgId?: string } = {
+      localId: ref.localId,
+    };
+    if (ref.serverMsgId !== undefined) {
+      payload.serverMsgId = ref.serverMsgId;
+    }
+    this.post("downloadAttachment", payload);
+  }
+
   public uiAction(action: UiActionKind): void {
     this.post("uiAction", { action });
   }
 
   public logPreviewEdit(previewId: string, editedText: string): void {
     this.post("logPreviewEdit", { previewId, editedText });
+  }
+
+  public loadConversationDetail(): void {
+    this.post("loadConversationDetail", {});
+  }
+
+  public updateConversationPref(patch: {
+    pinned?: boolean;
+    recvMsgOpt?: 0 | 1 | 2;
+  }): void {
+    const payload: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 } = {};
+    if (patch.pinned !== undefined) {
+      payload.pinned = patch.pinned;
+    }
+    if (patch.recvMsgOpt !== undefined) {
+      payload.recvMsgOpt = patch.recvMsgOpt;
+    }
+    this.post("updateConversationPref", payload);
+  }
+
+  public conversationAction(action: ConversationActionKind): void {
+    this.post("conversationAction", { action });
+  }
+
+  public groupMemberAction(action: GroupMemberActionKind, userId: string): void {
+    this.post("groupMemberAction", { action, userId });
   }
 }
 

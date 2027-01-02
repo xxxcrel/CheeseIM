@@ -1,9 +1,11 @@
+import { execFile } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import * as vscode from "vscode";
 import type { MessageRecord } from "@cheeseim/sdk";
-import type { API, GitExtension, Repository } from "../types/vscode-git";
+import type { API, Commit, GitExtension, Repository } from "../types/vscode-git";
 import {
   isValidFullCommitHex,
   normalizeToLf,
@@ -19,6 +21,80 @@ import type {
 } from "./contracts";
 
 export const READONLY_SCHEME = "cheeseim-readonly";
+const execFileAsync = promisify(execFile);
+const MAX_COMMIT_SHOW_BYTES = 4 * 1024 * 1024;
+const COMMIT_SHOW_TIMEOUT_MS = 10_000;
+const MAX_READONLY_DOC_CACHE = 512;
+const MAX_MULTI_DIFF_FILES = 200;
+
+export interface CommitChangedFile {
+  status: "A" | "M" | "D" | "R" | "C" | "T";
+  oldPath?: string;
+  newPath?: string;
+}
+
+/**
+ * 解析 `git diff-tree --no-commit-id --name-status -r -m --first-parent --root -M` 输出。
+ */
+export function parseDiffTreeNameStatus(stdout: string): CommitChangedFile[] {
+  const results: CommitChangedFile[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    if (!rawLine.trim()) continue;
+    const parts = rawLine.split("\t");
+    if (parts.length < 2) continue;
+    const code = parts[0].trim().charAt(0).toUpperCase();
+    if (code === "R" || code === "C") {
+      if (parts.length >= 3 && parts[1] && parts[2]) {
+        results.push({
+          status: code,
+          oldPath: parts[1],
+          newPath: parts[2],
+        });
+      }
+      continue;
+    }
+    const filePath = parts[1];
+    if (!filePath) continue;
+    if (code === "A") {
+      results.push({ status: "A", newPath: filePath });
+    } else if (code === "D") {
+      results.push({ status: "D", oldPath: filePath });
+    } else if (code === "M" || code === "T") {
+      results.push({ status: code, oldPath: filePath, newPath: filePath });
+    } else {
+      results.push({ status: "M", oldPath: filePath, newPath: filePath });
+    }
+  }
+  return results;
+}
+
+function formatFallbackCommitShow(commit: Commit, note?: string): string {
+  const lines: string[] = [`commit ${commit.hash}`];
+  if (commit.parents && commit.parents.length > 0) {
+    lines.push(`Parents: ${commit.parents.join(" ")}`);
+  }
+  if (commit.authorName || commit.authorEmail) {
+    const author = [
+      commit.authorName || "",
+      commit.authorEmail ? `<${commit.authorEmail}>` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    lines.push(`Author: ${author}`);
+  }
+  if (commit.authorDate) {
+    lines.push(`Date:   ${commit.authorDate.toISOString()}`);
+  }
+  lines.push("");
+  for (const msgLine of commit.message.split(/\r?\n/)) {
+    lines.push(`    ${msgLine}`);
+  }
+  if (note) {
+    lines.push("", `# ${note}`);
+  }
+  lines.push("");
+  return lines.join("\n");
+}
 
 export type SafeFileResolution =
   | {
@@ -282,7 +358,10 @@ function safeRealpath(fsPath: string): string {
 }
 
 export class GitReadOnlyService implements GitReadOnlyAdapter {
-  private readonly readonlyContents = new Map<string, string>();
+  private readonly readonlyContents = new Map<
+    string,
+    string | (() => Promise<string>)
+  >();
   private readonly disposables: vscode.Disposable[] = [];
   private readonly highlightDecoration: vscode.TextEditorDecorationType;
 
@@ -295,13 +374,28 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
     this.disposables.push(this.highlightDecoration);
 
     const provider: vscode.TextDocumentContentProvider = {
-      provideTextDocumentContent: (uri: vscode.Uri): string | null => {
+      provideTextDocumentContent: async (
+        uri: vscode.Uri,
+      ): Promise<string | null> => {
         const params = new URLSearchParams(uri.query);
         const id = params.get("id");
         if (!id) {
           return null;
         }
-        return this.readonlyContents.get(id) ?? null;
+        const entry = this.readonlyContents.get(id);
+        if (entry === undefined) {
+          return null;
+        }
+        if (typeof entry === "string") {
+          return entry;
+        }
+        try {
+          const loaded = await entry();
+          this.readonlyContents.set(id, loaded);
+          return loaded;
+        } catch {
+          return "";
+        }
       },
     };
 
@@ -494,12 +588,329 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
     return picked ? picked.repo : null;
   }
 
+  private storeReadonlyContent(
+    contentOrLoader: string | (() => Promise<string>),
+  ): string {
+    if (this.readonlyContents.size >= MAX_READONLY_DOC_CACHE) {
+      const oldestKey = this.readonlyContents.keys().next().value;
+      if (oldestKey) {
+        this.readonlyContents.delete(oldestKey);
+      }
+    }
+    const token = crypto.randomUUID();
+    this.readonlyContents.set(token, contentOrLoader);
+    return token;
+  }
+
+  private createReadonlyFileUri(
+    displayPath: string,
+    contentOrLoader: string | (() => Promise<string>),
+  ): vscode.Uri {
+    const token = this.storeReadonlyContent(contentOrLoader);
+    const normalized = displayPath.replace(/^\/+/, "");
+    return vscode.Uri.from({
+      scheme: READONLY_SCHEME,
+      path: `/${normalized}`,
+      query: `id=${encodeURIComponent(token)}`,
+    });
+  }
+
+  private async loadFileAtCommit(
+    repo: Repository,
+    rev: string,
+    relPath: string,
+  ): Promise<string> {
+    try {
+      const content = await repo.show(rev, relPath);
+      return normalizeToLf(content);
+    } catch {
+      const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+      const cwd = repo.rootUri.fsPath;
+      if (!fs.existsSync(cwd)) {
+        return "";
+      }
+      try {
+        const { stdout } = await execFileAsync(
+          gitPath,
+          ["-c", "core.quotePath=false", "show", `${rev}:${relPath}`],
+          {
+            cwd,
+            maxBuffer: MAX_COMMIT_SHOW_BYTES,
+            timeout: COMMIT_SHOW_TIMEOUT_MS,
+            encoding: "utf8",
+          },
+        );
+        return normalizeToLf(stdout);
+      } catch {
+        return "";
+      }
+    }
+  }
+
+  private async listCommitChangedFiles(
+    repo: Repository,
+    commit: Commit,
+  ): Promise<CommitChangedFile[]> {
+    const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+    const cwd = repo.rootUri.fsPath;
+    if (!fs.existsSync(cwd)) {
+      return [];
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        gitPath,
+        [
+          "-c",
+          "core.quotePath=false",
+          "diff-tree",
+          "--no-commit-id",
+          "--name-status",
+          "-r",
+          "-m",
+          "--first-parent",
+          "--root",
+          "-M",
+          commit.hash,
+        ],
+        {
+          cwd,
+          maxBuffer: MAX_COMMIT_SHOW_BYTES,
+          timeout: COMMIT_SHOW_TIMEOUT_MS,
+          encoding: "utf8",
+        },
+      );
+      return parseDiffTreeNameStatus(stdout);
+    } catch {
+      return [];
+    }
+  }
+
+  private async openReadOnlyPatchDocument(
+    repo: Repository,
+    commit: Commit,
+  ): Promise<void> {
+    const shortRev = commit.hash.slice(0, 7);
+    const content = await this.runReadOnlyGitShow(repo, commit);
+    const readonlyUri = this.createReadonlyFileUri(
+      `commit-${shortRev}.diff`,
+      content,
+    );
+    const readonlyDoc = await vscode.workspace.openTextDocument(readonlyUri);
+    await vscode.window.showTextDocument(readonlyDoc, {
+      selection: new vscode.Range(0, 0, 0, 0),
+      preview: true,
+    });
+  }
+
+  private buildCommitFileDiffUris(
+    repo: Repository,
+    commit: Commit,
+    file: CommitChangedFile,
+  ): {
+    displayPath: string;
+    resourceUri: vscode.Uri;
+    leftUri: vscode.Uri;
+    rightUri: vscode.Uri;
+  } {
+    const displayPath = file.newPath || file.oldPath || "unknown";
+    const parentHash =
+      Array.isArray(commit.parents) && commit.parents.length > 0
+        ? commit.parents[0]
+        : undefined;
+
+    const leftPath = file.oldPath || displayPath;
+    const rightPath = file.newPath || displayPath;
+
+    const leftUri =
+      file.status === "A" || !parentHash || !file.oldPath
+        ? this.createReadonlyFileUri(leftPath, "")
+        : this.createReadonlyFileUri(leftPath, () =>
+            this.loadFileAtCommit(repo, parentHash, file.oldPath!),
+          );
+
+    const rightUri =
+      file.status === "D" || !file.newPath
+        ? this.createReadonlyFileUri(rightPath, "")
+        : this.createReadonlyFileUri(rightPath, () =>
+            this.loadFileAtCommit(repo, commit.hash, file.newPath!),
+          );
+
+    const resourceUri = vscode.Uri.file(
+      path.join(repo.rootUri.fsPath, ...displayPath.split("/")),
+    );
+    return { displayPath, resourceUri, leftUri, rightUri };
+  }
+
+  private async openCommitInNativeDiff(
+    repo: Repository,
+    commit: Commit,
+  ): Promise<void> {
+    const shortRev = commit.hash.slice(0, 7);
+    const subject = (commit.message.split(/\r?\n/)[0] || shortRev).trim();
+    const changedFiles = await this.listCommitChangedFiles(repo, commit);
+
+    if (changedFiles.length === 0) {
+      await this.openReadOnlyPatchDocument(repo, commit);
+      await this.promptCopyCommitId(
+        `已在只读视图打开提交 ${shortRev}（${commit.hash}）`,
+        commit.hash,
+        "info",
+      );
+      return;
+    }
+
+    if (changedFiles.length === 1) {
+      const entry = this.buildCommitFileDiffUris(repo, commit, changedFiles[0]);
+      const title = `${path.basename(entry.displayPath)} (${shortRev} · ${subject})`;
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        entry.leftUri,
+        entry.rightUri,
+        title,
+      );
+      await this.promptCopyCommitId(
+        `已打开提交 ${shortRev} 的 Diff 视图（${entry.displayPath}）`,
+        commit.hash,
+        "info",
+      );
+      return;
+    }
+
+    const limitedFiles = changedFiles.slice(0, MAX_MULTI_DIFF_FILES);
+    const entries = limitedFiles.map((f) => ({
+      file: f,
+      ...this.buildCommitFileDiffUris(repo, commit, f),
+    }));
+    const resources: Array<[vscode.Uri, vscode.Uri, vscode.Uri]> = entries.map(
+      (e) => [e.resourceUri, e.leftUri, e.rightUri],
+    );
+
+    const multiTitle = `Commit ${shortRev}: ${subject}`;
+    try {
+      await vscode.commands.executeCommand("vscode.changes", multiTitle, resources);
+      const countNote =
+        changedFiles.length > MAX_MULTI_DIFF_FILES
+          ? `共 ${changedFiles.length} 个文件，已展示前 ${MAX_MULTI_DIFF_FILES} 个`
+          : `共 ${changedFiles.length} 个文件`;
+      await this.promptCopyCommitId(
+        `已打开提交 ${shortRev} 的多文件 Diff 视图（${countNote}）`,
+        commit.hash,
+        "info",
+      );
+      return;
+    } catch {
+      // Fallback for older VS Code builds without `vscode.changes`: let user pick a file for `vscode.diff`.
+    }
+
+    interface DiffFilePick extends vscode.QuickPickItem {
+      entry?: (typeof entries)[number];
+      patchFallback?: boolean;
+    }
+    const items: DiffFilePick[] = [
+      ...entries.map((e) => ({
+        label: `[${e.file.status}] ${path.basename(e.displayPath)}`,
+        description: e.displayPath,
+        entry: e,
+      })),
+      {
+        label: "$(diff) 查看完整 git show 补丁文档",
+        description: `commit-${shortRev}.diff`,
+        patchFallback: true,
+      },
+    ];
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `Commit ${shortRev}: 选择要对比的文件（共 ${changedFiles.length} 个）`,
+      placeHolder: "选择文件打开 VS Code 左右对比 Diff",
+      matchOnDescription: true,
+    });
+    if (!picked) {
+      return;
+    }
+    if (picked.patchFallback || !picked.entry) {
+      await this.openReadOnlyPatchDocument(repo, commit);
+      return;
+    }
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      picked.entry.leftUri,
+      picked.entry.rightUri,
+      `${path.basename(picked.entry.displayPath)} (${shortRev})`,
+    );
+  }
+
+  private async runReadOnlyGitShow(
+    repo: Repository,
+    commit: Commit,
+  ): Promise<string> {
+    const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+    const cwd = repo.rootUri.fsPath;
+    if (!fs.existsSync(cwd)) {
+      return formatFallbackCommitShow(commit);
+    }
+
+    const baseArgs = [
+      "-c",
+      "core.quotePath=false",
+      "show",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+    ];
+
+    try {
+      const { stdout } = await execFileAsync(
+        gitPath,
+        [...baseArgs, "--stat", "--patch", commit.hash],
+        {
+          cwd,
+          maxBuffer: MAX_COMMIT_SHOW_BYTES,
+          timeout: COMMIT_SHOW_TIMEOUT_MS,
+          encoding: "utf8",
+        },
+      );
+      if (stdout && stdout.trim().length > 0) {
+        return normalizeToLf(stdout);
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      // Large commit patch exceeded buffer or timed out: degrade gracefully to --stat summary.
+      if (code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || code === "ETIMEDOUT") {
+        try {
+          const { stdout: statOut } = await execFileAsync(
+            gitPath,
+            [...baseArgs, "--stat", commit.hash],
+            {
+              cwd,
+              maxBuffer: MAX_COMMIT_SHOW_BYTES,
+              timeout: COMMIT_SHOW_TIMEOUT_MS,
+              encoding: "utf8",
+            },
+          );
+          if (statOut && statOut.trim().length > 0) {
+            return (
+              normalizeToLf(statOut).trimEnd() +
+              "\n\n# 该提交 Diff 超过 4 MB 预览上限，仅展示提交信息与文件变更统计；可在终端执行 git show 查看完整补丁。\n"
+            );
+          }
+        } catch {
+          // Fall through to metadata fallback.
+        }
+      }
+    }
+
+    return formatFallbackCommitShow(commit);
+  }
+
   private async promptCopyCommitId(
     message: string,
     fullHash: string,
+    level: "warning" | "info" = "warning",
   ): Promise<void> {
     const copyAction = "复制完整提交 ID";
-    const choice = await vscode.window.showWarningMessage(message, copyAction);
+    const choice =
+      level === "info"
+        ? await vscode.window.showInformationMessage(message, copyAction)
+        : await vscode.window.showWarningMessage(message, copyAction);
     if (choice === copyAction) {
       await vscode.env.clipboard.writeText(fullHash);
     }
@@ -603,8 +1014,7 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
       }
 
       // Open verified read-only commit snapshot without touching working tree/HEAD.
-      const token = crypto.randomUUID();
-      this.readonlyContents.set(token, commitLf);
+      const token = this.storeReadonlyContent(commitLf);
       const readonlyUri = vscode.Uri.from({
         scheme: READONLY_SCHEME,
         path: `/${parsed.path}`,
@@ -695,11 +1105,7 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
       const shortRev = parsed.rev.slice(0, 7);
       try {
         const commit = await repo.getCommit(parsed.rev);
-        const dateStr = commit.authorDate
-          ? commit.authorDate.toISOString()
-          : "未知时间";
-        const detail = `${shortRev} · ${commit.hash}\n${commit.message}\n${dateStr}`;
-        await this.promptCopyCommitId(detail, commit.hash);
+        await this.openCommitInNativeDiff(repo, commit);
       } catch {
         await this.promptCopyCommitId(
           `本地缺少该版本 (${shortRev})`,

@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
+  AttachmentMediaPayload,
+  AttachmentMediaVariant,
+  ConversationActionKind,
+  ConversationDetailPayload,
   ConversationProjection,
+  FriendRequestActionKind,
+  GroupMemberActionKind,
   HostErrorAction,
   HostErrorPayload,
   HostToWebviewMessage,
+  ReplyToPayload,
+  RosterPayload,
+  SettingsStatePayload,
   SessionStatusPayload,
   SharePreviewProjection,
   UiActionKind,
@@ -16,6 +25,7 @@ import {
   type MessagesState,
 } from "./components/ChatView";
 import { ConversationListView } from "./components/ConversationListView";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { vscodeBridge } from "./vscodeApi";
 import "./styles.css";
 
@@ -28,9 +38,17 @@ const INITIAL_SESSION: SessionStatusPayload = {
   unreadTotal: 0,
 };
 
+const INITIAL_ROSTER: RosterPayload = {
+  friends: [],
+  incomingRequests: [],
+  outgoingRequests: [],
+  groups: [],
+  loading: false,
+};
+
 function readViewKind(): ViewKind {
   const raw = document.getElementById("root")?.dataset.view;
-  if (raw === "conversations" || raw === "chat" || raw === "sideChat") {
+  if (raw === "conversations" || raw === "chat" || raw === "sideChat" || raw === "settings") {
     return raw;
   }
   return "conversations";
@@ -51,24 +69,62 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
   const [conversationsError, setConversationsError] = useState<string | undefined>(
     undefined,
   );
+  const [activeConversationId, setActiveConversationId] = useState<
+    string | undefined
+  >(undefined);
+  const [roster, setRoster] = useState<RosterPayload>(INITIAL_ROSTER);
   const [messagesState, setMessagesState] = useState<MessagesState | null>(null);
   const [draft, setDraft] = useState<DraftState | null>(null);
+  const [conversationDetail, setConversationDetail] =
+    useState<ConversationDetailPayload | null>(null);
   const [sharePreview, setSharePreview] = useState<SharePreviewProjection | null>(
     null,
   );
+  const [attachmentMediaByLocalId, setAttachmentMediaByLocalId] = useState<
+    Record<string, AttachmentMediaPayload>
+  >({});
+  const [settings, setSettings] = useState<SettingsStatePayload | null>(null);
   const [hostError, setHostError] = useState<HostErrorPayload | null>(null);
 
   useEffect(() => {
     const stopListening = vscodeBridge.startListening();
+    let sessionEpoch = -1;
     const unsubscribe = vscodeBridge.subscribe((msg: HostToWebviewMessage) => {
       switch (msg.type) {
-        case "sessionStatus":
-          setSession(msg.payload);
+        case "sessionStatus": {
+          const sameEpoch = msg.epoch === sessionEpoch;
+          if (!sameEpoch && sessionEpoch !== -1) {
+            setMessagesState(null);
+            setDraft(null);
+            setConversationDetail(null);
+            setSharePreview(null);
+            setAttachmentMediaByLocalId({});
+            setSettings(null);
+            setHostError(null);
+            setConversations([]);
+            setActiveConversationId(undefined);
+            setConversationsError(undefined);
+            setRoster(INITIAL_ROSTER);
+          }
+          sessionEpoch = msg.epoch;
+          setSession(previous => ({
+            ...msg.payload,
+            avatarDataUrl: sameEpoch && previous.userId === msg.payload.userId && msg.payload.avatarDataUrl === undefined
+              ? previous.avatarDataUrl : msg.payload.avatarDataUrl,
+          }));
+          break;
+        }
+        case "settingsState":
+          setSettings(msg.payload);
           break;
         case "conversations":
           setConversations(msg.payload.items);
           setConversationsLoading(msg.payload.loading);
           setConversationsError(msg.payload.error);
+          setActiveConversationId(msg.payload.activeConversationId);
+          break;
+        case "roster":
+          setRoster(msg.payload);
           break;
         case "messages":
           setMessagesState({
@@ -81,6 +137,15 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           break;
         case "sharePreview":
           setSharePreview(msg.payload.preview);
+          break;
+        case "attachmentMedia":
+          setAttachmentMediaByLocalId((prev) => ({
+            ...prev,
+            [msg.payload.localId]: msg.payload,
+          }));
+          break;
+        case "conversationDetail":
+          setConversationDetail(msg.payload);
           break;
         case "error":
           setHostError(msg.payload);
@@ -100,6 +165,21 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     vscodeBridge.open(conversationId);
   }, []);
 
+  const handleOpenDirect = useCallback((targetUserId: string, title?: string) => {
+    vscodeBridge.openDirect(targetUserId, title);
+  }, []);
+
+  const handleOpenGroup = useCallback((groupId: string, groupName?: string) => {
+    vscodeBridge.openGroup(groupId, groupName);
+  }, []);
+
+  const handleFriendRequestAction = useCallback(
+    (action: FriendRequestActionKind, friendUserId: string) => {
+      vscodeBridge.friendRequestAction(action, friendUserId);
+    },
+    [],
+  );
+
   const handleUiAction = useCallback((action: UiActionKind) => {
     vscodeBridge.uiAction(action);
   }, []);
@@ -113,8 +193,8 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     vscodeBridge.draft(draftVersion, text);
   }, []);
 
-  const handleSendText = useCallback((draftVersion: number) => {
-    vscodeBridge.sendText(draftVersion);
+  const handleSendText = useCallback((draftVersion: number, replyTo?: ReplyToPayload) => {
+    vscodeBridge.sendText(draftVersion, replyTo);
   }, []);
 
   const handleRetryMessage = useCallback((clientMsgId: string) => {
@@ -150,6 +230,49 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     [],
   );
 
+  const handleLoadAttachmentMedia = useCallback(
+    (ref: {
+      localId: string;
+      serverMsgId?: string;
+      variant?: AttachmentMediaVariant;
+    }) => {
+      vscodeBridge.loadAttachmentMedia(ref);
+    },
+    [],
+  );
+
+  const handleDownloadAttachment = useCallback(
+    (ref: { localId: string; serverMsgId?: string }) => {
+      vscodeBridge.downloadAttachment(ref);
+    },
+    [],
+  );
+
+  const handleLoadConversationDetail = useCallback(() => {
+    vscodeBridge.loadConversationDetail();
+  }, []);
+
+  const handleUpdateConversationPref = useCallback(
+    (patch: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 }) => {
+      vscodeBridge.updateConversationPref(patch);
+    },
+    [],
+  );
+
+  const handleConversationAction = useCallback(
+    (action: ConversationActionKind) => {
+      vscodeBridge.conversationAction(action);
+    },
+    [],
+  );
+
+  const handleGroupMemberAction = useCallback(
+    (action: GroupMemberActionKind, userId: string) => {
+      vscodeBridge.groupMemberAction(action, userId);
+    },
+    [],
+  );
+
   const handleErrorAction = useCallback((action: HostErrorAction) => {
     if (action === "dismiss") {
       setHostError(null);
@@ -160,12 +283,13 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     } else if (action === "openSettings") {
       vscodeBridge.uiAction("openSettings");
     } else if (action === "retry") {
-      vscodeBridge.uiAction("refreshConversations");
+      if (viewKind === "settings") vscodeBridge.loadSettingsState();
+      else vscodeBridge.uiAction("refreshConversations");
     } else if (action === "clearFilter") {
       vscodeBridge.uiAction("clearFilters");
     }
     setHostError(null);
-  }, []);
+  }, [viewKind]);
 
   return (
     <div className="app-root" data-view-kind={viewKind}>
@@ -187,14 +311,20 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
         </div>
       )}
 
-      {viewKind === "conversations" ? (
+      {viewKind === "settings" ? (
+        <SettingsPanel key={settings?.userId || ""} settings={settings} />
+      ) : viewKind === "conversations" ? (
         <ConversationListView
           session={session}
           conversations={conversations}
+          roster={roster}
           loading={conversationsLoading}
           error={conversationsError}
-          activeConversationId={messagesState?.conversationId}
+          activeConversationId={activeConversationId}
           onOpen={handleOpen}
+          onOpenDirect={handleOpenDirect}
+          onOpenGroup={handleOpenGroup}
+          onFriendRequestAction={handleFriendRequestAction}
           onUiAction={handleUiAction}
         />
       ) : (
@@ -202,21 +332,35 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           viewKind={viewKind}
           session={session}
           conversations={conversations}
+          roster={roster}
           conversationsLoading={conversationsLoading}
           conversationsError={conversationsError}
           messagesState={messagesState}
           draft={draft}
+          conversationDetail={conversationDetail}
           sharePreview={sharePreview}
+          attachmentMediaByLocalId={attachmentMediaByLocalId}
           onOpenConversation={handleOpen}
+          onOpenDirect={handleOpenDirect}
+          onOpenGroup={handleOpenGroup}
+          onFriendRequestAction={handleFriendRequestAction}
           onLoadOlder={handleLoadOlder}
           onDraftChange={handleDraftChange}
           onSendText={handleSendText}
+          onCopyText={(text) => vscodeBridge.copyText(text)}
+          onRevokeMessage={(conversationId, serverMsgId) => vscodeBridge.revokeMessage(conversationId, serverMsgId)}
           onRetryMessage={handleRetryMessage}
           onFocusChange={handleFocusChange}
           onAtBottomChange={handleAtBottomChange}
           onCancelPreview={handleCancelPreview}
           onLogPreviewEdit={handleLogPreviewEdit}
           onLocate={handleLocate}
+          onLoadAttachmentMedia={handleLoadAttachmentMedia}
+          onDownloadAttachment={handleDownloadAttachment}
+          onLoadConversationDetail={handleLoadConversationDetail}
+          onUpdateConversationPref={handleUpdateConversationPref}
+          onConversationAction={handleConversationAction}
+          onGroupMemberAction={handleGroupMemberAction}
           onUiAction={handleUiAction}
         />
       )}
