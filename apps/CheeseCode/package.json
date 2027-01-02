@@ -2,7 +2,7 @@
   "name": "cheeseim-vscode",
   "displayName": "CheeseIM",
   "description": "CheeseIM for VS Code — 研发协作聊天、代码片段分享、只读版本定位与脱敏日志分享",
-  "version": "0.3.1",
+  "version": "0.6.0",
   "publisher": "cheeseim",
   "private": true,
   "type": "module",
@@ -292,6 +292,28 @@
           "default": [],
           "scope": "application",
           "description": "额外的日志脱敏正则表达式列表，在默认凭据、Cookie、路径和私钥规则之外生效。"
+        },
+        "cheeseim.trustedHostingDomains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "github.com",
+            "gitlab.com",
+            "gitee.com"
+          ],
+          "scope": "application",
+          "description": "受信任的代码托管域名白名单，用于识别 PR/MR/Issue/CI 链接卡片及缺提交时的托管平台查看入口。"
+        },
+        "cheeseim.trustedBotUserIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "application",
+          "description": "受信任的 CI/Bot 发送者用户 ID 白名单。非空时仅白名单发送者的 [CheeseIM CI v1] 消息展示为可信卡片并参与流水线状态聚合。"
         }
       }
     }

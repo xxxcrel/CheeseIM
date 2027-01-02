@@ -674,6 +674,7 @@ export function createVscodeHarness(initialConfig: Record<string, unknown> = {})
   };
 
   const env = {
+    openExternal: vi.fn(async () => true),
     clipboard: {
       readText: vi.fn(async () => {
         clipboardReadCount += 1;

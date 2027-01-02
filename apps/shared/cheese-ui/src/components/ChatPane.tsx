@@ -30,9 +30,14 @@ import {
   isSameCalendarDay,
   resolveEffectiveTheme,
 } from "../utils/format";
+import {
+  extractTrustedDevLinks,
+  parseDevShareMessage,
+} from "../utils/devShareCards";
 import { formatMediaPreview, parseAttachmentPayload } from "../utils/media";
 import { resolveMessagePreview } from "../utils/preview";
 import { ChatComposer } from "./ChatComposer";
+import { DevLinkCardList, DevShareCard } from "./DevShareCard";
 import { MediaMessageBubble } from "./MediaMessageBubble";
 import { StageBackdrop } from "./StageBackdrop";
 import { Avatar } from "./ui/Avatar";
@@ -899,6 +904,19 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                     row.msg.contentType === ContentType.LOCATION
                                   ) {
                                     return resolveMessagePreview(row.msg, locale, session?.userId);
+                                  }
+                                  const devShare = parseDevShareMessage(row.msg.text);
+                                  if (devShare) {
+                                    return <DevShareCard parsed={devShare} />;
+                                  }
+                                  const devLinks = extractTrustedDevLinks(row.msg.text);
+                                  if (devLinks.length > 0) {
+                                    return (
+                                      <>
+                                        {row.msg.text}
+                                        <DevLinkCardList links={devLinks} />
+                                      </>
+                                    );
                                   }
                                   return row.msg.text;
                                 })()}

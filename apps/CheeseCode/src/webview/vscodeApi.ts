@@ -242,6 +242,14 @@ export class WebviewBridge {
     this.post("deviceAction", payload);
   }
 
+  public openExternalLink(url: string): void {
+    this.post("openExternalLink", { url });
+  }
+
+  public manageTrustedBot(action: "add" | "remove", botUserId: string): void {
+    this.post("manageTrustedBot", { action, botUserId });
+  }
+
   public retry(clientMsgId: string): void {
     this.post("retry", { clientMsgId });
   }

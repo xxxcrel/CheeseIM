@@ -224,6 +224,8 @@ export interface SessionStatusPayload {
   density?: DensityMode;
   /** 同一账号代次内省略表示沿用，null 表示清除。 */
   avatarDataUrl?: string | null;
+  trustedHostingDomains?: string[];
+  trustedBotUserIds?: string[];
 }
 
 export interface ConversationProjection {
@@ -347,6 +349,14 @@ export type DeviceActionMessage = WebviewMessageBase<
   "deviceAction",
   { action: "refresh" | "kickoff" | "kickoffAll"; deviceId?: string }
 >;
+export type OpenExternalLinkMessage = WebviewMessageBase<
+  "openExternalLink",
+  { url: string }
+>;
+export type ManageTrustedBotMessage = WebviewMessageBase<
+  "manageTrustedBot",
+  { action: "add" | "remove"; botUserId: string }
+>;
 export type RetryMessage = WebviewMessageBase<"retry", { clientMsgId: string }>;
 export type FocusMessage = WebviewMessageBase<"focus", { focused: boolean }>;
 export type AtBottomMessage = WebviewMessageBase<
@@ -421,7 +431,9 @@ export type WebviewToHostMessage =
   | LoadSettingsStateMessage
   | UpdateProfileMessage
   | UpdateSettingsMessage
-  | DeviceActionMessage;
+  | DeviceActionMessage
+  | OpenExternalLinkMessage
+  | ManageTrustedBotMessage;
 
 export interface HostMessageBase<T extends string, P> {
   v: typeof PROTOCOL_VERSION;
@@ -942,6 +954,27 @@ export function parseWebviewToHostMessage(
       return { ok: true, value: raw as unknown as DeviceActionMessage };
     }
 
+    case "openExternalLink": {
+      const err = hasOnlyKeys(p, new Set(["url"]));
+      if (err) return fail(`openExternalLink payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.url, 2048)) {
+        return fail("openExternalLink payload: invalid url");
+      }
+      return { ok: true, value: raw as unknown as OpenExternalLinkMessage };
+    }
+
+    case "manageTrustedBot": {
+      const err = hasOnlyKeys(p, new Set(["action", "botUserId"]));
+      if (err) return fail(`manageTrustedBot payload: ${err}`);
+      if (p.action !== "add" && p.action !== "remove") {
+        return fail("manageTrustedBot payload: invalid action");
+      }
+      if (!isBoundedNonEmptyString(p.botUserId, MAX_ID_LENGTH)) {
+        return fail("manageTrustedBot payload: invalid botUserId");
+      }
+      return { ok: true, value: raw as unknown as ManageTrustedBotMessage };
+    }
+
     case "retry": {
       const err = hasOnlyKeys(p, new Set(["clientMsgId"]));
       if (err) return fail(`retry payload: ${err}`);
@@ -1123,6 +1156,8 @@ const SESSION_STATUS_KEYS = new Set([
   "sendKey",
   "density",
   "avatarDataUrl",
+  "trustedHostingDomains",
+  "trustedBotUserIds",
 ]);
 
 const CONVERSATION_KEYS = new Set([
@@ -1658,6 +1693,24 @@ export function parseHostToWebviewMessage(
           !/^data:image\/[a-z0-9.+-]+;base64,/i.test(p.avatarDataUrl))
       ) {
         return fail("sessionStatus payload: invalid avatarDataUrl");
+      }
+      if ("trustedHostingDomains" in p && p.trustedHostingDomains !== undefined) {
+        if (
+          !Array.isArray(p.trustedHostingDomains) ||
+          p.trustedHostingDomains.length > 64 ||
+          !p.trustedHostingDomains.every((d) => isBoundedNonEmptyString(d, 256))
+        ) {
+          return fail("sessionStatus payload: invalid trustedHostingDomains");
+        }
+      }
+      if ("trustedBotUserIds" in p && p.trustedBotUserIds !== undefined) {
+        if (
+          !Array.isArray(p.trustedBotUserIds) ||
+          p.trustedBotUserIds.length > 64 ||
+          !p.trustedBotUserIds.every((id) => isBoundedNonEmptyString(id, MAX_ID_LENGTH))
+        ) {
+          return fail("sessionStatus payload: invalid trustedBotUserIds");
+        }
       }
       return { ok: true, value: raw as unknown as SessionStatusMessage };
     }

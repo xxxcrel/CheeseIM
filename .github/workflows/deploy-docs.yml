@@ -81,3 +81,52 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  notify-cheeseim:
+    needs: [build, deploy]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: apps/CheeseBot/go.sum
+
+      - name: Send docs deployment notification to CheeseIM
+        working-directory: apps/CheeseBot
+        env:
+          CHEESEBOT_BOT_TOKEN: ${{ secrets.CHEESEIM_BOT_TOKEN }}
+          CHEESEBOT_API_URL: ${{ secrets.CHEESEIM_API_URL }}
+          CHEESEBOT_TCP_ADDR: ${{ secrets.CHEESEIM_TCP_ADDR }}
+          CHEESEBOT_GROUP_ID: ${{ secrets.CHEESEIM_GROUP_ID }}
+          RES_BUILD: ${{ needs.build.result }}
+          RES_DEPLOY: ${{ needs.deploy.result }}
+        run: |
+          if [ -z "$CHEESEBOT_BOT_TOKEN" ] || [ -z "$CHEESEBOT_API_URL" ] || [ -z "$CHEESEBOT_TCP_ADDR" ] || [ -z "$CHEESEBOT_GROUP_ID" ]; then
+            echo "CheeseIM notification secrets not configured; skipping docs notification."
+            exit 0
+          fi
+          STATUS="succeeded"
+          if [ "$RES_BUILD" = "failure" ] || [ "$RES_DEPLOY" = "failure" ]; then
+            STATUS="failed"
+          elif [ "$RES_BUILD" = "cancelled" ] || [ "$RES_DEPLOY" = "cancelled" ]; then
+            STATUS="cancelled"
+          fi
+          go run ./cmd/cheesebot send-ci \
+            -api-base-url "$CHEESEBOT_API_URL" \
+            -tcp-addr "$CHEESEBOT_TCP_ADDR" \
+            -group-id "$CHEESEBOT_GROUP_ID" \
+            -source github-actions \
+            -project "${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}" \
+            -pipeline "Deploy Documentation" \
+            -status "$STATUS" \
+            -run-id "${GITHUB_RUN_ID}" \
+            -version "${GITHUB_RUN_NUMBER}" \
+            -branch "${GITHUB_REF_NAME}" \
+            -rev "${GITHUB_SHA}" \
+            -url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            -summary "build=${RES_BUILD}, deploy=${RES_DEPLOY}"

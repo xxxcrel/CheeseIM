@@ -329,6 +329,471 @@ body.vscode-high-contrast-light .diff-line-del {
   color: #991b1b;
 }
 
+/* PR / MR / Issue Link Cards */
+.link-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  min-width: 0;
+}
+
+.link-card-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.link-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background-color: var(--cheese-accent-soft);
+  border: 1px solid var(--cheese-accent-border);
+  color: var(--status-read);
+  flex-shrink: 0;
+}
+
+.link-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.link-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.badge-link-kind {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.link-card-repo {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.link-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.link-card-open-btn {
+  background-color: var(--cheese-accent-soft);
+  border-color: var(--cheese-accent-border);
+  color: var(--status-read);
+}
+
+/* CI Notification Cards & Pipeline Status Bar */
+.ci-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-hairline);
+  background-color: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.ci-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ci-status-chip:hover {
+  border-color: var(--selection-border);
+}
+
+.ci-chip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--ink-muted);
+}
+
+.ci-chip-failed .ci-chip-dot {
+  background-color: #ef4444;
+}
+
+.ci-chip-recovered .ci-chip-dot,
+.ci-chip-succeeded .ci-chip-dot {
+  background-color: #34d399;
+}
+
+.ci-chip-running .ci-chip-dot {
+  background-color: var(--cheese-accent);
+}
+
+.ci-chip-name {
+  font-weight: 600;
+}
+
+.ci-chip-meta {
+  color: var(--ink-secondary);
+}
+
+.ci-status-badge {
+  gap: 4px;
+}
+
+.ci-status-failed {
+  border-color: var(--cheese-danger-border);
+  background-color: var(--cheese-danger-soft);
+  color: var(--cheese-danger);
+}
+
+.ci-status-recovered,
+.ci-status-succeeded {
+  border-color: rgba(52, 211, 153, 0.35);
+  background-color: rgba(52, 211, 153, 0.12);
+  color: #34d399;
+}
+
+.ci-status-running {
+  border-color: var(--cheese-accent-border);
+  background-color: var(--cheese-accent-soft);
+  color: var(--status-read);
+}
+
+.ci-status-cancelled {
+  color: var(--ink-muted);
+}
+
+.ci-unverified-badge {
+  color: var(--ink-muted);
+  border-style: dashed;
+}
+
+.ci-pipeline-name {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.ci-card-pre {
+  max-height: 180px;
+  overflow: auto;
+}
+
+/* Rich Bot Cards & Upgraded CI Cards (3px left accent + tinted top banner + KV grid) */
+.rich-card {
+  --card-accent: #f5b800;
+  --card-tint: rgba(245, 184, 0, 0.12);
+  --card-border: rgba(245, 184, 0, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  max-width: 460px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--card-accent);
+  background-color: var(--bg-elevated);
+  overflow: hidden;
+  padding-bottom: 9px;
+}
+
+.rich-card-tone-amber {
+  --card-accent: #f5b800;
+  --card-tint: rgba(245, 184, 0, 0.12);
+  --card-border: rgba(245, 184, 0, 0.36);
+}
+
+.rich-card-tone-emerald {
+  --card-accent: #10b981;
+  --card-tint: rgba(16, 185, 129, 0.12);
+  --card-border: rgba(16, 185, 129, 0.36);
+}
+
+.rich-card-tone-rose {
+  --card-accent: #ef4444;
+  --card-tint: rgba(239, 68, 68, 0.12);
+  --card-border: rgba(239, 68, 68, 0.36);
+}
+
+.rich-card-tone-sky {
+  --card-accent: #0ea5e9;
+  --card-tint: rgba(14, 165, 233, 0.12);
+  --card-border: rgba(14, 165, 233, 0.36);
+}
+
+.rich-card-tone-violet {
+  --card-accent: #8b5cf6;
+  --card-tint: rgba(139, 92, 246, 0.12);
+  --card-border: rgba(139, 92, 246, 0.36);
+}
+
+.rich-card-tone-slate {
+  --card-accent: #64748b;
+  --card-tint: rgba(100, 116, 139, 0.12);
+  --card-border: rgba(100, 116, 139, 0.32);
+}
+
+.rich-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 11px 8px;
+  background: linear-gradient(180deg, var(--card-tint) 0%, transparent 100%);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.rich-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rich-card-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--card-accent);
+  flex-shrink: 0;
+}
+
+.rich-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.rich-card-badge {
+  border-color: var(--card-border);
+  background-color: var(--card-tint);
+  color: var(--card-accent);
+}
+
+.rich-card-subtitle {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.rich-card-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 11px;
+}
+
+.rich-card-metric {
+  display: flex;
+  flex-direction: column;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--card-border);
+  background-color: var(--card-tint);
+  min-width: 72px;
+}
+
+.rich-card-metric-value {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.2;
+}
+
+.rich-card-metric-label {
+  font-size: 10px;
+  color: var(--ink-secondary);
+}
+
+.rich-card-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 0 11px;
+}
+
+.rich-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  min-width: 0;
+}
+
+.rich-card-field-key {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.rich-card-field-val {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rich-card-mono {
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.rich-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 11px;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.rich-card-bullet {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.rich-card-bullet-dot {
+  color: var(--card-accent);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.rich-card-spacer {
+  height: 4px;
+}
+
+.bot-card-inline-code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.rich-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 11px;
+}
+
+.rich-card-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: var(--card-tint);
+  border-color: var(--card-border);
+  color: var(--card-accent);
+}
+
+.rich-card .ci-card-pre {
+  margin: 0 11px;
+}
+
+/* Sidebar CI / Bot Integration Helper */
+.ci-helper-group-id {
+  font-size: 11px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ci-helper-group-id code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--ink-primary);
+}
+
+.ci-helper-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ci-helper-bots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ci-helper-bot-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ci-bot-chip {
+  gap: 4px;
+}
+
+.ci-bot-chip-x {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+}
+
+.ci-bot-chip-x:hover {
+  opacity: 1;
+}
+
+.ci-helper-bot-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ci-bot-input {
+  padding-left: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
 .badge-default-group {
   background-color: var(--cheese-accent-soft);
   border-color: var(--cheese-accent-border);
@@ -1988,6 +2453,18 @@ body.vscode-high-contrast-light .composer-send-btn-ghost {
 
 .inspector-danger-zone {
   gap: 6px;
+}
+
+.inspector-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--cheese-radius-sm);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .inspector-danger-btn {

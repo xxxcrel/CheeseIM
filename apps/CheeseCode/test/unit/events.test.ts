@@ -141,6 +141,16 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "openExternalLink",
+          payload: { url: "https://github.com/cheeseim/core/pull/42" },
+        },
+        {
+          ...baseEnv,
+          type: "manageTrustedBot",
+          payload: { action: "add", botUserId: "ci_bot" },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
         },
@@ -291,6 +301,20 @@ describe("events protocol v1", () => {
           payload: { action: "mute", userId: "" },
         }).ok,
       ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "openExternalLink",
+          payload: { url: "https://github.com/a/b/pull/1", extra: true },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "manageTrustedBot",
+          payload: { action: "reset", botUserId: "ci_bot" },
+        }).ok,
+      ).toBe(false);
     });
 
     it("rejects spoofed targetConversationId or text on sendText", () => {
@@ -428,6 +452,7 @@ describe("events protocol v1", () => {
             boundGroupIds: ["g1"],
             defaultGroupId: "g1",
             unreadTotal: 0,
+            trustedHostingDomains: ["github.com", "gitlab.com"],
           },
         }).ok,
       ).toBe(true);

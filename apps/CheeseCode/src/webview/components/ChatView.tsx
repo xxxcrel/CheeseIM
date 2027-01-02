@@ -24,7 +24,16 @@ import type {
   SharePreviewProjection,
   UiActionKind,
 } from "../../shared/events";
+import { parseBotCardMessage } from "../../shared/cardFormat";
+import {
+  isTrustedCiSender,
+  normalizeTrustedBotUserIds,
+  parseCiMessage,
+} from "../../shared/ciFormat";
 import { parseShareMessage } from "../../shared/shareFormat";
+import { BotCard } from "./BotCard";
+import { CiCard } from "./CiCard";
+import { CiStatusBar } from "./CiStatusBar";
 import { getAvatarTone, getInitials } from "../avatar";
 import { AttachmentCard } from "./AttachmentCard";
 import { CodeCard } from "./CodeCard";
@@ -44,6 +53,7 @@ import {
   IconX,
 } from "./Icons";
 import { SharePreviewPanel } from "./SharePreviewPanel";
+import { LinkCardList } from "./LinkCard";
 
 import "./chat-actions.css";
 
@@ -103,6 +113,8 @@ export interface ChatViewProps {
   onCancelPreview: (previewId: string) => void;
   onLogPreviewEdit: (previewId: string, editedText: string) => void;
   onLocate: (ref: { serverMsgId?: string; localId: string }) => void;
+  onOpenExternalLink: (url: string) => void;
+  onManageTrustedBot: (action: "add" | "remove", botUserId: string) => void;
   onLoadAttachmentMedia: (ref: {
     localId: string;
     serverMsgId?: string;
@@ -205,6 +217,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onCancelPreview,
   onLogPreviewEdit,
   onLocate,
+  onOpenExternalLink,
+  onManageTrustedBot,
   onLoadAttachmentMedia,
   onDownloadAttachment,
   onLoadConversationDetail,
@@ -705,6 +719,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </header>
 
+      <CiStatusBar
+        messages={messagesState.items}
+        trustedBotUserIds={session.trustedBotUserIds}
+        trustedDomains={session.trustedHostingDomains}
+        onJumpToMessage={(localId) => {
+          const scroller = scrollRef.current;
+          const target = scroller?.querySelector<HTMLElement>(
+            `[data-local-id="${CSS.escape(localId)}"]`,
+          );
+          target?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }}
+        onOpenExternalLink={onOpenExternalLink}
+      />
+
       <div className="chat-workspace">
         <div className="chat-main-column">
           {sharePreview && (
@@ -903,8 +931,29 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         />
                       ) : (
                         <>
+                          <BotCard
+                            message={msg}
+                            trustedBotUserIds={session.trustedBotUserIds}
+                            trustedDomains={session.trustedHostingDomains}
+                            onOpenExternalLink={onOpenExternalLink}
+                            onCopyText={onCopyText}
+                          />
+                          <CiCard
+                            message={msg}
+                            trustedBotUserIds={session.trustedBotUserIds}
+                            trustedDomains={session.trustedHostingDomains}
+                            onOpenExternalLink={onOpenExternalLink}
+                            onCopyText={onCopyText}
+                          />
                           <CodeCard message={msg} onLocate={onLocate} />
-                          <PlainTextOrNothing message={msg} />
+                          <PlainTextOrNothing
+                            message={msg}
+                            trustedBotUserIds={session.trustedBotUserIds}
+                            trustedDomains={session.trustedHostingDomains}
+                            activeRepoKey={session.activeRepoKey}
+                            onOpenExternalLink={onOpenExternalLink}
+                            onCopyText={onCopyText}
+                          />
                         </>
                       )}
                     </div>
@@ -1119,6 +1168,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             onUpdatePref={onUpdateConversationPref}
             onConversationAction={onConversationAction}
             onGroupMemberAction={onGroupMemberAction}
+            onCopyText={onCopyText}
+            onManageTrustedBot={onManageTrustedBot}
           />
         )}
       </div>
@@ -1126,15 +1177,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 };
 
-const PlainTextOrNothing: React.FC<{ message: MessageProjection }> = ({
+const PlainTextOrNothing: React.FC<{
+  message: MessageProjection;
+  trustedBotUserIds?: string[];
+  trustedDomains?: string[];
+  activeRepoKey?: string;
+  onOpenExternalLink: (url: string) => void;
+  onCopyText: (text: string) => void;
+}> = ({
   message,
+  trustedBotUserIds,
+  trustedDomains,
+  activeRepoKey,
+  onOpenExternalLink,
+  onCopyText,
 }) => {
   const isShareCard = useMemo(
     () => parseShareMessage(message.text) !== null,
     [message.text],
   );
-  if (isShareCard) {
+  const isHandledByCiCard = useMemo(() => {
+    if (parseCiMessage(message.text) === null && parseBotCardMessage(message.text) === null) {
+      return false;
+    }
+    const allowlist = normalizeTrustedBotUserIds(trustedBotUserIds);
+    return allowlist.length === 0 || isTrustedCiSender(message.senderId, allowlist);
+  }, [message.senderId, message.text, trustedBotUserIds]);
+
+  if (isShareCard || isHandledByCiCard) {
     return null;
   }
-  return <div className="msg-text">{message.text}</div>;
+  return (
+    <>
+      <div className="msg-text">{message.text}</div>
+      <LinkCardList
+        text={message.text}
+        trustedDomains={trustedDomains}
+        activeRepoKey={activeRepoKey}
+        onOpenExternalLink={onOpenExternalLink}
+        onCopyText={onCopyText}
+      />
+    </>
+  );
 };

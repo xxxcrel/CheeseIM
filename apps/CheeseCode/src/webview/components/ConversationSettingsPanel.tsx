@@ -9,9 +9,12 @@ import type {
 import { parseShareMessage } from "../../shared/shareFormat";
 import { getAvatarTone, getInitials } from "../avatar";
 import {
+  IconActivity,
   IconBell,
   IconBellOff,
+  IconCheck,
   IconChevronLeft,
+  IconCopy,
   IconEdit3,
   IconFileText,
   IconFolderGit2,
@@ -39,6 +42,8 @@ export interface ConversationSettingsPanelProps {
   onUpdatePref: (patch: { pinned?: boolean; recvMsgOpt?: 0 | 1 | 2 }) => void;
   onConversationAction: (action: ConversationActionKind) => void;
   onGroupMemberAction: (action: GroupMemberActionKind, userId: string) => void;
+  onCopyText?: (text: string) => void;
+  onManageTrustedBot?: (action: "add" | "remove", botUserId: string) => void;
 }
 
 type InspectorTab = "overview" | "settings";
@@ -67,12 +72,24 @@ export const ConversationSettingsPanel: React.FC<
   onUpdatePref,
   onConversationAction,
   onGroupMemberAction,
+  onCopyText,
+  onManageTrustedBot,
 }) => {
   const [tab, setTab] = useState<InspectorTab>("overview");
   const [memberSearch, setMemberSearch] = useState("");
+  const [botInput, setBotInput] = useState("");
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [confirmDanger, setConfirmDanger] = useState<
     "deleteConversation" | "leaveGroup" | "dismissGroup" | null
   >(null);
+
+  const copySnippet = (key: string, value: string) => {
+    onCopyText?.(value);
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 1200);
+  };
 
   const isGroup = detail?.kind === "group";
   const myRoleLevel = detail?.groupDetail?.myRoleLevel ?? 1;
@@ -589,11 +606,144 @@ export const ConversationSettingsPanel: React.FC<
               </div>
             </section>
 
+            {isGroup && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">
+                    <IconActivity size={12} /> CI / Bot 集成
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs link-card-btn"
+                    onClick={() => copySnippet("gid", detail.targetId)}
+                  >
+                    {copiedKey === "gid" ? (
+                      <IconCheck size={11} />
+                    ) : (
+                      <IconCopy size={11} />
+                    )}
+                    <span>{copiedKey === "gid" ? "已复制" : "复制群 ID"}</span>
+                  </button>
+                </div>
+
+                <div className="ci-helper-group-id" title={detail.targetId}>
+                  群 ID: <code>{detail.targetId}</code>
+                </div>
+
+                <div className="ci-helper-templates">
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs link-card-btn"
+                    onClick={() =>
+                      copySnippet(
+                        "cfg",
+                        JSON.stringify(
+                          {
+                            repo: session.activeRepoKey || "github.com/owner/repo",
+                            group_id: detail.targetId,
+                            sources: ["github-actions", "gitlab-ci", "gitea-actions"],
+                            webhook_secret_env: "CHEESEBOT_WEBHOOK_SECRET",
+                            trusted_domains: session.trustedHostingDomains || [
+                              "github.com",
+                              "gitlab.com",
+                              "gitee.com",
+                            ],
+                          },
+                          null,
+                          2,
+                        ),
+                      )
+                    }
+                  >
+                    {copiedKey === "cfg" ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                    <span>{copiedKey === "cfg" ? "已复制" : "复制 cheesebot.json"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs link-card-btn"
+                    onClick={() =>
+                      copySnippet(
+                        "gha",
+                        [
+                          "- name: Notify CheeseIM",
+                          "  if: always()",
+                          "  working-directory: apps/CheeseBot",
+                          "  env:",
+                          "    CHEESEBOT_BOT_TOKEN: ${{ secrets.CHEESEIM_BOT_TOKEN }}",
+                          "  run: |",
+                          `    go run ./cmd/cheesebot send-ci --group-id "${detail.targetId}" --source github-actions --project "\${{ github.server_url }}/\${{ github.repository }}" --pipeline "\${{ github.workflow }}" --status succeeded --run-id "\${{ github.run_id }}" --version "\${{ github.run_number }}"`,
+                        ].join("\n"),
+                      )
+                    }
+                  >
+                    {copiedKey === "gha" ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                    <span>{copiedKey === "gha" ? "已复制" : "复制 Actions YAML"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs link-card-btn"
+                    onClick={() =>
+                      copySnippet(
+                        "card",
+                        `go run ./cmd/cheesebot send-card --group-id "${detail.targetId}" --template release --tone violet --title "v1.0.0 发布完成" --badge "Release" --metric "单测|100% 通过" --field "版本|v1.0.0" --action "查看 Release|https://github.com/owner/repo/releases/tag/v1.0.0"`,
+                      )
+                    }
+                  >
+                    {copiedKey === "card" ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                    <span>{copiedKey === "card" ? "已复制" : "复制富文本卡片命令"}</span>
+                  </button>
+                </div>
+
+                {onManageTrustedBot && (
+                  <div className="ci-helper-bots">
+                    <div className="ci-helper-bot-chips">
+                      {(session.trustedBotUserIds ?? []).map((botId) => (
+                        <span className="badge ci-bot-chip" key={botId}>
+                          <span>{botId}</span>
+                          <button
+                            type="button"
+                            className="ci-bot-chip-x"
+                            aria-label={`移除可信 Bot ${botId}`}
+                            onClick={() => onManageTrustedBot("remove", botId)}
+                          >
+                            <IconX size={10} />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="ci-helper-bot-input-row">
+                      <input
+                        type="text"
+                        className="inspector-search-input ci-bot-input"
+                        placeholder="ci_bot"
+                        value={botInput}
+                        onChange={(e) => setBotInput(e.target.value)}
+                        aria-label="可信 Bot 用户 ID"
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary btn-xs"
+                        disabled={!botInput.trim()}
+                        onClick={() => {
+                          const id = botInput.trim();
+                          if (!id) return;
+                          onManageTrustedBot("add", id);
+                          setBotInput("");
+                        }}
+                      >
+                        信任 Bot
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
             <section className="inspector-section inspector-danger-zone">
               {!isGroup && (
                 <button
                   type="button"
-                  className="inspector-danger-btn"
+                  className="btn-secondary inspector-action-btn"
                   onClick={() =>
                     onConversationAction(
                       detail.blocked ? "unblockPeer" : "blockPeer",
@@ -601,7 +751,7 @@ export const ConversationSettingsPanel: React.FC<
                   }
                 >
                   <IconShieldBan size={13} />
-                  <span>{detail.blocked ? "取消屏蔽对方" : "屏蔽对方"}</span>
+                  <span>{detail.blocked ? "移出黑名单" : "拉黑对方"}</span>
                 </button>
               )}
 

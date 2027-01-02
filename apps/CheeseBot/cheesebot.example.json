@@ -1,0 +1,35 @@
+{
+  "im": {
+    "api_base_url": "https://im.example.com",
+    "tcp_addr": "im.example.com:8088",
+    "bot_token_env": "CHEESEBOT_BOT_TOKEN",
+    "device_id": "cheesebot",
+    "platform": "bot"
+  },
+  "listen_addr": ":8091",
+  "state_file": "./cheesebot-state.json",
+  "projects": [
+    {
+      "repo": "github.com/team/order",
+      "group_id": "10001",
+      "sources": ["github-actions"],
+      "webhook_secret_env": "GITHUB_WEBHOOK_SECRET",
+      "trusted_domains": ["github.com"],
+      "allowed_branches": ["main", "release"]
+    },
+    {
+      "repo": "gitlab.internal/team/order",
+      "group_id": "10002",
+      "sources": ["gitlab-ci"],
+      "webhook_secret_env": "GITLAB_WEBHOOK_TOKEN",
+      "trusted_domains": ["gitlab.internal"],
+      "allowed_branches": []
+    }
+  ],
+  "agent": {
+    "enabled": false,
+    "mention_prefix": "@CheeseBot",
+    "allowed_group_ids": [],
+    "bot_user_ids": []
+  }
+}

@@ -194,11 +194,11 @@ Webview 资源限制到扩展构建目录，通过 asWebviewUri 加载。CSP 默
 | 编号 | 依赖 | 主要写入范围 | 完成条件 | 状态 |
 | --- | --- | --- | --- | --- |
 | V1 设备送达 | 无 | `sdks/ts/src/engine/syncEngine.ts` 与对应测试 | 内存模式接收单聊推送和补拉均无 `CHAT_DELIVERY`，群和通知仍不发送。验证原有调用方及已读行为 | 已验证（`sdks/ts` typecheck + 60/60 测试 + build 通过） |
-| V2 宿主工程 | 无 | `apps/package.json`、`apps/package-lock.json`、`apps/CheeseCode/package.json`、构建配置、`.vscode/`、`extension.ts` | F5 能加载本地宿主和静态页面。禁用 Git 也能激活，受限模式命令不能绕过校验 | 已验证（清单/构建/依赖图审计/非受信与无 Git 激活通过；F5 实机启动待桌面复验） |
-| V3 登录会话 | V1、V2 | `host/session.ts`、`shared/events.ts` | 真实 Token 登录并取得列表。双视图一次启动、一个连接。拒绝过期 Token，切号无旧数据，退出后无重连 | 已验证（A1 宿主集成通过） |
-| V4 聊天 | V3 | `host/views.ts`、`webview/` | 单群聊双向收发，分页与草稿稳定，重复和乱序消息不重复显示。通过 A1–A4 | 已验证（A2–A4 自动化通过） |
-| V5 绑定与分享 | V4 | `host/projects.ts`、`host/share.ts`、`shared/shareFormat.ts` | 关联多个群，任意一次取消或快照过期均零发送，确认仅发一次。通过 A5–A6 | 已验证（A5–A6 单测与宿主集成通过） |
-| V6 代码与提交 | V5 | `host/git.ts`、代码卡片和只读内容提供器 | 不同目录的两个副本定位同一提交，缺失或不匹配时安全降级，提交摘要可核对。通过 A7–A8 | 已验证（A7–A8 单测与宿主集成通过） |
+| V2 宿主工程 | 无 | `apps/package.json`、`apps/package-lock.json`、`apps/CheeseCode/package.json`、构建配置、`.vscode/`、`extension.ts` | F5 能加载本地宿主和静态页面。禁用 Git 也能激活，受限模式命令不能绕过校验 | 已验证（`apps/package-lock.json` 已同步、`npm run typecheck` 0 错误、构建与激活校验通过；F5 实机启动待桌面复验） |
+| V3 登录会话 | V1、V2 | `host/session.ts`、`shared/events.ts` | 真实 Token 登录并取得列表。双视图一次启动、一个连接。拒绝过期 Token，切号无旧数据，退出后无重连 | 已验证（A1 宿主集成通过；默认 dev secret 已移除，离线可继续编辑草稿） |
+| V4 聊天 | V3 | `host/views.ts`、`webview/` | 单群聊双向收发，分页与草稿稳定，重复和乱序消息不重复显示。通过 A1–A4 | 已验证（A2–A4 自动化通过；含复制/引用/撤回与设置面板） |
+| V5 绑定与分享 | V4 | `host/projects.ts`、`host/share.ts`、`shared/shareFormat.ts` | 关联多个群，任意一次取消或快照过期均零发送，确认仅发一次。通过 A5–A6 | 已验证（A5–A6 单测与宿主集成通过；含 P1 单文件单 Hunk Diff 分享与受信任 PR/Issue 链接卡片） |
+| V6 代码与提交 | V5 | `host/git.ts`、代码卡片和只读内容提供器 | 不同目录的两个副本定位同一提交，缺失或不匹配时安全降级，提交摘要可核对。通过 A7–A8 | 已验证（A7–A8 及缺提交托管外链回退自动化通过） |
 | V7 日志与交互 | V5 | 日志处理、主题、键盘与无障碍测试 | 未脱敏原文不进入聊天视图、缓存或日志。双端检查最终消息。通过 A9–A10 | 已改待验（A9 自动化通过；A10 实机主题/输入法/缩放手工验收待执行） |
 | V8 本地交付 | V6、V7 | `test/`、`.vscodeignore`、VSIX 打包脚本 | 在全新配置安装 VSIX，复测登录、收发、定位、退出。包内只有运行资源、必要元数据、许可证和说明 | 已改待验（本地 VSIX 打包与 11 项白名单/密钥审计通过；全新配置实机安装复测待执行） |
 
@@ -373,6 +373,8 @@ range=42:1-44:6
 | 来源校验失败、请求指定其他群、机器人已被移除 | 禁止越权产生可见消息 | 受控集成端可核对拒绝原因，群内无新提醒 |
 
 无可靠事件版本时按消息时间展示时间线，隐藏“当前状态”。详情链接由集成端按已授权项目构造，IDE 打开前再次校验域名和项目。普通账号模仿机器人正文时仍显示普通消息，不能获得可信来源标识。
+
+P2 实现状态：`apps/CheeseBot` 提供 `[CheeseIM CI v1]` `send-ci` CLI 与 GitHub/GitLab/Gitea Webhook 服务；`CheeseCode`（`0.5.0`）已支持 `cheeseim.trustedBotUserIds` 防伪白名单、CI 状态卡片及会话顶部聚合状态条，跨端 `@cheeseim/ui` 同步支持只读 CI 卡片渲染。
 
 ## 9. Agent 通讯与实施顺序
 

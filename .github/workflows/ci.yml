@@ -119,11 +119,16 @@ jobs:
           go-version: '1.26.0'
           cache-dependency-path: |
             apps/CheeseBox/go.sum
+            apps/CheeseBot/go.sum
             apps/CheeseDesk/go.sum
 
       - name: Test CheeseBox
         working-directory: apps/CheeseBox
         run: go test ./...
+
+      - name: Test CheeseBot
+        working-directory: apps/CheeseBot
+        run: go test -count=1 ./...
 
       - name: Test CheeseDesk headless internal packages
         working-directory: apps/CheeseDesk
@@ -154,6 +159,15 @@ jobs:
         working-directory: apps/CheeseDesk/frontend
         run: npm run build
 
+      - name: Verify and package CheeseCode
+        working-directory: apps
+        run: >-
+          npm run typecheck -w cheeseim-vscode
+          && npm test -w cheeseim-vscode
+          && npm run build -w cheeseim-vscode
+          && npm run test:host -w cheeseim-vscode
+          && npm run package:vsix -w cheeseim-vscode
+
   website-check:
     runs-on: ubuntu-latest
     steps:
@@ -170,3 +184,59 @@ jobs:
       - name: Check translations, typecheck, and build website
         working-directory: website
         run: npm ci && node scripts/check-translations.mjs && npm run typecheck && npm run build
+
+  notify-cheeseim:
+    needs: [server-gates-and-tests, sdk-ts, sdk-go, apps-check, website-check]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: apps/CheeseBot/go.sum
+
+      - name: Send CI summary notification to CheeseIM
+        working-directory: apps/CheeseBot
+        env:
+          CHEESEBOT_BOT_TOKEN: ${{ secrets.CHEESEIM_BOT_TOKEN }}
+          CHEESEBOT_API_URL: ${{ secrets.CHEESEIM_API_URL }}
+          CHEESEBOT_TCP_ADDR: ${{ secrets.CHEESEIM_TCP_ADDR }}
+          CHEESEBOT_GROUP_ID: ${{ secrets.CHEESEIM_GROUP_ID }}
+          RES_SERVER: ${{ needs.server-gates-and-tests.result }}
+          RES_SDK_TS: ${{ needs.sdk-ts.result }}
+          RES_SDK_GO: ${{ needs.sdk-go.result }}
+          RES_APPS: ${{ needs.apps-check.result }}
+          RES_WEBSITE: ${{ needs.website-check.result }}
+        run: |
+          if [ -z "$CHEESEBOT_BOT_TOKEN" ] || [ -z "$CHEESEBOT_API_URL" ] || [ -z "$CHEESEBOT_TCP_ADDR" ] || [ -z "$CHEESEBOT_GROUP_ID" ]; then
+            echo "CheeseIM notification secrets not configured; skipping CI notification."
+            exit 0
+          fi
+          STATUS="succeeded"
+          for res in "$RES_SERVER" "$RES_SDK_TS" "$RES_SDK_GO" "$RES_APPS" "$RES_WEBSITE"; do
+            if [ "$res" = "failure" ]; then
+              STATUS="failed"
+              break
+            elif [ "$res" = "cancelled" ]; then
+              STATUS="cancelled"
+            fi
+          done
+          SUMMARY="server=${RES_SERVER}, sdk-ts=${RES_SDK_TS}, sdk-go=${RES_SDK_GO}, apps=${RES_APPS}, website=${RES_WEBSITE}"
+          go run ./cmd/cheesebot send-ci \
+            -api-base-url "$CHEESEBOT_API_URL" \
+            -tcp-addr "$CHEESEBOT_TCP_ADDR" \
+            -group-id "$CHEESEBOT_GROUP_ID" \
+            -source github-actions \
+            -project "${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}" \
+            -pipeline "CI" \
+            -status "$STATUS" \
+            -run-id "${GITHUB_RUN_ID}" \
+            -version "${GITHUB_RUN_NUMBER}" \
+            -branch "${GITHUB_REF_NAME}" \
+            -rev "${GITHUB_SHA}" \
+            -url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            -summary "$SUMMARY"

@@ -32,6 +32,12 @@ import {
   type ViewKind,
   type WebviewToHostMessage,
 } from "../shared/events";
+import { normalizeTrustedBotUserIds } from "../shared/ciFormat";
+import {
+  normalizeTrustedDomains,
+  parseTrustedHostingLink,
+  parseTrustedHostingUrl,
+} from "../shared/linkParser";
 import type {
   ActiveProjectContext,
   GitReadOnlyAdapter,
@@ -314,7 +320,14 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         void this.refreshProjectContextAndPushList();
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (!event.affectsConfiguration("cheeseim.sendKey") && !event.affectsConfiguration("cheeseim.density")) return;
+        if (
+          !event.affectsConfiguration("cheeseim.sendKey") &&
+          !event.affectsConfiguration("cheeseim.density") &&
+          !event.affectsConfiguration("cheeseim.trustedHostingDomains") &&
+          !event.affectsConfiguration("cheeseim.trustedBotUserIds")
+        ) {
+          return;
+        }
         for (const state of this.viewStates.values()) this.pushSessionStatus(state);
         const settings = this.viewStates.get("settings");
         if (settings && this.settingsState) {
@@ -890,6 +903,20 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
     return total;
   }
 
+  private readTrustedHostingDomains(): string[] {
+    const raw = vscode.workspace
+      .getConfiguration("cheeseim")
+      .get<string[]>("trustedHostingDomains");
+    return normalizeTrustedDomains(raw);
+  }
+
+  private readTrustedBotUserIds(): string[] {
+    const raw = vscode.workspace
+      .getConfiguration("cheeseim")
+      .get<string[]>("trustedBotUserIds");
+    return normalizeTrustedBotUserIds(raw);
+  }
+
   private buildSessionStatus(): SessionStatusPayload {
     const snap = this.deps.session.getSnapshot();
     const binding = this.cachedProjectContext?.binding ?? null;
@@ -910,6 +937,8 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
       unreadTotal: this.computeUnreadTotal(),
       errorMessage: snap.errorMessage,
       canRetry: snap.canRetry,
+      trustedHostingDomains: this.readTrustedHostingDomains(),
+      trustedBotUserIds: this.readTrustedBotUserIds(),
     };
   }
 
@@ -1957,6 +1986,59 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         );
         return;
       }
+
+      case "openExternalLink": {
+        const trustedDomains = this.readTrustedHostingDomains();
+        const parsed =
+          parseTrustedHostingLink(msg.payload.url, trustedDomains) ??
+          parseTrustedHostingUrl(msg.payload.url, trustedDomains);
+        if (!parsed) {
+          this.pushError(
+            state,
+            "UNTRUSTED_LINK",
+            "仅允许打开受信任托管域的白名单 HTTPS 链接",
+            ["dismiss"],
+            msg.requestId,
+          );
+          return;
+        }
+        const activeRepoKey = this.cachedProjectContext?.repoKey;
+        const isCurrentRepo = Boolean(activeRepoKey && activeRepoKey === parsed.repoKey);
+        const detail = isCurrentRepo
+          ? `将打开当前项目链接：\n${parsed.url}`
+          : `该链接不属于当前活动工作区仓库，请确认后打开：\n${parsed.url}`;
+        const confirmLabel = "打开链接";
+        const choice = await vscode.window.showInformationMessage(
+          `打开外部链接 ${parsed.label} (${parsed.repoKey})？`,
+          { modal: true, detail },
+          confirmLabel,
+        );
+        if (choice !== confirmLabel) {
+          return;
+        }
+        await vscode.env.openExternal(vscode.Uri.parse(parsed.url));
+        return;
+      }
+
+      case "manageTrustedBot": {
+        const botId = msg.payload.botUserId.trim();
+        if (!botId) {
+          this.pushError(state, "INVALID_BOT_ID", "Bot 用户 ID 不能为空", ["dismiss"], msg.requestId);
+          return;
+        }
+        const current = this.readTrustedBotUserIds();
+        const next =
+          msg.payload.action === "add"
+            ? Array.from(new Set([...current, botId]))
+            : current.filter((id) => id !== botId);
+        await vscode.workspace
+          .getConfiguration("cheeseim")
+          .update("trustedBotUserIds", next, vscode.ConfigurationTarget.Global);
+        for (const viewState of this.viewStates.values()) {
+          this.pushSessionStatus(viewState);
+        }
+        return;
+      }
     }
   }
 
@@ -1983,7 +2065,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           if (kind !== "direct") return;
           if (typeof this.deps.session.blockUser !== "function") return;
           await this.deps.session.blockUser(targetId);
-          void vscode.window.showInformationMessage(`CheeseIM: 已屏蔽 ${targetId}`);
+          void vscode.window.showInformationMessage(`CheeseIM: 已将 ${targetId} 加入黑名单`);
           await this.loadAndPushConversationDetail(state);
           return;
         }
@@ -1991,7 +2073,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           if (kind !== "direct") return;
           if (typeof this.deps.session.unblockUser !== "function") return;
           await this.deps.session.unblockUser(targetId);
-          void vscode.window.showInformationMessage(`CheeseIM: 已取消屏蔽 ${targetId}`);
+          void vscode.window.showInformationMessage(`CheeseIM: 已将 ${targetId} 移出黑名单`);
           await this.loadAndPushConversationDetail(state);
           return;
         }

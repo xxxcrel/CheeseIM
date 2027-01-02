@@ -1,0 +1,121 @@
+name: Release CheeseCode
+
+on:
+  push:
+    tags:
+      - 'cheesecode-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-cheesecode:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            sdks/ts/package-lock.json
+            apps/package-lock.json
+
+      - name: Setup Go 1.26.0
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache-dependency-path: apps/CheeseBot/go.sum
+
+      - name: Build and test TS SDK
+        working-directory: sdks/ts
+        run: npm ci && npm run typecheck && npm test && npm run build
+
+      - name: Install apps workspace dependencies
+        working-directory: apps
+        run: npm ci
+
+      - name: Verify and package CheeseCode VSIX
+        id: package
+        working-directory: apps
+        run: >-
+          npm run typecheck -w cheeseim-vscode
+          && npm test -w cheeseim-vscode
+          && npm run build -w cheeseim-vscode
+          && npm run test:host -w cheeseim-vscode
+          && npm run package:vsix -w cheeseim-vscode
+        shell: bash
+
+      - name: Resolve VSIX metadata
+        id: meta
+        run: |
+          VSIX_PATH="$(ls -1 apps/CheeseCode/dist/cheeseim-vscode-*.vsix | head -n 1)"
+          VSIX_NAME="$(basename "$VSIX_PATH")"
+          VSIX_SIZE="$(du -h "$VSIX_PATH" | cut -f1)"
+          VERSION="$(node -p "require('./apps/CheeseCode/package.json').version")"
+          echo "vsix_path=$VSIX_PATH" >> "$GITHUB_OUTPUT"
+          echo "vsix_name=$VSIX_NAME" >> "$GITHUB_OUTPUT"
+          echo "vsix_size=$VSIX_SIZE" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cheeseim-vscode-${{ steps.meta.outputs.version }}
+          path: ${{ steps.meta.outputs.vsix_path }}
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/cheesecode-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.meta.outputs.vsix_path }}
+          generate_release_notes: true
+
+      - name: Notify CheeseIM with release card
+        if: always()
+        working-directory: apps/CheeseBot
+        env:
+          CHEESEBOT_BOT_TOKEN: ${{ secrets.CHEESEIM_BOT_TOKEN }}
+          CHEESEBOT_API_URL: ${{ secrets.CHEESEIM_API_URL }}
+          CHEESEBOT_TCP_ADDR: ${{ secrets.CHEESEIM_TCP_ADDR }}
+          CHEESEBOT_GROUP_ID: ${{ secrets.CHEESEIM_GROUP_ID }}
+          JOB_STATUS: ${{ job.status }}
+          VSIX_NAME: ${{ steps.meta.outputs.vsix_name }}
+          VSIX_SIZE: ${{ steps.meta.outputs.vsix_size }}
+          EXT_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if [ -z "$CHEESEBOT_BOT_TOKEN" ] || [ -z "$CHEESEBOT_API_URL" ] || [ -z "$CHEESEBOT_TCP_ADDR" ] || [ -z "$CHEESEBOT_GROUP_ID" ]; then
+            echo "CheeseIM notification secrets not configured; skipping release card."
+            exit 0
+          fi
+          TONE="violet"
+          BADGE="Release"
+          TITLE="CheeseCode v${EXT_VERSION:-unknown} 发布完成"
+          if [ "$JOB_STATUS" != "success" ]; then
+            TONE="rose"
+            BADGE="Failed"
+            TITLE="CheeseCode v${EXT_VERSION:-unknown} 发布失败"
+          fi
+          ACTION_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [[ "$GITHUB_REF" == refs/tags/cheesecode-v* ]] && [ "$JOB_STATUS" = "success" ]; then
+            ACTION_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${GITHUB_REF_NAME}"
+          fi
+          go run ./cmd/cheesebot send-card \
+            -api-base-url "$CHEESEBOT_API_URL" \
+            -tcp-addr "$CHEESEBOT_TCP_ADDR" \
+            -group-id "$CHEESEBOT_GROUP_ID" \
+            -template release \
+            -tone "$TONE" \
+            -title "$TITLE" \
+            -subtitle "${GITHUB_REPOSITORY} · ${GITHUB_REF_NAME}" \
+            -badge "$BADGE" \
+            -metric "状态|${JOB_STATUS}" \
+            -metric "产物|${VSIX_SIZE:-n/a}" \
+            -field "版本|v${EXT_VERSION:-unknown}" \
+            -field "安装包|${VSIX_NAME:-n/a}" \
+            -action "查看详情|${ACTION_URL}" \
+            -body "- 触发方式: \`${GITHUB_EVENT_NAME}\`"$'\n'"- 运行编号: \`#${GITHUB_RUN_NUMBER}\`"

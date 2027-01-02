@@ -230,6 +230,17 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     [],
   );
 
+  const handleOpenExternalLink = useCallback((url: string) => {
+    vscodeBridge.openExternalLink(url);
+  }, []);
+
+  const handleManageTrustedBot = useCallback(
+    (action: "add" | "remove", botUserId: string) => {
+      vscodeBridge.manageTrustedBot(action, botUserId);
+    },
+    [],
+  );
+
   const handleLoadAttachmentMedia = useCallback(
     (ref: {
       localId: string;
@@ -355,6 +366,8 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           onCancelPreview={handleCancelPreview}
           onLogPreviewEdit={handleLogPreviewEdit}
           onLocate={handleLocate}
+          onOpenExternalLink={handleOpenExternalLink}
+          onManageTrustedBot={handleManageTrustedBot}
           onLoadAttachmentMedia={handleLoadAttachmentMedia}
           onDownloadAttachment={handleDownloadAttachment}
           onLoadConversationDetail={handleLoadConversationDetail}

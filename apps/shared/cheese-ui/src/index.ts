@@ -1,4 +1,5 @@
 export * from "./types/im";
+export * from "./utils/devShareCards";
 export * from "./utils/format";
 export * from "./utils/media";
 export * from "./utils/preview";
@@ -45,6 +46,12 @@ export { NavRail } from "./components/NavRail";
 export { ConversationList } from "./components/ConversationList";
 export { ChatPane, type ChatPaneProps } from "./components/ChatPane";
 export { ChatComposer, type ChatComposerProps } from "./components/ChatComposer";
+export {
+  DevLinkCardList,
+  DevShareCard,
+  type DevLinkCardListProps,
+  type DevShareCardProps,
+} from "./components/DevShareCard";
 export {
   MediaMessageBubble,
   type MediaMessageBubbleProps,

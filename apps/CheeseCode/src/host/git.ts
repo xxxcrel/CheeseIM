@@ -7,6 +7,10 @@ import * as vscode from "vscode";
 import type { MessageRecord } from "@cheeseim/sdk";
 import type { API, Commit, GitExtension, Repository } from "../types/vscode-git";
 import {
+  buildCommitExternalUrl,
+  normalizeTrustedDomains,
+} from "../shared/linkParser";
+import {
   formatDiffHunkHeader,
   isValidFullCommitHex,
   normalizeToLf,
@@ -771,10 +775,15 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
     }
   }
 
-  private async pickMatchingRepo(repoKey: string): Promise<Repository | null> {
+  private async pickMatchingRepo(
+    repoKey: string,
+    silentIfMissing: boolean = false,
+  ): Promise<Repository | null> {
     const api = this.getGitApi();
     if (!api) {
-      void vscode.window.showErrorMessage("Git 扩展不可用，无法定位仓库版本。");
+      if (!silentIfMissing) {
+        void vscode.window.showErrorMessage("Git 扩展不可用，无法定位仓库版本。");
+      }
       return null;
     }
 
@@ -788,9 +797,11 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
     }
 
     if (matches.length === 0) {
-      void vscode.window.showWarningMessage(
-        `本地未找到匹配的仓库：${repoKey}`,
-      );
+      if (!silentIfMissing) {
+        void vscode.window.showWarningMessage(
+          `本地未找到匹配的仓库：${repoKey}`,
+        );
+      }
       return null;
     }
 
@@ -1130,14 +1141,19 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
     message: string,
     fullHash: string,
     level: "warning" | "info" = "warning",
+    externalUrl?: string | null,
   ): Promise<void> {
     const copyAction = "复制完整提交 ID";
+    const openAction = "在托管平台查看";
+    const buttons = externalUrl ? [openAction, copyAction] : [copyAction];
     const choice =
       level === "info"
-        ? await vscode.window.showInformationMessage(message, copyAction)
-        : await vscode.window.showWarningMessage(message, copyAction);
+        ? await vscode.window.showInformationMessage(message, ...buttons)
+        : await vscode.window.showWarningMessage(message, ...buttons);
     if (choice === copyAction) {
       await vscode.env.clipboard.writeText(fullHash);
+    } else if (choice === openAction && externalUrl) {
+      await vscode.env.openExternal(vscode.Uri.parse(externalUrl));
     }
   }
 
@@ -1409,8 +1425,28 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
         void vscode.window.showErrorMessage("提交 ID 格式不合法。");
         return;
       }
-      const repo = await this.pickMatchingRepo(parsed.repo);
-      if (!repo) return;
+      const trustedDomains = normalizeTrustedDomains(
+        vscode.workspace
+          .getConfiguration("cheeseim")
+          .get<string[]>("trustedHostingDomains"),
+      );
+      const externalUrl = buildCommitExternalUrl(
+        parsed.repo,
+        parsed.rev,
+        trustedDomains,
+      );
+      const repo = await this.pickMatchingRepo(parsed.repo, Boolean(externalUrl));
+      if (!repo) {
+        if (externalUrl) {
+          await this.promptCopyCommitId(
+            `本地未找到匹配仓库：${parsed.repo} (${parsed.rev.slice(0, 7)})`,
+            parsed.rev,
+            "warning",
+            externalUrl,
+          );
+        }
+        return;
+      }
 
       const shortRev = parsed.rev.slice(0, 7);
       try {
@@ -1420,6 +1456,8 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
         await this.promptCopyCommitId(
           `本地缺少该版本 (${shortRev})`,
           parsed.rev,
+          "warning",
+          externalUrl,
         );
       }
       return;
