@@ -330,6 +330,8 @@ function matchPresetFromText(raw?: string | null): BotIconPreset | null {
   }
   if (
     s.includes("agent") ||
+    s.includes("antigravity") ||
+    /(^|[\s_-])agy([\s_-]|$)/.test(s) ||
     /(^|[\s_-])ai([\s_-]|$)/.test(s) ||
     s.includes("assistant") ||
     s.includes("copilot") ||

@@ -74,6 +74,7 @@ func DetectLocalAgents() []DetectedLocalAgent {
 		runner string
 		preset string
 	}{
+		{"agy", "Antigravity (agy)", "agy", "cli_agy", "agent"},
 		{"claude", "Claude Code", "claude", "cli_claude", "claude"},
 		{"codex", "OpenAI Codex CLI", "codex", "cli_codex", "codex"},
 		{"opencode", "OpenCode", "opencode", "cli_opencode", "agent"},
@@ -234,9 +235,9 @@ func (r *OpenAICompatRunner) Run(ctx context.Context, req TaskRequest) (TaskResu
 	}, nil
 }
 
-// CLICodingAgentRunner 托管本机 Coding Agent CLI（claude / codex / opencode），无 shell 拼接。
+// CLICodingAgentRunner 托管本机 Coding Agent CLI（agy / claude / codex / opencode），无 shell 拼接。
 type CLICodingAgentRunner struct {
-	Kind    string // cli_claude | cli_codex | cli_opencode
+	Kind    string // cli_agy | cli_claude | cli_codex | cli_opencode
 	Binary  string
 	Workdir string
 }
@@ -250,6 +251,8 @@ func (r *CLICodingAgentRunner) Run(ctx context.Context, req TaskRequest) (TaskRe
 	bin := strings.TrimSpace(r.Binary)
 	if bin == "" {
 		switch r.Kind {
+		case "cli_agy":
+			bin = "agy"
 		case "cli_claude":
 			bin = "claude"
 		case "cli_codex":
@@ -280,6 +283,8 @@ func (r *CLICodingAgentRunner) Run(ctx context.Context, req TaskRequest) (TaskRe
 	var args []string
 	var codexOutFile string
 	switch r.Kind {
+	case "cli_agy":
+		args = []string{"--disable-slash-commands", "--sandbox", "--mode", "plan", "--output-format", "text", "--print", prompt.String()}
 	case "cli_claude":
 		args = []string{"-p", prompt.String()}
 	case "cli_codex":

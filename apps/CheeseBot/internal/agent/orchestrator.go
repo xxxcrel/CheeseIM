@@ -123,7 +123,7 @@ func BuildRunnerFromConfig(cfg config.AgentConfig) (Runner, error) {
 			Model:        cfg.Model,
 			SystemPrompt: cfg.SystemPrompt,
 		}, nil
-	case "cli_claude", "cli_codex", "cli_opencode":
+	case "cli_agy", "cli_claude", "cli_codex", "cli_opencode":
 		return &CLICodingAgentRunner{
 			Kind:    kind,
 			Binary:  cfg.CLIBinary,
