@@ -13,6 +13,8 @@ type IMError = sdktypes.IMError
 var (
 	// ErrNotLoggedIn 表示当前不存在有效登录会话。
 	ErrNotLoggedIn = errors.New("engine: not logged in")
+	// ErrOfflineLocalOnly 表示当前仅打开本地离线库，尚未建立网络认证会话。
+	ErrOfflineLocalOnly = errors.New("engine: offline local-only session")
 	// ErrStoreUnavailable 表示用户隔离持久化存储尚未就绪。
 	ErrStoreUnavailable = errors.New("engine: local store unavailable")
 	// ErrInvalidArgument 表示入参不满足协议约束。
@@ -66,6 +68,7 @@ type ConversationRecord struct {
 	LastMessagePreview string               `json:"lastMessagePreview"`
 	LastMessageTime    int64                `json:"lastMessageTime"`
 	UnreadCount        int                  `json:"unreadCount"`
+	ReadSeq            int64                `json:"readSeq"`
 	SyncedMaxSeq       int64                `json:"syncedMaxSeq"`
 	ServerMaxSeq       int64                `json:"serverMaxSeq"`
 	CoveredRanges      []imsync.SeqInterval `json:"coveredRanges,omitempty"`

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	"github.com/cheeseim/cheeseim-go-sdk/transport/tcpim"
@@ -18,6 +19,10 @@ import (
 
 type maxSeqRefresher interface {
 	GetConversationMaxSeqs(ctx context.Context) ([]sdktypes.ReadSnapshot, error)
+}
+
+type maxSeqPageRefresher interface {
+	GetConversationMaxSeqsPage(ctx context.Context, conversationIDs []string, cursor string, limit int) (sdktypes.ReadSnapshotPage, error)
 }
 
 type mutationSyncClient interface {
@@ -46,6 +51,9 @@ type remoteLogoutClient interface {
 const (
 	defaultEngineMaxReliablePending = 256
 	defaultEngineMaxTypingPending   = 64
+	maxTextMessageBytes             = 16 * 1024
+	exactClientMsgIDLen             = 16
+	maxPendingSendStatusBatch       = 100
 )
 
 // SDKClient 定义 Engine 依赖的通用 IM SDK 能力边界，由 *client.Client 直接满足。
@@ -107,6 +115,7 @@ type Engine struct {
 
 	mu                sync.RWMutex
 	state             ConnectionState
+	localOnly         bool
 	userID            string
 	store             Store
 	roster            RosterSnapshot
@@ -198,6 +207,53 @@ func (e *Engine) SetActiveConversation(conversationID string) {
 	e.mu.Lock()
 	e.activeConvID = conversationID
 	e.mu.Unlock()
+}
+
+// OpenLocal 仅按 storeFactory 打开并持有指定账号的本地库，不触发网络认证并保持 ConnectionDisconnected。
+// 调用后可读取缓存会话/消息并通过 EnqueueText 离线入队；联网前禁止发包与回执。
+func (e *Engine) OpenLocal(userID string) error {
+	trimmed := strings.TrimSpace(userID)
+	if trimmed == "" {
+		return fmt.Errorf("%w: userID required", ErrInvalidArgument)
+	}
+	if err := e.ensureUserStore(trimmed); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.localOnly = true
+	e.mu.Unlock()
+	e.setState(ConnectionDisconnected)
+	return nil
+}
+
+func (e *Engine) isLocalOnly() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.localOnly
+}
+
+// GetConversationMaxSeqsPage 分页拉取服务端最新会话 maxSeq 快照并单调推进本地 ServerMaxSeq。
+func (e *Engine) GetConversationMaxSeqsPage(ctx context.Context, conversationIDs []string, cursor string, limit int) (sdktypes.ReadSnapshotPage, error) {
+	refresher, ok := e.sdk.(maxSeqPageRefresher)
+	if !ok {
+		return sdktypes.ReadSnapshotPage{}, fmt.Errorf("sdk client does not support max-seqs paging")
+	}
+	page, err := refresher.GetConversationMaxSeqsPage(ctx, conversationIDs, cursor, limit)
+	if err != nil {
+		return sdktypes.ReadSnapshotPage{}, err
+	}
+	if st := e.Store(); st != nil && len(page.Items) > 0 {
+		maxSeqs := make(map[string]int64, len(page.Items))
+		for _, item := range page.Items {
+			if item.ConversationID != "" && item.MaxSeq > maxSeqs[item.ConversationID] {
+				maxSeqs[item.ConversationID] = item.MaxSeq
+			}
+		}
+		if err := e.mergeWatermarkConversations(st, maxSeqs, nil); err != nil {
+			return page, err
+		}
+	}
+	return page, nil
 }
 
 // LoginWithToken 使用业务后端签发的 IM Token 建立长连接，并完成用户隔离存储打开、会话与控制事件同步以及待确认送达重放。
@@ -419,6 +475,9 @@ func (e *Engine) SendText(conversationID, text string) (MessageRecord, error) {
 	if conversationID == "" || text == "" {
 		return MessageRecord{}, fmt.Errorf("%w: conversationID and text required", ErrInvalidArgument)
 	}
+	if e.isLocalOnly() {
+		return MessageRecord{}, ErrOfflineLocalOnly
+	}
 	st := e.Store()
 	if st == nil {
 		return MessageRecord{}, ErrStoreUnavailable
@@ -449,10 +508,147 @@ func (e *Engine) SendText(conversationID, text string) (MessageRecord, error) {
 	return record, nil
 }
 
-// MarkRead 提交会话已读高水位并清零本地未读计数。
+// EnqueueText 校验正文与 intentID，原子写入本地消息与 Outbox 后在在线态尝试发送；离线或本地仅打开模式下保持 queued 留队。
+func (e *Engine) EnqueueText(_ context.Context, conversationID, text, intentID string) (MessageRecord, error) {
+	if conversationID == "" || text == "" {
+		return MessageRecord{}, fmt.Errorf("%w: conversationID and text required", ErrInvalidArgument)
+	}
+	if !utf8.ValidString(text) {
+		return MessageRecord{}, fmt.Errorf("%w: text must be valid UTF-8", ErrInvalidArgument)
+	}
+	if len(text) > maxTextMessageBytes {
+		return MessageRecord{}, fmt.Errorf("%w: text exceeds %d bytes", ErrInvalidArgument, maxTextMessageBytes)
+	}
+	st := e.Store()
+	if st == nil {
+		return MessageRecord{}, ErrStoreUnavailable
+	}
+	userID := e.Session().UserID
+	if userID == "" {
+		return MessageRecord{}, ErrNotLoggedIn
+	}
+	intentID = strings.TrimSpace(intentID)
+	if intentID == "" {
+		intentID = e.nextOpID("i")
+	}
+
+	obs, hasOutbox := st.(OutboxStore)
+	if hasOutbox {
+		existing, found, err := obs.GetOutboxByIntent(intentID)
+		if err != nil {
+			return MessageRecord{}, err
+		}
+		if found {
+			if existing.Content != text || existing.ConversationID != conversationID {
+				return MessageRecord{}, fmt.Errorf("%w: intentId %q already bound to different payload", ErrInvalidArgument, intentID)
+			}
+			if msgs, lerr := st.ListMessages(conversationID, 0, 200); lerr == nil {
+				for _, m := range msgs {
+					if m.ClientMsgID == existing.ClientMsgID {
+						return m, nil
+					}
+				}
+			}
+			return MessageRecord{
+				ID:             existing.LocalID,
+				ConversationID: existing.ConversationID,
+				ClientMsgID:    existing.ClientMsgID,
+				ServerMsgID:    existing.ServerMsgID,
+				SenderID:       existing.SenderID,
+				ContentType:    existing.ContentType,
+				Content:        existing.Content,
+				Self:           true,
+				SendTime:       existing.CreatedAt,
+				CreateTime:     existing.CreatedAt,
+				DeliveryState:  string(existing.State),
+			}, nil
+		}
+	}
+
+	clientMsgID := e.nextOpID("m")
+	if !isExactASCIIClientMsgID(clientMsgID) {
+		return MessageRecord{}, fmt.Errorf("%w: generated clientMsgId must be %d ASCII bytes", ErrInvalidArgument, exactClientMsgIDLen)
+	}
+	nowMs := e.now().UnixMilli()
+	record := MessageRecord{
+		ID:             clientMsgID,
+		ConversationID: conversationID,
+		ClientMsgID:    clientMsgID,
+		SenderID:       userID,
+		ContentType:    101,
+		Content:        text,
+		Self:           true,
+		SendTime:       nowMs,
+		CreateTime:     nowMs,
+		DeliveryState:  string(OutboxQueued),
+	}
+	entry := OutboxEntry{
+		LocalID:        clientMsgID,
+		IntentID:       intentID,
+		ConversationID: conversationID,
+		SenderID:       userID,
+		ClientMsgID:    clientMsgID,
+		ContentType:    101,
+		Content:        text,
+		State:          OutboxQueued,
+		CreatedAt:      nowMs,
+		UpdatedAt:      nowMs,
+	}
+
+	if hasOutbox {
+		var err error
+		record, entry, err = obs.EnqueueOutboxAtomic(record, entry, true)
+		if err != nil {
+			return MessageRecord{}, err
+		}
+	} else {
+		saved, err := st.UpsertMessages(conversationID, []MessageRecord{record})
+		if err != nil {
+			return MessageRecord{}, err
+		}
+		if len(saved) > 0 {
+			record = saved[0]
+		}
+	}
+
+	conv := e.touchConversationPreview(st, conversationID, record, false)
+	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conversationID, Messages: []MessageRecord{record}})
+	e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
+
+	if e.isLocalOnly() || e.Session().State != ConnectionConnected {
+		return record, nil
+	}
+	if hasOutbox {
+		_ = obs.UpdateOutboxState(entry.LocalID, OutboxSending, "", 1, 0, 0, "")
+	}
+	if _, err := e.sdk.SendText(clientMsgID, conversationID, text); err != nil {
+		if hasOutbox {
+			_ = obs.UpdateOutboxState(entry.LocalID, OutboxQueued, "", 0, 0, 0, err.Error())
+		}
+		return record, err
+	}
+	return record, nil
+}
+
+func isExactASCIIClientMsgID(id string) bool {
+	if len(id) != exactClientMsgIDLen {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x20 || id[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// MarkRead 提交会话已读高水位并推进本地 ReadSeq；仅当 readSeq 覆盖已知 maxSeq 时清零未读计数。
 func (e *Engine) MarkRead(ctx context.Context, conversationID string, readSeq int64) error {
 	if conversationID == "" || readSeq <= 0 {
 		return fmt.Errorf("%w: conversationID and positive readSeq required", ErrInvalidArgument)
+	}
+	if e.isLocalOnly() {
+		return ErrOfflineLocalOnly
 	}
 	if err := e.sdk.MarkRead(ctx, conversationID, readSeq); err != nil {
 		return err
@@ -462,8 +658,25 @@ func (e *Engine) MarkRead(ctx context.Context, conversationID string, readSeq in
 		return nil
 	}
 	if conv, ok, err := st.GetConversation(conversationID); err == nil && ok {
-		conv.UnreadCount = 0
-		_ = st.UpsertConversations([]ConversationRecord{conv})
+		if readSeq > conv.ReadSeq {
+			conv.ReadSeq = readSeq
+		}
+		maxSeq := conv.ServerMaxSeq
+		if conv.SyncedMaxSeq > maxSeq {
+			maxSeq = conv.SyncedMaxSeq
+		}
+		if sdkMax := e.sdk.GetServerMaxSeq(conversationID); sdkMax > maxSeq {
+			maxSeq = sdkMax
+		}
+		if localMax, lerr := st.GetMaxMessageSeq(conversationID); lerr == nil && localMax > maxSeq {
+			maxSeq = localMax
+		}
+		if maxSeq <= 0 || readSeq >= maxSeq {
+			conv.UnreadCount = 0
+		}
+		if err := st.UpsertConversations([]ConversationRecord{conv}); err != nil {
+			return err
+		}
 		e.emit(Event{Kind: EventConversationUpdated, ConversationID: conversationID, Conversation: &conv})
 	}
 	return nil
@@ -471,6 +684,9 @@ func (e *Engine) MarkRead(ctx context.Context, conversationID string, readSeq in
 
 // RevokeMessage 请求撤回服务端消息，实际展示覆盖由服务端撤回通知幂等驱动。
 func (e *Engine) RevokeMessage(conversationID, serverMsgID, reason string) error {
+	if e.isLocalOnly() {
+		return ErrOfflineLocalOnly
+	}
 	return e.sdk.RevokeMessage(conversationID, serverMsgID, reason)
 }
 
@@ -478,6 +694,9 @@ func (e *Engine) RevokeMessage(conversationID, serverMsgID, reason string) error
 func (e *Engine) SendTyping(conversationID string, action sdktypes.TypingAction) error {
 	if conversationID == "" {
 		return fmt.Errorf("%w: conversationID required", ErrInvalidArgument)
+	}
+	if e.isLocalOnly() {
+		return ErrOfflineLocalOnly
 	}
 	if action == sdktypes.TypingActionStart {
 		now := e.now()
@@ -695,6 +914,9 @@ func (e *Engine) finishSessionSetup(ctx context.Context, data sdktypes.Bootstrap
 	e.syncAllConversationMutations(ctx, st)
 	e.reconcilePendingSendStatus(ctx, st)
 	e.replayPendingDeliveryAcks(st)
+	e.mu.Lock()
+	e.localOnly = false
+	e.mu.Unlock()
 	e.startLoops()
 	e.setState(ConnectionConnected)
 
@@ -855,6 +1077,7 @@ func (e *Engine) mergeWatermarkConversations(
 				ConversationID:   convID,
 				Title:            title,
 				Kind:             kind,
+				ReadSeq:          snap.ReadSeq,
 				ServerMaxSeq:     targetMax,
 				UnreadCount:      int(snap.UnreadCount),
 				PeerDeliveredSeq: snap.PeerDeliveredSeq,
@@ -865,6 +1088,10 @@ func (e *Engine) mergeWatermarkConversations(
 			continue
 		}
 		changed := false
+		if hasSnap && snap.ReadSeq > existing.ReadSeq {
+			existing.ReadSeq = snap.ReadSeq
+			changed = true
+		}
 		if targetMax > existing.ServerMaxSeq {
 			existing.ServerMaxSeq = targetMax
 			changed = true
@@ -964,10 +1191,12 @@ func isMutationCursorAfter(next, prev sdktypes.MessageMutationSyncCursor) bool {
 	return next.AfterMutationID != "" && next.AfterMutationID > prev.AfterMutationID
 }
 
-func (e *Engine) setMutationCursor(st Store, conversationID string, cursor sdktypes.MessageMutationSyncCursor) {
+func (e *Engine) setMutationCursor(st Store, conversationID string, cursor sdktypes.MessageMutationSyncCursor) error {
 	if mcs, ok := st.(MutationCursorStore); ok {
 		if prev, err := mcs.GetMutationCursor(conversationID); err != nil || isMutationCursorAfter(cursor, prev) {
-			_ = mcs.SetMutationCursor(conversationID, cursor)
+			if err := mcs.SetMutationCursor(conversationID, cursor); err != nil {
+				return err
+			}
 		}
 	}
 	e.mu.Lock()
@@ -977,6 +1206,7 @@ func (e *Engine) setMutationCursor(st Store, conversationID string, cursor sdkty
 		}
 	}
 	e.mu.Unlock()
+	return nil
 }
 
 func (e *Engine) syncAllConversationMutations(ctx context.Context, st Store) {
@@ -1048,8 +1278,10 @@ func (e *Engine) syncConversationMutations(ctx context.Context, st Store, conver
 		}
 		advanced := isMutationCursorAfter(nextCursor, cursor)
 		if advanced {
+			if err := e.setMutationCursor(st, conversationID, nextCursor); err != nil {
+				return err
+			}
 			cursor = nextCursor
-			e.setMutationCursor(st, conversationID, cursor)
 		}
 		if !page.HasMore || !advanced {
 			return nil
@@ -1063,41 +1295,87 @@ func (e *Engine) reconcilePendingSendStatus(ctx context.Context, st Store) {
 	if !ok || st == nil {
 		return
 	}
-	convs, err := st.ListConversations()
-	if err != nil {
-		return
-	}
 	userID := e.Session().UserID
-	for _, conv := range convs {
-		if conv.ConversationID == "" {
-			continue
+	obs, hasOutbox := st.(OutboxStore)
+
+	pendingByConv := make(map[string]map[string]MessageRecord)
+	clientIDsByConv := make(map[string][]string)
+	outboxByClientID := make(map[string]OutboxEntry)
+	addPending := func(convID, clientMsgID string, msg MessageRecord) {
+		if convID == "" || clientMsgID == "" {
+			return
 		}
-		msgs, err := st.ListMessages(conv.ConversationID, 0, 200)
-		if err != nil || len(msgs) == 0 {
-			continue
+		m := pendingByConv[convID]
+		if m == nil {
+			m = make(map[string]MessageRecord)
+			pendingByConv[convID] = m
 		}
-		pendingByClientID := make(map[string]MessageRecord)
-		clientIDs := make([]string, 0)
-		for _, m := range msgs {
-			if m.Self && m.DeliveryState == string(sdktypes.MessageDeliveryBrokerAccepted) && m.ClientMsgID != "" {
-				if _, exists := pendingByClientID[m.ClientMsgID]; !exists {
-					pendingByClientID[m.ClientMsgID] = m
-					clientIDs = append(clientIDs, m.ClientMsgID)
+		if _, exists := m[clientMsgID]; exists {
+			return
+		}
+		m[clientMsgID] = msg
+		clientIDsByConv[convID] = append(clientIDsByConv[convID], clientMsgID)
+	}
+
+	if hasOutbox {
+		entries, err := obs.ListPendingOutbox(0)
+		if err == nil {
+			for _, entry := range entries {
+				if (entry.State != OutboxBrokerAccepted && entry.State != OutboxPendingConfirm) || entry.ClientMsgID == "" {
+					continue
+				}
+				outboxByClientID[entry.ClientMsgID] = entry
+				addPending(entry.ConversationID, entry.ClientMsgID, MessageRecord{
+					ID:             entry.LocalID,
+					ConversationID: entry.ConversationID,
+					ClientMsgID:    entry.ClientMsgID,
+					ServerMsgID:    entry.ServerMsgID,
+					SenderID:       entry.SenderID,
+					ContentType:    entry.ContentType,
+					Content:        entry.Content,
+					Self:           true,
+					SendTime:       entry.CreatedAt,
+					CreateTime:     entry.CreatedAt,
+					DeliveryState:  string(entry.State),
+				})
+			}
+		}
+	}
+
+	if convs, err := st.ListConversations(); err == nil {
+		for _, conv := range convs {
+			if conv.ConversationID == "" {
+				continue
+			}
+			msgs, lerr := st.ListMessages(conv.ConversationID, 0, 200)
+			if lerr != nil || len(msgs) == 0 {
+				continue
+			}
+			for _, m := range msgs {
+				if m.Self && m.DeliveryState == string(sdktypes.MessageDeliveryBrokerAccepted) && m.ClientMsgID != "" {
+					addPending(conv.ConversationID, m.ClientMsgID, m)
 				}
 			}
 		}
-		if len(clientIDs) == 0 {
-			continue
-		}
-		const maxPendingSendStatusBatch = 100
+	}
+
+	convIDs := make([]string, 0, len(clientIDsByConv))
+	for convID := range clientIDsByConv {
+		convIDs = append(convIDs, convID)
+	}
+	sort.Strings(convIDs)
+
+	for _, convID := range convIDs {
+		clientIDs := clientIDsByConv[convID]
+		pendingByClientID := pendingByConv[convID]
 		for start := 0; start < len(clientIDs); start += maxPendingSendStatusBatch {
 			end := start + maxPendingSendStatusBatch
 			if end > len(clientIDs) {
 				end = len(clientIDs)
 			}
-			resp, err := ssc.CheckPendingSendStatus(ctx, conv.ConversationID, clientIDs[start:end])
+			resp, err := ssc.CheckPendingSendStatus(ctx, convID, clientIDs[start:end])
 			if err != nil {
-				e.emit(Event{Kind: EventError, ConversationID: conv.ConversationID, Err: err})
+				e.emit(Event{Kind: EventError, ConversationID: convID, Err: err})
 				continue
 			}
 			if e.Store() != st {
@@ -1108,33 +1386,50 @@ func (e *Engine) reconcilePendingSendStatus(ctx context.Context, st Store) {
 				if !found {
 					continue
 				}
+				entry, hasEntry := outboxByClientID[item.ClientMsgID]
 				switch item.Status {
 				case sdktypes.PendingSendStatusCommitted:
-					if item.ServerMsgID != "" {
-						local.ServerMsgID = item.ServerMsgID
+					var (
+						saved []MessageRecord
+						uerr  error
+					)
+					if hasOutbox && hasEntry {
+						resolved, rok, rerr := obs.ResolveOutboxCommitted(item.ClientMsgID, item.ServerMsgID, item.Seq)
+						if rerr == nil && rok {
+							saved = []MessageRecord{resolved}
+						} else {
+							uerr = rerr
+						}
+					} else {
+						if item.ServerMsgID != "" {
+							local.ServerMsgID = item.ServerMsgID
+						}
+						if item.Seq > local.Sequence {
+							local.Sequence = item.Seq
+						}
+						local.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
+						local.Status = sdktypes.MessageStatusDelivered
+						saved, uerr = st.UpsertMessages(convID, []MessageRecord{local})
 					}
-					if item.Seq > local.Sequence {
-						local.Sequence = item.Seq
-					}
-					local.DeliveryState = string(sdktypes.MessageDeliveryCommitted)
-					local.Status = sdktypes.MessageStatusDelivered
-					saved, uerr := st.UpsertMessages(conv.ConversationID, []MessageRecord{local})
 					if uerr == nil && len(saved) > 0 {
 						if saved[0].Sequence > 0 {
-							updatedCovered, _ := recordCoveredSeq(st, conv.ConversationID, saved[0].Sequence)
+							updatedCovered, _ := recordCoveredSeq(st, convID, saved[0].Sequence)
 							if _, isCoverage := st.(CoverageStore); isCoverage {
 								if contiguous := imsync.ContiguousEndFrom(updatedCovered, 1); contiguous > 0 {
-									e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, contiguous)
+									e.sdk.UpdateSyncedMaxSeq(convID, contiguous)
 								}
 							} else {
-								e.sdk.UpdateSyncedMaxSeq(conv.ConversationID, saved[0].Sequence)
+								e.sdk.UpdateSyncedMaxSeq(convID, saved[0].Sequence)
 							}
 						}
-						e.emit(Event{Kind: EventMessagesUpserted, ConversationID: conv.ConversationID, Messages: saved})
+						e.emit(Event{Kind: EventMessagesUpserted, ConversationID: convID, Messages: saved})
 					}
 				case sdktypes.PendingSendStatusRejected:
+					if hasOutbox && hasEntry {
+						_ = obs.UpdateOutboxState(entry.LocalID, OutboxFailed, firstNonEmpty(item.ServerMsgID, entry.ServerMsgID), 0, 0, item.ErrorCode, "")
+					}
 					_ = e.applyMessageSendRejected(st, sdktypes.MessageSendRejectedUpdate{
-						ConversationID: conv.ConversationID,
+						ConversationID: convID,
 						ServerMsgID:    firstNonEmpty(item.ServerMsgID, local.ServerMsgID),
 						ClientMsgID:    item.ClientMsgID,
 						SenderID:       userID,
@@ -1142,7 +1437,9 @@ func (e *Engine) reconcilePendingSendStatus(ctx context.Context, st Store) {
 						RejectedAt:     item.RejectedAt,
 					})
 				case sdktypes.PendingSendStatusPending:
-					// 继续保留等待。
+					if hasOutbox && hasEntry && entry.State != OutboxPendingConfirm {
+						_ = obs.UpdateOutboxState(entry.LocalID, OutboxPendingConfirm, firstNonEmpty(item.ServerMsgID, entry.ServerMsgID), 0, 0, 0, "")
+					}
 				}
 			}
 		}
@@ -1509,6 +1806,9 @@ func (e *Engine) handleSendAck(ack sdktypes.SendAck) {
 	updated, ok, err := st.ApplySendAck(ack.ClientMsgID, ack.ServerMsgID)
 	if err != nil || !ok {
 		return
+	}
+	if obs, hasOutbox := st.(OutboxStore); hasOutbox && ack.ClientMsgID != "" {
+		_ = obs.UpdateOutboxState(ack.ClientMsgID, OutboxBrokerAccepted, ack.ServerMsgID, 0, 0, 0, "")
 	}
 	e.emit(Event{Kind: EventMessagesUpserted, ConversationID: updated.ConversationID, Messages: []MessageRecord{updated}})
 	if updated.Self && updated.Sequence == 0 && updated.ServerMsgID != "" {
@@ -1926,6 +2226,7 @@ func (e *Engine) resetMemorySession(nextState ConnectionState) error {
 	e.mu.Lock()
 	st := e.store
 	e.store = nil
+	e.localOnly = false
 	e.userID = ""
 	e.activeConvID = ""
 	e.roster = RosterSnapshot{}
@@ -2305,6 +2606,7 @@ func (e *Engine) toConversationRecord(conv sdktypes.Conversation, serverMaxSeq i
 		LastMessagePreview: conv.LastMessagePreview,
 		LastMessageTime:    conv.LastMessageTime,
 		UnreadCount:        unread,
+		ReadSeq:            readSnapshot.ReadSeq,
 		ServerMaxSeq:       maxSeq,
 		PeerDeliveredSeq:   readSnapshot.PeerDeliveredSeq,
 		PeerReadSeq:        readSnapshot.PeerReadSeq,

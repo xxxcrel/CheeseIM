@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"strings"
 	"sync"
@@ -20,11 +21,15 @@ import (
 type IMError = types.IMError
 
 type Config struct {
-	APIBaseURL    string
-	TCPAddr       string
-	DeviceID      string
-	Platform      string
-	Timeout       time.Duration
+	APIBaseURL string
+	TCPAddr    string
+	DeviceID   string
+	Platform   string
+	Timeout    time.Duration
+	// Dial 可选；自定义底层拨号函数（优先级高于 TLSConfig）。
+	Dial tcpim.DialFunc
+	// TLSConfig 可选；配置且未指定 Dial 时自动启用强制校验证书链与主机名的 NewTLSDialer。
+	TLSConfig *tls.Config
 	// TokenProvider 可选；配置后 LoginWithProvider 与 Reconnect 自动回调业务后端获取最新 IM Token。
 	TokenProvider func(ctx context.Context) (string, error)
 }
@@ -68,7 +73,11 @@ type Client struct {
 
 func New(cfg Config) *Client {
 	httpClient := httpapi.New(cfg.APIBaseURL, cfg.Timeout)
-	tcpClient := tcpim.NewClient(nil, 30*time.Second)
+	dial := cfg.Dial
+	if dial == nil && cfg.TLSConfig != nil {
+		dial = tcpim.NewTLSDialer(cfg.TLSConfig)
+	}
+	tcpClient := tcpim.NewClient(dial, 30*time.Second)
 	authService := auth.NewAuthService(tcpClient)
 	return &Client{
 		cfg:                cfg,
@@ -265,6 +274,22 @@ func (c *Client) GetConversationMaxSeqs(ctx context.Context) ([]types.ReadSnapsh
 		c.sync.UpdateServerMaxSeqs(snapshots)
 	}
 	return snapshots, nil
+}
+
+// GetConversationMaxSeqsPage 分页拉取服务端最新会话 maxSeq 快照。
+func (c *Client) GetConversationMaxSeqsPage(ctx context.Context, conversationIDs []string, cursor string, limit int) (types.ReadSnapshotPage, error) {
+	token := c.accessTokenSnapshot()
+	if token == "" {
+		return types.ReadSnapshotPage{}, fmt.Errorf("sdk client not initialized")
+	}
+	page, err := c.httpClient.GetConversationMaxSeqsPage(ctx, token, conversationIDs, cursor, limit)
+	if err != nil {
+		return types.ReadSnapshotPage{}, err
+	}
+	if c.sync != nil && len(page.Items) > 0 {
+		c.sync.UpdateServerMaxSeqs(page.Items)
+	}
+	return page, nil
 }
 
 // DeleteConversation 删除当前用户维度的会话元数据；历史消息仍保留在服务端。

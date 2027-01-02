@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	pb "github.com/cheeseim/cheeseim-go-sdk/proto"
@@ -25,6 +26,10 @@ var (
 	ErrEmptyErrorResponse = errors.New("httpapi: empty error response")
 	// ErrInvalidErrorResponse 表示 HTTP 失败响应非标准 JSON 错误体（如网关 HTML 错误页或零码）。
 	ErrInvalidErrorResponse = errors.New("httpapi: invalid error response")
+	// ErrInsecureRedirect 表示重定向降级为非 HTTPS 或非 HTTP(S) 协议。
+	ErrInsecureRedirect = errors.New("httpapi: insecure redirect blocked")
+	// ErrDisallowedRedirectHost 表示重定向目标主机不在允许列表中。
+	ErrDisallowedRedirectHost = errors.New("httpapi: redirect host not allowed")
 )
 
 // UnexpectedStatusError 表示无法按平台标准 JSON 错误体解析的 HTTP 失败响应。
@@ -48,20 +53,93 @@ func (e *UnexpectedStatusError) Unwrap() error {
 }
 
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	baseURL              string
+	baseHost             string
+	httpClient           *http.Client
+	redirectMu           sync.RWMutex
+	allowedRedirectHosts map[string]struct{}
 }
 
 func New(baseURL string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	return &Client{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		httpClient: &http.Client{
-			Timeout: timeout,
-		},
+	trimmed := strings.TrimRight(baseURL, "/")
+	baseHost := ""
+	if parsed, err := url.Parse(trimmed); err == nil {
+		baseHost = strings.ToLower(parsed.Host)
 	}
+	c := &Client{
+		baseURL:  trimmed,
+		baseHost: baseHost,
+	}
+	c.httpClient = &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: c.checkRedirect,
+	}
+	return c
+}
+
+// SetAllowedRedirectHosts 配置除 baseURL 与初始请求主机外允许重定向的额外主机（host 或 host:port）。
+func (c *Client) SetAllowedRedirectHosts(hosts ...string) {
+	allowed := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm != "" {
+			allowed[norm] = struct{}{}
+		}
+	}
+	c.redirectMu.Lock()
+	c.allowedRedirectHosts = allowed
+	c.redirectMu.Unlock()
+}
+
+func (c *Client) isRedirectHostAllowed(targetHost, initialHost string) bool {
+	norm := strings.ToLower(strings.TrimSpace(targetHost))
+	if norm == "" {
+		return false
+	}
+	if c.baseHost != "" && norm == c.baseHost {
+		return true
+	}
+	if initialHost != "" && norm == strings.ToLower(strings.TrimSpace(initialHost)) {
+		return true
+	}
+	c.redirectMu.RLock()
+	_, ok := c.allowedRedirectHosts[norm]
+	c.redirectMu.RUnlock()
+	return ok
+}
+
+func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("httpapi: stopped after 10 redirects")
+	}
+	if req.URL == nil || len(via) == 0 || via[0].URL == nil {
+		req.Header.Del("Authorization")
+		return ErrInsecureRedirect
+	}
+	prev := via[len(via)-1]
+	targetScheme := strings.ToLower(req.URL.Scheme)
+	if targetScheme != "https" && targetScheme != "http" {
+		req.Header.Del("Authorization")
+		return fmt.Errorf("%w: scheme %q", ErrInsecureRedirect, req.URL.Scheme)
+	}
+	// 初始请求或上一跳为 HTTPS 时禁止降级为非 HTTPS。
+	if (strings.EqualFold(via[0].URL.Scheme, "https") || (prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https"))) &&
+		targetScheme != "https" {
+		req.Header.Del("Authorization")
+		return fmt.Errorf("%w: downgrade from https to %s", ErrInsecureRedirect, targetScheme)
+	}
+	// 跨主机重定向绝不透传 Authorization 头。
+	if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+		req.Header.Del("Authorization")
+	}
+	if !c.isRedirectHostAllowed(req.URL.Host, via[0].URL.Host) {
+		req.Header.Del("Authorization")
+		return fmt.Errorf("%w: %s", ErrDisallowedRedirectHost, req.URL.Host)
+	}
+	return nil
 }
 
 // Logout 主动吊销当前 IM Token 并踢下线。
@@ -217,6 +295,49 @@ func (c *Client) GetConversationMaxSeqs(ctx context.Context, accessToken string)
 		})
 	}
 	return items, nil
+}
+
+// GetConversationMaxSeqsPage 分页查询会话最大序列号，对应 GET /api/im/conversations/max-seqs/page。
+func (c *Client) GetConversationMaxSeqsPage(ctx context.Context, accessToken string, conversationIDs []string, cursor string, limit int) (types.ReadSnapshotPage, error) {
+	values := url.Values{}
+	for _, id := range conversationIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			values.Add("conversationIds", trimmed)
+		}
+	}
+	if cursor != "" {
+		values.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		values.Set("limit", strconv.Itoa(limit))
+	}
+	path := "/api/im/conversations/max-seqs/page"
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	var response struct {
+		Items []struct {
+			ConversationID string `json:"conversationId"`
+			MaxSeq         int64  `json:"maxSeq"`
+		} `json:"items"`
+		NextCursor string `json:"nextCursor"`
+		HasMore    bool   `json:"hasMore"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, accessToken, nil, &response); err != nil {
+		return types.ReadSnapshotPage{}, err
+	}
+	items := make([]types.ReadSnapshot, 0, len(response.Items))
+	for _, item := range response.Items {
+		items = append(items, types.ReadSnapshot{
+			ConversationID: item.ConversationID,
+			MaxSeq:         item.MaxSeq,
+		})
+	}
+	return types.ReadSnapshotPage{
+		Items:      items,
+		NextCursor: response.NextCursor,
+		HasMore:    response.HasMore,
+	}, nil
 }
 
 type readSnapshotDTO struct {

@@ -52,5 +52,45 @@ type MutationCursorStore interface {
 	SetMutationCursor(conversationID string, cursor sdktypes.MessageMutationSyncCursor) error
 }
 
+// OutboxState 表示持久出站队列消息的生命周期状态。
+type OutboxState string
+
+const (
+	OutboxQueued         OutboxState = "queued"
+	OutboxSending        OutboxState = "sending"
+	OutboxBrokerAccepted OutboxState = "broker_accepted"
+	OutboxPendingConfirm OutboxState = "pending_confirm"
+	OutboxFailed         OutboxState = "failed"
+)
+
+// OutboxEntry 表示一条持久化待发送或待确认的出站消息记录。
+type OutboxEntry struct {
+	LocalID        string      `json:"localId"`
+	IntentID       string      `json:"intentId"`
+	ConversationID string      `json:"conversationId"`
+	SenderID       string      `json:"senderId"`
+	ClientMsgID    string      `json:"clientMsgId"`
+	ServerMsgID    string      `json:"serverMsgId,omitempty"`
+	ContentType    int32       `json:"contentType"`
+	Content        string      `json:"content"`
+	State          OutboxState `json:"state"`
+	AttemptCount   int         `json:"attemptCount"`
+	NextAttemptAt  int64       `json:"nextAttemptAt,omitempty"`
+	LastErrorCode  int         `json:"lastErrorCode,omitempty"`
+	LastErrorMsg   string      `json:"lastErrorMsg,omitempty"`
+	CreatedAt      int64       `json:"createdAt"`
+	UpdatedAt      int64       `json:"updatedAt"`
+}
+
+// OutboxStore 是 Store 的可选扩展，用于原子化本地消息入队与可靠发送核对。
+type OutboxStore interface {
+	EnqueueOutboxAtomic(msg MessageRecord, entry OutboxEntry, clearDraft bool) (MessageRecord, OutboxEntry, error)
+	GetOutboxByIntent(intentID string) (OutboxEntry, bool, error)
+	ListPendingOutbox(limit int) ([]OutboxEntry, error)
+	UpdateOutboxState(localID string, state OutboxState, serverMsgID string, attemptDelta int, nextAttemptAt int64, errCode int, errMsg string) error
+	ResolveOutboxCommitted(clientMsgID, serverMsgID string, seq int64) (MessageRecord, bool, error)
+	DeleteOutbox(localID string) error
+}
+
 // StoreFactory 按 userID 打开独立的本地持久化命名空间。
 type StoreFactory func(userID string) (Store, error)

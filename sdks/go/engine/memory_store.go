@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	imsync "github.com/cheeseim/cheeseim-go-sdk/sync"
 	sdktypes "github.com/cheeseim/cheeseim-go-sdk/types"
@@ -24,6 +25,8 @@ type MemoryStore struct {
 	pendingDeliveryAcks map[string]PendingDeliveryAck
 	tombstones          map[string]RevokeTombstone
 	mutationCursors     map[string]sdktypes.MessageMutationSyncCursor
+	outbox              map[string]OutboxEntry
+	outboxByIntent      map[string]string
 	conversationCursor  sdktypes.ConversationSyncCursor
 }
 
@@ -37,6 +40,8 @@ func NewMemoryStore() *MemoryStore {
 		pendingDeliveryAcks: make(map[string]PendingDeliveryAck),
 		tombstones:          make(map[string]RevokeTombstone),
 		mutationCursors:     make(map[string]sdktypes.MessageMutationSyncCursor),
+		outbox:              make(map[string]OutboxEntry),
+		outboxByIntent:      make(map[string]string),
 	}
 }
 
@@ -116,6 +121,9 @@ func (s *MemoryStore) UpsertConversations(items []ConversationRecord) error {
 			continue
 		}
 		if existing, ok := s.conversations[item.ConversationID]; ok {
+			if item.ReadSeq < existing.ReadSeq {
+				item.ReadSeq = existing.ReadSeq
+			}
 			if item.SyncedMaxSeq < existing.SyncedMaxSeq {
 				item.SyncedMaxSeq = existing.SyncedMaxSeq
 			}
@@ -397,6 +405,163 @@ func (s *MemoryStore) SetMutationCursor(conversationID string, cursor sdktypes.M
 	defer s.mu.Unlock()
 	if prev, ok := s.mutationCursors[conversationID]; !ok || isMutationCursorAfter(cursor, prev) {
 		s.mutationCursors[conversationID] = cursor
+	}
+	return nil
+}
+
+// EnqueueOutboxAtomic 在同一锁保护下原子写入本地消息记录与出站队列条目，按 intentID 幂等去重。
+func (s *MemoryStore) EnqueueOutboxAtomic(msg MessageRecord, entry OutboxEntry, _ bool) (MessageRecord, OutboxEntry, error) {
+	if entry.LocalID == "" || entry.ConversationID == "" {
+		return MessageRecord{}, OutboxEntry{}, fmt.Errorf("%w: localId and conversationId required", ErrInvalidArgument)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if entry.IntentID != "" {
+		if existingID, ok := s.outboxByIntent[entry.IntentID]; ok {
+			existing := s.outbox[existingID]
+			if existing.Content != entry.Content || existing.ConversationID != entry.ConversationID {
+				return MessageRecord{}, OutboxEntry{}, fmt.Errorf("%w: intentId conflict", ErrInvalidArgument)
+			}
+			for _, m := range s.messages[existing.ConversationID] {
+				if m.ClientMsgID == existing.ClientMsgID {
+					return m, existing, nil
+				}
+			}
+			return msg, existing, nil
+		}
+	}
+	if entry.State == "" {
+		entry.State = OutboxQueued
+	}
+	nowMs := time.Now().UnixMilli()
+	if entry.CreatedAt == 0 {
+		entry.CreatedAt = nowMs
+	}
+	if entry.UpdatedAt == 0 {
+		entry.UpdatedAt = nowMs
+	}
+	saved := s.upsertMessagesLocked(msg.ConversationID, []MessageRecord{msg})
+	s.outbox[entry.LocalID] = entry
+	if entry.IntentID != "" {
+		s.outboxByIntent[entry.IntentID] = entry.LocalID
+	}
+	if len(saved) > 0 {
+		return saved[0], entry, nil
+	}
+	return msg, entry, nil
+}
+
+// GetOutboxByIntent 按业务意图 ID 查询已入队条目。
+func (s *MemoryStore) GetOutboxByIntent(intentID string) (OutboxEntry, bool, error) {
+	if intentID == "" {
+		return OutboxEntry{}, false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	localID, ok := s.outboxByIntent[intentID]
+	if !ok {
+		return OutboxEntry{}, false, nil
+	}
+	entry, exists := s.outbox[localID]
+	return entry, exists, nil
+}
+
+// ListPendingOutbox 返回尚未进入终态（非 failed）的出站条目，按创建时间升序排列。
+func (s *MemoryStore) ListPendingOutbox(limit int) ([]OutboxEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]OutboxEntry, 0, len(s.outbox))
+	for _, entry := range s.outbox {
+		if entry.State == OutboxFailed {
+			continue
+		}
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt < out[j].CreatedAt
+		}
+		return out[i].LocalID < out[j].LocalID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// UpdateOutboxState 更新指定出站条目的状态、尝试次数及错误详情。
+func (s *MemoryStore) UpdateOutboxState(localID string, state OutboxState, serverMsgID string, attemptDelta int, nextAttemptAt int64, errCode int, errMsg string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.outbox[localID]
+	if !ok {
+		return nil
+	}
+	if state != "" {
+		entry.State = state
+	}
+	if serverMsgID != "" {
+		entry.ServerMsgID = serverMsgID
+	}
+	entry.AttemptCount += attemptDelta
+	entry.NextAttemptAt = nextAttemptAt
+	entry.LastErrorCode = errCode
+	entry.LastErrorMsg = errMsg
+	entry.UpdatedAt = time.Now().UnixMilli()
+	s.outbox[localID] = entry
+	return nil
+}
+
+// ResolveOutboxCommitted 将已提交的出站消息原位推进为 committed 并从出站队列移除。
+func (s *MemoryStore) ResolveOutboxCommitted(clientMsgID, serverMsgID string, seq int64) (MessageRecord, bool, error) {
+	if clientMsgID == "" {
+		return MessageRecord{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for localID, entry := range s.outbox {
+		if entry.ClientMsgID == clientMsgID {
+			if entry.IntentID != "" {
+				delete(s.outboxByIntent, entry.IntentID)
+			}
+			delete(s.outbox, localID)
+			break
+		}
+	}
+
+	for convID, items := range s.messages {
+		for i := range items {
+			if !items[i].Self || items[i].ClientMsgID != clientMsgID {
+				continue
+			}
+			if serverMsgID != "" {
+				items[i].ServerMsgID = serverMsgID
+			}
+			if seq > items[i].Sequence {
+				items[i].Sequence = seq
+			}
+			items[i].DeliveryState = string(sdktypes.MessageDeliveryCommitted)
+			items[i].Status = sdktypes.MessageStatusDelivered
+			s.applyDecorationsLocked(convID, &items[i])
+			sortMessages(items)
+			s.messages[convID] = items
+			return items[i], true, nil
+		}
+	}
+	return MessageRecord{}, false, nil
+}
+
+// DeleteOutbox 从内存出站队列移除指定条目。
+func (s *MemoryStore) DeleteOutbox(localID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.outbox[localID]; ok {
+		if entry.IntentID != "" {
+			delete(s.outboxByIntent, entry.IntentID)
+		}
+		delete(s.outbox, localID)
 	}
 	return nil
 }
