@@ -266,10 +266,11 @@ function VoiceMessagePlayer({
         disabled={loading}
         onClick={() => void handleTogglePlay()}
         aria-label={playing ? "暂停语音" : "播放语音"}
-        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 border-0 cursor-pointer transition-transform active:scale-95"
+        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95"
         style={{
-          background: isSelf ? "var(--accent)" : "var(--accent-soft)",
-          color: isSelf ? "var(--ink-on-accent)" : "var(--selection-ink)",
+          background: isSelf ? "var(--btn-primary-bg)" : "var(--accent-soft)",
+          border: isSelf ? "1px solid var(--btn-primary-border)" : "1px solid transparent",
+          color: isSelf ? "var(--btn-primary-ink)" : "var(--selection-ink)",
         }}
       >
         {loading ? (

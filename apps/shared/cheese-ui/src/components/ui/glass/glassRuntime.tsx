@@ -42,7 +42,7 @@ export function LiquidSegmentedControl<T extends string>({
   orientation = "horizontal",
   fullWidth = false,
   size = "sm",
-  highlightClassName = "bg-white shadow-xs dark:bg-[#23232c]",
+  highlightClassName = "bg-[#f5b800]/16 border border-[#b45309]/35 dark:bg-[#f5b800]/14 dark:border-[#f5b800]/42",
   className = "",
 }: LiquidSegmentedControlProps<T>) {
   const defaultTrack =
@@ -56,7 +56,7 @@ export function LiquidSegmentedControl<T extends string>({
       orientation={orientation}
       size={size}
       highlightClassName={highlightClassName}
-      className={`${defaultTrack} ${
+      className={`${defaultTrack} [&_button[aria-checked=true]]:!text-[#b45309] dark:[&_button[aria-checked=true]]:!text-[#fde047] ${
         fullWidth && orientation === "horizontal"
           ? "w-full [&_button]:flex-1 [&_button]:px-2"
           : ""
@@ -150,7 +150,8 @@ export interface LiquidButtonProps
 }
 
 const VARIANT_GLASS_CLASSES: Record<AdaptiveButtonVariant, string> = {
-  primary: "bg-[#f5b800] text-[#181404] dark:bg-[#f5b800] dark:text-[#181404]",
+  primary:
+    "bg-[#f5b800]/20 text-[#92400e] border border-[#b45309]/40 dark:bg-[#f5b800]/16 dark:text-[#fde047] dark:border-[#f5b800]/48",
   secondary:
     "bg-white text-[#111827] dark:bg-[#1c1d24] dark:text-[#f7f8f8]",
   subtle:
@@ -239,9 +240,9 @@ export function LiquidButtonGroup({
 }: LiquidButtonGroupProps) {
   const surfaceClass =
     tone === "dark"
-      ? "bg-[#252b3d] text-[#e5e7eb] border border-white/12"
+      ? "bg-[#181920] text-[#e5e7eb] border border-white/12"
       : material === "tinted"
-        ? "bg-[#eef1f6] text-[#1f2937] dark:bg-[#232a3d] dark:text-[#f3f4f6]"
+        ? "bg-[#eef1f6] text-[#1f2937] dark:bg-[#1a1b22] dark:text-[#f3f4f6]"
         : "text-[#1f2937] dark:text-[#f3f4f6]";
   const iconOnlyClass =
     orientation === "vertical"

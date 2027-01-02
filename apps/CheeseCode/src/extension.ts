@@ -60,6 +60,14 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
         : undefined,
     );
   };
+  const runShareDiff = async (preferredConversationId?: unknown) => {
+    if (!requireTrustedWorkspace("分享 Diff 改动块")) return;
+    await share.shareDiffHunkCommand(
+      typeof preferredConversationId === "string"
+        ? preferredConversationId
+        : undefined,
+    );
+  };
   const runShareLog = async (preferredConversationId?: unknown) => {
     if (!requireTrustedWorkspace("分享脱敏日志")) return;
     await share.shareLogCommand(
@@ -78,6 +86,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     outputChannel,
     onManageProjectGroups: runManageProjectGroups,
     onShareCommit: runShareCommit,
+    onShareDiff: runShareDiff,
     onShareLog: runShareLog,
   });
   viewsRef = views;
@@ -126,6 +135,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     vscode.commands.registerCommand("cheeseim.manageProjectGroups", runManageProjectGroups),
     vscode.commands.registerCommand("cheeseim.shareSelection", runShareSelection),
     vscode.commands.registerCommand("cheeseim.shareCommit", runShareCommit),
+    vscode.commands.registerCommand("cheeseim.shareDiffHunk", runShareDiff),
     vscode.commands.registerCommand("cheeseim.shareLog", runShareLog),
   );
 

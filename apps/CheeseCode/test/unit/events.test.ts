@@ -136,6 +136,11 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "uiAction",
+          payload: { action: "shareDiff" },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
         },

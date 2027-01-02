@@ -33,8 +33,6 @@ const ACTIVE_ACCOUNT_REF_KEY = "cheeseim.activeAccountRef";
 const TOKEN_SECRET_PREFIX = "cheeseim.token::";
 const DEVICE_ID_KEY = "cheeseim.deviceId.v1";
 const LAST_PHONE_KEY = "cheeseim.lastPhone.v1";
-export const DEFAULT_DEV_SERVER_API_SECRET =
-  "cheeseim-dev-server-secret-change-in-production-32bytes";
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const SDK_LOCAL_MESSAGE_LIMIT = 200;
 const AUTH_CONNECT_TIMEOUT_MS = 15_000;
@@ -1072,8 +1070,13 @@ export class SessionController implements SessionService {
     }
 
     const config = vscode.workspace.getConfiguration("cheeseim");
-    const devServerApiSecret =
-      config.get<string>("devServerApiSecret")?.trim() || DEFAULT_DEV_SERVER_API_SECRET;
+    const devServerApiSecret = config.get<string>("devServerApiSecret")?.trim();
+    if (!devServerApiSecret) {
+      void vscode.window.showErrorMessage(
+        "CheeseIM: 手机号快捷登录仅用于本地 standalone 开发，请先在设置中配置 cheeseim.devServerApiSecret（与服务端 CHEESEIM_SERVER_API_SECRET 一致），或改用标准 Token 登录。",
+      );
+      return false;
+    }
     const deviceId = await this.getOrCreateDeviceId();
 
     const resolvedFetch =

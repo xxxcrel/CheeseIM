@@ -137,7 +137,11 @@ export function MemberPicker({
             >
               <span
                 className="w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0"
-                style={{ background: "var(--accent)", color: "var(--ink-on-accent)" }}
+                style={{
+                  background: "var(--btn-primary-bg)",
+                  border: "1px solid var(--btn-primary-border)",
+                  color: "var(--btn-primary-ink)",
+                }}
               >
                 <UserPlus size={14} />
               </span>

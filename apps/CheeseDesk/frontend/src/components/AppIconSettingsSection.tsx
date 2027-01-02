@@ -209,8 +209,8 @@ export function AppIconSettingsSection() {
                   onClick={() => void handleSelect(preset)}
                   className="group relative rounded-[11px] px-2.5 py-3 flex flex-col items-center gap-2 text-center cursor-pointer transition-all"
                   style={{
-                    background: active ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                    border: `1.5px solid ${active ? "var(--accent)" : "var(--border-hairline)"}`,
+                    background: active ? "var(--selection-bg)" : "var(--bg-sidebar)",
+                    border: `1.5px solid ${active ? "var(--selection-border)" : "var(--border-hairline)"}`,
                   }}
                 >
                   {active && (
@@ -218,7 +218,7 @@ export function AppIconSettingsSection() {
                       className="absolute top-2 right-2 w-4 h-4 rounded-full flex items-center justify-center"
                       style={{
                         background: "var(--accent)",
-                        color: "#ffffff",
+                        color: "var(--ink-on-accent)",
                       }}
                     >
                       <Check size={10} strokeWidth={3} />

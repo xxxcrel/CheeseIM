@@ -144,16 +144,31 @@ button:disabled {
 }
 
 .btn-primary {
-  background-color: var(--cheese-accent);
-  color: var(--cheese-accent-ink);
-  border: 1px solid transparent;
+  background-color: rgba(245, 184, 0, 0.16);
+  color: var(--selection-ink);
+  border: 1px solid rgba(245, 184, 0, 0.48);
   border-radius: var(--cheese-radius-sm);
   padding: 4px 10px;
   font-weight: 600;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(0.95);
+  background-color: rgba(245, 184, 0, 0.26);
+  border-color: rgba(245, 184, 0, 0.65);
+}
+
+body.vscode-light .btn-primary,
+body.vscode-high-contrast-light .btn-primary {
+  background-color: rgba(245, 184, 0, 0.20);
+  color: #92400e;
+  border-color: rgba(180, 83, 9, 0.40);
+}
+
+body.vscode-light .btn-primary:hover:not(:disabled),
+body.vscode-high-contrast-light .btn-primary:hover:not(:disabled) {
+  background-color: rgba(245, 184, 0, 0.30);
+  border-color: rgba(180, 83, 9, 0.56);
 }
 
 .btn-secondary {
@@ -262,6 +277,56 @@ button:disabled {
   border-color: rgba(52, 211, 153, 0.32);
   background-color: rgba(52, 211, 153, 0.10);
   color: #34d399;
+}
+
+.badge-diff {
+  border-color: var(--cheese-accent-border);
+  background-color: var(--cheese-accent-soft);
+  color: var(--status-read);
+}
+
+.diff-card-pre {
+  max-height: 280px;
+  overflow: auto;
+  padding: 6px 0;
+}
+
+.diff-line {
+  padding: 0 10px;
+  white-space: pre;
+  min-width: max-content;
+}
+
+.diff-hunk-header {
+  color: var(--status-read);
+  background-color: var(--cheese-accent-soft);
+  margin-bottom: 2px;
+}
+
+.diff-line-add {
+  background-color: rgba(52, 211, 153, 0.12);
+  color: #6ee7b7;
+}
+
+.diff-line-del {
+  background-color: rgba(248, 113, 113, 0.12);
+  color: #fca5a5;
+}
+
+.diff-line-ctx {
+  color: var(--ink-secondary);
+}
+
+body.vscode-light .diff-line-add,
+body.vscode-high-contrast-light .diff-line-add {
+  background-color: rgba(21, 128, 61, 0.10);
+  color: #166534;
+}
+
+body.vscode-light .diff-line-del,
+body.vscode-high-contrast-light .diff-line-del {
+  background-color: rgba(185, 28, 28, 0.09);
+  color: #991b1b;
 }
 
 .badge-default-group {
@@ -551,9 +616,9 @@ button:disabled {
 }
 
 .conv-seg-tab-active {
-  background-color: var(--bg-elevated);
-  border-color: var(--border-hairline);
-  color: var(--ink-primary);
+  background-color: var(--selection-bg);
+  border-color: var(--selection-border);
+  color: var(--selection-ink);
   font-weight: 600;
 }
 
@@ -1075,6 +1140,21 @@ button:disabled {
   word-break: break-word;
 }
 
+.msg-revoked-row {
+  display: flex;
+  justify-content: center;
+  margin: 8px 0;
+}
+
+.msg-revoked-pill {
+  font-size: 11px;
+  padding: 3px 12px;
+  border-radius: 999px;
+  color: var(--ink-muted);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
 .msg-revoked {
   font-size: 12px;
   font-style: italic;
@@ -1443,18 +1523,19 @@ button:disabled {
   height: 32px;
   flex-shrink: 0;
   padding: 0;
-  border: none;
   border-radius: 9px;
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
 
 .composer-send-btn-amber {
-  background-color: var(--cheese-accent);
-  color: var(--cheese-accent-ink);
+  border: 1px solid rgba(245, 184, 0, 0.48);
+  background-color: rgba(245, 184, 0, 0.16);
+  color: var(--selection-ink);
 }
 
 .composer-send-btn-amber:hover {
-  filter: brightness(1.05);
+  background-color: rgba(245, 184, 0, 0.26);
+  border-color: rgba(245, 184, 0, 0.65);
 }
 
 .composer-send-btn-amber:active {
@@ -1462,15 +1543,24 @@ button:disabled {
 }
 
 .composer-send-btn-ghost {
-  background-color: rgba(245, 184, 0, 0.14);
-  color: rgba(245, 184, 0, 0.52);
+  border: 1px solid rgba(245, 184, 0, 0.16);
+  background-color: rgba(245, 184, 0, 0.06);
+  color: rgba(253, 224, 71, 0.38);
   cursor: not-allowed;
+}
+
+body.vscode-light .composer-send-btn-amber,
+body.vscode-high-contrast-light .composer-send-btn-amber {
+  background-color: rgba(245, 184, 0, 0.20);
+  border-color: rgba(180, 83, 9, 0.40);
+  color: #92400e;
 }
 
 body.vscode-light .composer-send-btn-ghost,
 body.vscode-high-contrast-light .composer-send-btn-ghost {
-  background-color: rgba(245, 184, 0, 0.18);
-  color: rgba(180, 83, 9, 0.45);
+  background-color: rgba(245, 184, 0, 0.07);
+  border-color: rgba(180, 83, 9, 0.16);
+  color: rgba(146, 64, 14, 0.40);
 }
 
 /* Conversation Settings Inspector Panel */

@@ -2,7 +2,7 @@
   "name": "cheeseim-vscode",
   "displayName": "CheeseIM",
   "description": "CheeseIM for VS Code — 研发协作聊天、代码片段分享、只读版本定位与脱敏日志分享",
-  "version": "0.2.9",
+  "version": "0.3.1",
   "publisher": "cheeseim",
   "private": true,
   "type": "module",
@@ -40,6 +40,7 @@
     "onCommand:cheeseim.manageProjectGroups",
     "onCommand:cheeseim.shareSelection",
     "onCommand:cheeseim.shareCommit",
+    "onCommand:cheeseim.shareDiffHunk",
     "onCommand:cheeseim.shareLog"
   ],
   "contributes": {
@@ -125,6 +126,11 @@
         "command": "cheeseim.shareCommit",
         "title": "CheeseIM: 分享提交摘要",
         "icon": "$(git-commit)"
+      },
+      {
+        "command": "cheeseim.shareDiffHunk",
+        "title": "CheeseIM: 分享 Diff 改动块",
+        "icon": "$(diff)"
       },
       {
         "command": "cheeseim.shareLog",
@@ -228,6 +234,9 @@
           "command": "cheeseim.shareCommit"
         },
         {
+          "command": "cheeseim.shareDiffHunk"
+        },
+        {
           "command": "cheeseim.shareLog"
         }
       ]
@@ -249,9 +258,9 @@
         },
         "cheeseim.devServerApiSecret": {
           "type": "string",
-          "default": "cheeseim-dev-server-secret-change-in-production-32bytes",
+          "default": "",
           "scope": "application",
-          "description": "测试阶段手机号模拟登录使用的 S2S 密钥（与 CheeseWeb 默认一致，生产环境应关闭/使用 Token 登录）。"
+          "description": "仅用于本地 standalone 联调环境的手机号模拟登录 S2S 密钥；默认留空，禁止在生产环境配置或打包。生产环境请使用 IM Token 登录。"
         },
         "cheeseim.sendKey": {
           "type": "string",

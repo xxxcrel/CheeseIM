@@ -9,7 +9,9 @@ import {
   DEFAULT_MAX_MESSAGE_BYTES,
   encodeCodeShare,
   encodeCommitShare,
+  encodeDiffShare,
   encodeLogShare,
+  type DiffSource,
   type TextRange,
 } from "../shared/shareFormat";
 import {
@@ -86,7 +88,7 @@ export function isSensitiveFilePath(relPath: string): boolean {
 
 interface PendingPreview {
   previewId: string;
-  kind: "code" | "commit" | "log";
+  kind: "code" | "commit" | "diff" | "log";
   epoch: number;
   generation: number;
   targetConversationId: string;
@@ -798,6 +800,237 @@ export class ShareController implements ShareService {
       maxBytes,
       badge: `提交 ${commit.shortHash}`,
       repoKey: activeCtx.repoKey,
+      consuming: false,
+      consumed: false,
+      invalidated: false,
+    };
+
+    await this.confirmAndSendPreview(preview);
+  }
+
+  async shareDiffHunkCommand(preferredConversationId?: string): Promise<void> {
+    if (!vscode.workspace.isTrusted) {
+      void vscode.window.showErrorMessage(
+        "当前工作区未受信任，已禁用 Diff 分享。",
+      );
+      return;
+    }
+    if (!this.ensureSignedInAndConnected()) {
+      return;
+    }
+    if (!this.git.isGitAvailable() || typeof this.git.extractDiffHunks !== "function") {
+      void vscode.window.showErrorMessage("Git 扩展不可用，无法提取 Diff 改动块。");
+      return;
+    }
+
+    const activeCtx = await this.projects.getActiveContext();
+    if (!activeCtx) {
+      void vscode.window.showWarningMessage("当前未检测到可用的本地 Git 仓库。");
+      return;
+    }
+
+    let relPath: string | undefined;
+    let cursorLine1: number | undefined;
+    const editor = vscode.window.activeTextEditor;
+    if (editor && !editor.document.isUntitled && editor.document.uri.scheme === "file") {
+      const safe = resolveSafeWorkspaceFile(
+        editor.document.uri,
+        vscode.workspace.workspaceFolders,
+        activeCtx.repoRootPath,
+      );
+      if (safe.ok) {
+        relPath = safe.relativePath;
+        cursorLine1 = editor.selection.active.line + 1;
+      }
+    }
+
+    if (!relPath && typeof this.git.listChangedFiles === "function") {
+      const changed = await this.git.listChangedFiles(activeCtx.repoRootPath);
+      if (changed.length === 0) {
+        void vscode.window.showInformationMessage("当前仓库暂无工作树或暂存区改动文件。");
+        return;
+      }
+      const pickedFile = await vscode.window.showQuickPick(
+        changed.map((f) => ({
+          label: path.basename(f.relativePath),
+          description: f.relativePath,
+          detail: [
+            f.staged ? "暂存区" : "",
+            f.unstaged ? "工作树" : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          file: f,
+        })),
+        { title: "选择要分享 Diff 的文件" },
+      );
+      if (!pickedFile) {
+        return;
+      }
+      relPath = pickedFile.file.relativePath;
+    }
+
+    if (!relPath) {
+      void vscode.window.showWarningMessage("请先打开一个仓库内文件或确保存在改动文件。");
+      return;
+    }
+
+    if (isSensitiveFilePath(relPath)) {
+      void vscode.window.showErrorMessage("检测到敏感配置文件，已禁止分享 Diff。");
+      return;
+    }
+
+    const sourcePick = await vscode.window.showQuickPick(
+      [
+        { label: "工作树改动", description: "git diff", source: "working" as DiffSource },
+        { label: "暂存区改动", description: "git diff --cached", source: "staged" as DiffSource },
+        { label: "对比两个提交", description: "git diff <base> <head>", source: "commits" as DiffSource },
+      ],
+      { title: `选择 Diff 来源：${relPath}` },
+    );
+    if (!sourcePick) {
+      return;
+    }
+
+    let commitPair: { baseRev: string; headRev: string } | undefined;
+    if (sourcePick.source === "commits") {
+      const commits = await this.git.listRecentCommits(activeCtx.repoRootPath, 20);
+      if (commits.length < 2) {
+        void vscode.window.showWarningMessage("仓库提交数量不足 2 个，无法对比两个提交。");
+        return;
+      }
+      const basePick = await vscode.window.showQuickPick(
+        commits.map((c) => ({
+          label: `$(git-commit) ${c.shortHash} ${c.message.split(/\r?\n/)[0] ?? c.message}`,
+          description: c.authorDate?.toISOString().slice(0, 10),
+          commit: c,
+        })),
+        { title: "选择基准提交 (base)" },
+      );
+      if (!basePick) return;
+      const headPick = await vscode.window.showQuickPick(
+        commits
+          .filter((c) => c.hash !== basePick.commit.hash)
+          .map((c) => ({
+            label: `$(git-commit) ${c.shortHash} ${c.message.split(/\r?\n/)[0] ?? c.message}`,
+            description: c.authorDate?.toISOString().slice(0, 10),
+            commit: c,
+          })),
+        { title: "选择目标提交 (head)" },
+      );
+      if (!headPick) return;
+      commitPair = { baseRev: basePick.commit.hash, headRev: headPick.commit.hash };
+    }
+
+    const extracted = await this.git.extractDiffHunks(
+      activeCtx.repoRootPath,
+      relPath,
+      sourcePick.source,
+      commitPair,
+    );
+    if (!extracted.ok) {
+      void vscode.window.showWarningMessage(extracted.message);
+      return;
+    }
+
+    let selectedHunk = extracted.hunks[0];
+    if (extracted.hunks.length > 1) {
+      const cursorHunkIdx =
+        cursorLine1 !== undefined
+          ? extracted.hunks.findIndex(
+              (h) =>
+                cursorLine1! >= h.newStart &&
+                cursorLine1! <= h.newStart + Math.max(0, h.newLines - 1),
+            )
+          : -1;
+      const ordered =
+        cursorHunkIdx > 0
+          ? [
+              extracted.hunks[cursorHunkIdx],
+              ...extracted.hunks.filter((_, idx) => idx !== cursorHunkIdx),
+            ]
+          : extracted.hunks;
+      const pickedHunk = await vscode.window.showQuickPick(
+        ordered.map((h, idx) => ({
+          label: idx === 0 && cursorHunkIdx >= 0 ? `$(target) ${h.header}` : h.header,
+          description: h.summary,
+          hunk: h,
+        })),
+        { title: `选择单个改动块（共 ${extracted.hunks.length} 个 Hunk）` },
+      );
+      if (!pickedHunk) return;
+      selectedHunk = pickedHunk.hunk;
+    }
+
+    const sensitiveHits = detectSensitiveCodeContent(selectedHunk.body);
+    if (sensitiveHits.length > 0) {
+      const labels = sensitiveHits.map((h) => h.label).join("、");
+      void vscode.window.showErrorMessage(
+        `Diff 内容包含敏感信息（${labels}），已禁止发送。`,
+      );
+      return;
+    }
+
+    let includeRepoId = !activeCtx.isLocalOnly;
+    if (!activeCtx.isLocalOnly) {
+      const coordPick = await vscode.window.showQuickPick(
+        [
+          { label: "附带仓库标识", description: activeCtx.repoKey, include: true },
+          { label: "隐藏仓库标识", description: "仅分享相对路径与 Diff 块", include: false },
+        ],
+        { title: "选择 Diff 元数据选项" },
+      );
+      if (!coordPick) return;
+      includeRepoId = coordPick.include;
+    }
+
+    const target = await this.pickTargetConversation(preferredConversationId);
+    if (!target) {
+      return;
+    }
+
+    const maxBytes = getEffectiveMaxBytes();
+    const encoded = encodeDiffShare(
+      {
+        source: sourcePick.source,
+        ...(includeRepoId ? { repo: activeCtx.repoKey } : {}),
+        oldPath: extracted.oldPath,
+        newPath: extracted.newPath,
+        ...(extracted.baseRev ? { baseRev: extracted.baseRev } : {}),
+        ...(extracted.headRev ? { headRev: extracted.headRev } : {}),
+        oldStart: selectedHunk.oldStart,
+        oldLines: selectedHunk.oldLines,
+        newStart: selectedHunk.newStart,
+        newLines: selectedHunk.newLines,
+        body: selectedHunk.body,
+      },
+      maxBytes,
+    );
+    if (!encoded.ok) {
+      void vscode.window.showErrorMessage(encoded.message);
+      return;
+    }
+
+    const sourceBadge =
+      sourcePick.source === "commits"
+        ? "Diff 提交对比"
+        : sourcePick.source === "staged"
+          ? "Diff 暂存区"
+          : "Diff 工作树";
+    const preview: PendingPreview = {
+      previewId: crypto.randomUUID(),
+      kind: "diff",
+      epoch: this.session.getEpoch(),
+      generation: 1,
+      targetConversationId: target.conversationId,
+      targetKind: target.kind,
+      targetName: target.name,
+      targetId: target.targetId,
+      finalText: encoded.text,
+      byteLength: encoded.byteLength,
+      maxBytes,
+      badge: sourceBadge,
+      repoKey: includeRepoId ? activeCtx.repoKey : undefined,
       consuming: false,
       consumed: false,
       invalidated: false,

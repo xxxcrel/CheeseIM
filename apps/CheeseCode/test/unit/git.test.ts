@@ -92,6 +92,7 @@ import {
   extractHalfOpenRange,
   findAllExactOccurrences,
   parseDiffTreeNameStatus,
+  parseUnifiedDiffHunks,
   resolveSafeWorkspaceFile,
 } from "../../src/host/git";
 import { isSensitiveFilePath } from "../../src/host/share";
@@ -229,6 +230,47 @@ describe("extractHalfOpenRange and findAllExactOccurrences", () => {
       { startLine: 3, startCol: 1, endLine: 3, endCol: 5 },
     ]);
     expect(findAllExactOccurrences(content, "return 1;")).toHaveLength(2);
+  });
+});
+
+describe("parseUnifiedDiffHunks", () => {
+  it("parses multiple unified diff hunks and captures first change summary", () => {
+    const raw = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,3 +1,4 @@",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 20;",
+      "+const c = 3;",
+      " export { a, b };",
+      "@@ -20 +21,2 @@ export function helper()",
+      "-return 0;",
+      "+return 1;",
+      "+// done",
+      "\\ No newline at end of file",
+    ].join("\n");
+
+    const hunks = parseUnifiedDiffHunks(raw);
+    expect(hunks).toHaveLength(2);
+    expect(hunks[0]).toMatchObject({
+      oldStart: 1,
+      oldLines: 3,
+      newStart: 1,
+      newLines: 4,
+      header: "@@ -1,3 +1,4 @@",
+      summary: "-const b = 2;",
+    });
+    expect(hunks[1]).toMatchObject({
+      oldStart: 20,
+      oldLines: 1,
+      newStart: 21,
+      newLines: 2,
+      header: "@@ -20,1 +21,2 @@",
+      summary: "-return 0;",
+    });
   });
 });
 

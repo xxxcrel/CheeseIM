@@ -778,6 +778,8 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
   it("phone dev login: syncs user, issues token with persistent vscode deviceId, remembers lastPhone, confirms WS AUTH", async () => {
     const h = harness.current!;
     const ctx = h.createExtensionContext();
+    const configuredSecret = "test-dev-server-secret-configured-in-settings";
+    h.setConfig("cheeseim.devServerApiSecret", configuredSecret);
     const phone = "13800001234";
     const issuedToken = makeFakeJwt(phone);
     const expireAt = Date.now() + 3600_000;
@@ -826,9 +828,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     expect(fetchCalls.length).toBe(2);
     expect(fetchCalls[0].url).toBe(`${ENDPOINTS.apiBaseUrl}/api/server/users/sync`);
     expect(fetchCalls[1].url).toBe(`${ENDPOINTS.apiBaseUrl}/api/server/tokens`);
-    expect(fetchCalls[1].headers["X-IM-Server-Secret"]).toBe(
-      "cheeseim-dev-server-secret-change-in-production-32bytes",
-    );
+    expect(fetchCalls[1].headers["X-IM-Server-Secret"]).toBe(configuredSecret);
 
     const deviceId = ctx.globalState.get<string>("cheeseim.deviceId.v1");
     expect(deviceId).toMatch(/^vscode-[0-9a-f]{8}$/);
@@ -846,6 +846,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
   it("phone dev login: error 1009 mentions cheeseim.devServerApiSecret and preserves existing credentials", async () => {
     const h = harness.current!;
     const ctx = h.createExtensionContext();
+    h.setConfig("cheeseim.devServerApiSecret", "test-dev-server-secret-wrong");
     const existingToken = makeFakeJwt("existing-user");
     const existingKey = buildTokenSecretKey(ENDPOINTS, "existing-user");
     await ctx.secrets.store(existingKey, existingToken);
@@ -879,6 +880,46 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     expect(ok).toBe(false);
     expect(h.vscodeModule.window.showErrorMessage).toHaveBeenCalledWith(
       expect.stringContaining("cheeseim.devServerApiSecret"),
+    );
+    expect(h.getSecretStore().get(existingKey)).toBe(existingToken);
+
+    await session.dispose();
+  });
+
+  it("phone dev login: missing cheeseim.devServerApiSecret fails locally without calling fetch and preserves credentials", async () => {
+    const h = harness.current!;
+    const ctx = h.createExtensionContext();
+    const existingToken = makeFakeJwt("existing-user");
+    const existingKey = buildTokenSecretKey(ENDPOINTS, "existing-user");
+    await ctx.secrets.store(existingKey, existingToken);
+    await ctx.globalState.update("cheeseim.activeAccountRef", {
+      ...ENDPOINTS,
+      userId: "existing-user",
+    });
+    const mockFetch = vi.fn();
+
+    h.vscodeModule.window.showQuickPick.mockResolvedValueOnce({
+      label: "手机号登录（测试模式）",
+      mode: "phone",
+    });
+    h.vscodeModule.window.showInputBox
+      .mockResolvedValueOnce("13900005678")
+      .mockResolvedValueOnce("005678");
+
+    const { factory } = createFakeEngineFactory();
+    const session = new SessionController(ctx as any, {
+      engineFactory: factory,
+      fetch: mockFetch as any,
+    });
+    const ok = await session.signInInteractive();
+
+    expect(ok).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(h.vscodeModule.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("cheeseim.devServerApiSecret"),
+    );
+    expect(h.vscodeModule.window.showErrorMessage).toHaveBeenCalledWith(
+      expect.stringContaining("Token"),
     );
     expect(h.getSecretStore().get(existingKey)).toBe(existingToken);
 

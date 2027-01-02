@@ -167,11 +167,49 @@ export interface CommitSummaryItem {
   authorDate?: Date;
 }
 
+export interface DiffHunkItem {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  header: string;
+  body: string;
+  summary: string;
+}
+
+export interface ExtractedDiffResult {
+  ok: true;
+  oldPath: string;
+  newPath: string;
+  baseRev?: string;
+  headRev?: string;
+  hunks: DiffHunkItem[];
+}
+
+export interface ExtractedDiffError {
+  ok: false;
+  reason: "empty" | "binary" | "error";
+  message: string;
+}
+
+export interface ChangedFileItem {
+  relativePath: string;
+  staged: boolean;
+  unstaged: boolean;
+}
+
 export interface GitReadOnlyAdapter {
   isGitAvailable(): boolean;
   getRepositoryForFile(uri: vscode.Uri): Promise<ResolvedRepoFile | null>;
   locateFromMessage(msg: MessageRecord): Promise<void>;
   listRecentCommits(repoRoot: string, maxCount?: number): Promise<CommitSummaryItem[]>;
+  listChangedFiles?(repoRoot: string): Promise<ChangedFileItem[]>;
+  extractDiffHunks?(
+    repoRoot: string,
+    relPath: string,
+    source: "working" | "staged" | "commits",
+    commitPair?: { baseRev: string; headRev: string },
+  ): Promise<ExtractedDiffResult | ExtractedDiffError>;
   dispose(): void;
 }
 
@@ -183,6 +221,7 @@ export interface SharePreviewSink {
 export interface ShareService {
   shareSelectionCommand(): Promise<void>;
   shareCommitCommand(preferredConversationId?: string): Promise<void>;
+  shareDiffHunkCommand?(preferredConversationId?: string): Promise<void>;
   shareLogCommand(preferredConversationId?: string): Promise<void>;
   cancelPreview(previewId: string): void;
   editLogPreview(previewId: string, editedText: string): void;

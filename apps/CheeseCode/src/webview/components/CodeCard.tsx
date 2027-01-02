@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import type { MessageProjection } from "../../shared/events";
-import { parseShareMessage } from "../../shared/shareFormat";
+import { formatDiffHunkHeader, parseShareMessage } from "../../shared/shareFormat";
 import { highlightCode } from "../highlighter";
 
 export interface CodeCardProps {
@@ -12,6 +12,12 @@ const VARIANT_LABELS: Record<"commit" | "snapshot" | "snippet", string> = {
   commit: "提交",
   snapshot: "工作区快照",
   snippet: "仅片段",
+};
+
+const DIFF_SOURCE_LABELS: Record<"working" | "staged" | "commits", string> = {
+  working: "工作树",
+  staged: "暂存区",
+  commits: "提交对比",
 };
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -188,6 +194,86 @@ export const CodeCard: React.FC<CodeCardProps> = ({ message, onLocate }) => {
             onClick={handleLocate}
           >
             查看提交
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (parsed.kind === "diff") {
+    const hunkHeader = formatDiffHunkHeader(
+      parsed.oldStart,
+      parsed.oldLines,
+      parsed.newStart,
+      parsed.newLines,
+    );
+    const pathLabel =
+      parsed.oldPath === parsed.newPath
+        ? parsed.newPath
+        : `${parsed.oldPath} -> ${parsed.newPath}`;
+    const revLabel =
+      parsed.baseRev && parsed.headRev
+        ? `${parsed.baseRev.slice(0, 7)}..${parsed.headRev.slice(0, 7)}`
+        : parsed.baseRev
+          ? parsed.baseRev.slice(0, 7)
+          : null;
+    const diffLines = parsed.body.split("\n");
+
+    return (
+      <div className="share-card diff-card" data-source={parsed.source}>
+        <div className="share-card-header">
+          <div className="share-card-badges">
+            <span className="badge badge-diff">Diff</span>
+            <span className="badge">{DIFF_SOURCE_LABELS[parsed.source]}</span>
+            {revLabel && <span className="badge badge-rev">{revLabel}</span>}
+          </div>
+          <div className="share-card-meta">
+            {parsed.repo && (
+              <>
+                <span className="share-card-repo" title={parsed.repo}>
+                  {parsed.repo}
+                </span>
+                <span className="share-card-sep">·</span>
+              </>
+            )}
+            <span className="share-card-path" title={pathLabel}>
+              {pathLabel}
+            </span>
+          </div>
+        </div>
+
+        <pre className="code-card-pre diff-card-pre">
+          <code className="code-card-code">
+            <div className="diff-line diff-hunk-header">{hunkHeader}</div>
+            {diffLines.map((line, idx) => {
+              const cls = line.startsWith("+")
+                ? "diff-line diff-line-add"
+                : line.startsWith("-")
+                  ? "diff-line diff-line-del"
+                  : "diff-line diff-line-ctx";
+              return (
+                <div className={cls} key={idx}>
+                  {line}
+                </div>
+              );
+            })}
+          </code>
+        </pre>
+
+        <div className="share-card-actions">
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            onClick={() => handleCopy("diff", `${hunkHeader}\n${parsed.body}`)}
+          >
+            {copiedKey === "diff" ? "已复制" : "复制 Diff"}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-xs"
+            onClick={handleLocate}
+          >
+            查看对比
           </button>
         </div>
       </div>

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   CODE_END_MARKER,
   DEFAULT_MAX_MESSAGE_BYTES,
+  DIFF_END_MARKER,
   LOG_END_MARKER,
   computeDisplayLineRange,
   encodeCodeShare,
   encodeCommitShare,
+  encodeDiffShare,
   encodeLogShare,
   formatDisplayLines,
   isValidFullCommitHex,
@@ -312,6 +314,134 @@ describe("shareFormat P0 wire format", () => {
           `[CheeseIM Code v1] java · code.example/team/order · ../A.java · L1 · 提交\nrev=${SHA1}\nrange=1:1-1:5\n---\ncode\n${CODE_END_MARKER}`,
         ),
       ).toBeNull();
+    });
+  });
+
+  describe("diff v1 share format", () => {
+    it("round-trips commits diff share and working tree diff share without repo", () => {
+      const commitDiff = encodeDiffShare({
+        source: "commits",
+        repo: "github.com/cheeseim/demo",
+        oldPath: "src/old.ts",
+        newPath: "src/new.ts",
+        baseRev: SHA1,
+        headRev: SHA256,
+        oldStart: 10,
+        oldLines: 3,
+        newStart: 10,
+        newLines: 4,
+        body: " const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;",
+      });
+      expect(commitDiff.ok).toBe(true);
+      if (commitDiff.ok) {
+        expect(parseShareMessage(commitDiff.text)).toEqual({
+          kind: "diff",
+          source: "commits",
+          repo: "github.com/cheeseim/demo",
+          oldPath: "src/old.ts",
+          newPath: "src/new.ts",
+          baseRev: SHA1,
+          headRev: SHA256,
+          oldStart: 10,
+          oldLines: 3,
+          newStart: 10,
+          newLines: 4,
+          body: " const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;",
+        });
+      }
+
+      const workingDiff = encodeDiffShare({
+        source: "working",
+        oldPath: "src/a.ts",
+        newPath: "src/a.ts",
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        body: "-export const x = 1;\n+export const x = 2;",
+      });
+      expect(workingDiff.ok).toBe(true);
+      if (workingDiff.ok) {
+        expect(parseShareMessage(workingDiff.text)).toEqual({
+          kind: "diff",
+          source: "working",
+          oldPath: "src/a.ts",
+          newPath: "src/a.ts",
+          oldStart: 1,
+          oldLines: 2,
+          newStart: 1,
+          newLines: 2,
+          body: "-export const x = 1;\n+export const x = 2;",
+        });
+      }
+    });
+
+    it("rejects unsafe paths, missing commit hashes, invalid body prefix, end marker collision, and oversize diff", () => {
+      expect(
+        encodeDiffShare({
+          source: "working",
+          oldPath: "../secret.env",
+          newPath: "../secret.env",
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          body: "+x",
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        encodeDiffShare({
+          source: "commits",
+          oldPath: "src/a.ts",
+          newPath: "src/a.ts",
+          baseRev: SHA1,
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          body: "+x",
+        }).ok,
+      ).toBe(false);
+
+      expect(
+        encodeDiffShare({
+          source: "working",
+          oldPath: "src/a.ts",
+          newPath: "src/a.ts",
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          body: "invalid line without prefix",
+        }).ok,
+      ).toBe(false);
+
+      const markerRes = encodeDiffShare({
+        source: "working",
+        oldPath: "src/a.ts",
+        newPath: "src/a.ts",
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        body: `+ok\n${DIFF_END_MARKER}`,
+      });
+      expect(markerRes.ok).toBe(false);
+      if (!markerRes.ok) expect(markerRes.code).toBe("AMBIGUOUS_END_MARKER");
+
+      const bigRes = encodeDiffShare({
+        source: "working",
+        oldPath: "src/a.ts",
+        newPath: "src/a.ts",
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        body: "+" + "a".repeat(DEFAULT_MAX_MESSAGE_BYTES),
+      });
+      expect(bigRes.ok).toBe(false);
+      if (!bigRes.ok) expect(bigRes.code).toBe("EXCEEDS_BYTE_LIMIT");
     });
   });
 });

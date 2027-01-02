@@ -10,6 +10,7 @@ export interface SharePreviewPanelProps {
 const KIND_LABELS: Record<SharePreviewProjection["kind"], string> = {
   code: "代码片段预览",
   commit: "提交摘要预览",
+  diff: "Diff 改动块预览",
   log: "脱敏日志预览",
 };
 

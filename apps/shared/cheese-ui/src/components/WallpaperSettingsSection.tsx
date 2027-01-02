@@ -73,8 +73,8 @@ export function WallpaperSettingsSection() {
                     onClick={() => void updatePreferences({ wallpaper: preset.id })}
                     className="group text-left rounded-[10px] p-1.5 cursor-pointer transition-all"
                     style={{
-                      background: active ? "var(--accent-soft)" : "var(--bg-sidebar)",
-                      border: `1.5px solid ${active ? "var(--accent)" : "var(--border-hairline)"}`,
+                      background: active ? "var(--selection-bg)" : "var(--bg-sidebar)",
+                      border: `1.5px solid ${active ? "var(--selection-border)" : "var(--border-hairline)"}`,
                     }}
                   >
                     <div
@@ -87,7 +87,7 @@ export function WallpaperSettingsSection() {
                       {active && (
                         <span
                           className="absolute top-1 right-1 w-4 h-4 rounded-full flex items-center justify-center"
-                          style={{ background: "var(--accent)", color: "#ffffff" }}
+                          style={{ background: "var(--accent)", color: "var(--ink-on-accent)" }}
                         >
                           <Check size={10} strokeWidth={3} />
                         </span>

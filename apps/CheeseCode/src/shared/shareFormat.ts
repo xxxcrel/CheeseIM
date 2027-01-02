@@ -11,8 +11,27 @@ export const CODE_HEADER_PREFIX = "[CheeseIM Code v1] ";
 export const CODE_END_MARKER = "[End CheeseIM Code]";
 export const COMMIT_HEADER_PREFIX = "[CheeseIM Commit v1] ";
 export const COMMIT_END_MARKER = "[End CheeseIM Commit]";
+export const DIFF_HEADER_PREFIX = "[CheeseIM Diff v1] ";
+export const DIFF_END_MARKER = "[End CheeseIM Diff]";
 export const LOG_HEADER_MARKER = "[CheeseIM Log v1]";
 export const LOG_END_MARKER = "[End CheeseIM Log]";
+
+export type DiffSource = "working" | "staged" | "commits";
+
+const DIFF_SOURCE_TAGS: Record<DiffSource, string> = {
+  working: "工作树",
+  staged: "暂存区",
+  commits: "提交对比",
+};
+
+const TAG_TO_DIFF_SOURCE: Record<string, DiffSource> = {
+  working: "working",
+  staged: "staged",
+  commits: "commits",
+  工作树: "working",
+  暂存区: "staged",
+  提交对比: "commits",
+};
 
 const HEADER_SEP = " · ";
 const EN_DASH = "\u2013"; // –
@@ -60,6 +79,20 @@ export interface CommitShareInput {
   repo: string;
   rev: string;
   subject: string;
+}
+
+export interface DiffShareInput {
+  source: DiffSource;
+  repo?: string;
+  oldPath: string;
+  newPath: string;
+  baseRev?: string;
+  headRev?: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  body: string;
 }
 
 export interface LogShareInput {
@@ -115,6 +148,20 @@ export type ParsedShareMessage =
       repo: string;
       rev: string;
       subject: string;
+    }
+  | {
+      kind: "diff";
+      source: DiffSource;
+      repo?: string;
+      oldPath: string;
+      newPath: string;
+      baseRev?: string;
+      headRev?: string;
+      oldStart: number;
+      oldLines: number;
+      newStart: number;
+      newLines: number;
+      body: string;
     }
   | {
       kind: "log";
@@ -388,6 +435,149 @@ export function encodeCommitShare(
   return finalizeEncoded(text, maxBytes);
 }
 
+function isNonNegativeSafeInt(n: number): boolean {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+}
+
+export function formatDiffHunkHeader(
+  oldStart: number,
+  oldLines: number,
+  newStart: number,
+  newLines: number,
+): string {
+  return `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`;
+}
+
+function isValidDiffBody(body: string): boolean {
+  if (typeof body !== "string" || body.length === 0) {
+    return false;
+  }
+  const lines = body.split("\n");
+  for (const line of lines) {
+    if (line === DIFF_END_MARKER) {
+      return false;
+    }
+    if (line.length === 0) {
+      // Allow trailing/blank context line only as empty line? Unified diff context lines start with ' ', '+', '-'.
+      return false;
+    }
+    const prefix = line.charCodeAt(0);
+    // '+' (43), '-' (45), ' ' (32)
+    if (prefix !== 43 && prefix !== 45 && prefix !== 32) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 编码单文件单 Hunk 的 Diff 分享纯文本消息，保留跨端可读性。
+ */
+export function encodeDiffShare(
+  input: DiffShareInput,
+  maxBytes: number = DEFAULT_MAX_MESSAGE_BYTES,
+): EncodeResult {
+  if (!(input.source in DIFF_SOURCE_TAGS)) {
+    return { ok: false, code: "INVALID_INPUT", message: "Diff 来源不合法" };
+  }
+  if (!validateRelativeRepoPath(input.oldPath) || !validateRelativeRepoPath(input.newPath)) {
+    return { ok: false, code: "INVALID_INPUT", message: "Diff 文件路径不合法" };
+  }
+  if (input.repo !== undefined) {
+    if (
+      typeof input.repo !== "string" ||
+      input.repo.trim().length === 0 ||
+      hasHeaderHazard(input.repo)
+    ) {
+      return { ok: false, code: "INVALID_INPUT", message: "仓库标识不合法" };
+    }
+  }
+  if (hasHeaderHazard(input.oldPath) || hasHeaderHazard(input.newPath)) {
+    return { ok: false, code: "INVALID_INPUT", message: "Diff 文件路径包含非法分隔符" };
+  }
+  if (input.source === "commits") {
+    if (!input.baseRev || !isValidFullCommitHex(input.baseRev)) {
+      return { ok: false, code: "INVALID_INPUT", message: "对比提交缺少有效的 baseRev 哈希" };
+    }
+    if (!input.headRev || !isValidFullCommitHex(input.headRev)) {
+      return { ok: false, code: "INVALID_INPUT", message: "对比提交缺少有效的 headRev 哈希" };
+    }
+  } else {
+    if (input.baseRev !== undefined && !isValidFullCommitHex(input.baseRev)) {
+      return { ok: false, code: "INVALID_INPUT", message: "baseRev 必须为完整的十六进制哈希" };
+    }
+    if (input.headRev !== undefined && !isValidFullCommitHex(input.headRev)) {
+      return { ok: false, code: "INVALID_INPUT", message: "headRev 必须为完整的十六进制哈希" };
+    }
+  }
+  if (
+    !isNonNegativeSafeInt(input.oldStart) ||
+    !isNonNegativeSafeInt(input.oldLines) ||
+    !isNonNegativeSafeInt(input.newStart) ||
+    !isNonNegativeSafeInt(input.newLines)
+  ) {
+    return { ok: false, code: "INVALID_INPUT", message: "Diff hunk 行号范围不合法" };
+  }
+
+  const normalizedBody = normalizeToLf(input.body);
+  if (hasStandaloneLine(normalizedBody, DIFF_END_MARKER)) {
+    return {
+      ok: false,
+      code: "AMBIGUOUS_END_MARKER",
+      message: `Diff 正文包含独立结束标记行 "${DIFF_END_MARKER}"，存在歧义`,
+    };
+  }
+  if (!isValidDiffBody(normalizedBody)) {
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      message: "Diff hunk 正文必须为非空统一 diff 行（+ / - / 空格前缀）",
+    };
+  }
+
+  const pathLabel =
+    input.oldPath === input.newPath
+      ? input.newPath
+      : `${input.oldPath} -> ${input.newPath}`;
+  const headerParts = [DIFF_SOURCE_TAGS[input.source]];
+  if (input.repo) {
+    headerParts.push(input.repo);
+  }
+  headerParts.push(pathLabel);
+
+  const metaLines: string[] = [
+    `source=${input.source}`,
+    `oldPath=${input.oldPath}`,
+    `newPath=${input.newPath}`,
+  ];
+  if (input.repo) {
+    metaLines.push(`repo=${input.repo}`);
+  }
+  if (input.baseRev) {
+    metaLines.push(`baseRev=${input.baseRev}`);
+  }
+  if (input.headRev) {
+    metaLines.push(`headRev=${input.headRev}`);
+  }
+  metaLines.push(
+    `hunk=${formatDiffHunkHeader(
+      input.oldStart,
+      input.oldLines,
+      input.newStart,
+      input.newLines,
+    )}`,
+  );
+
+  const text =
+    `${DIFF_HEADER_PREFIX}${headerParts.join(HEADER_SEP)}\n` +
+    `${metaLines.join("\n")}\n` +
+    `---\n` +
+    `${normalizedBody}\n` +
+    `${DIFF_END_MARKER}`;
+
+  return finalizeEncoded(text, maxBytes);
+}
+
 export function encodeLogShare(
   input: LogShareInput,
   maxBytes: number = DEFAULT_MAX_MESSAGE_BYTES,
@@ -628,6 +818,121 @@ function parseLogShare(rawText: string): ParsedShareMessage | null {
   };
 }
 
+function parseDiffShare(rawText: string): ParsedShareMessage | null {
+  const endSuffix = `\n${DIFF_END_MARKER}`;
+  if (!rawText.endsWith(endSuffix)) {
+    return null;
+  }
+  const firstNl = rawText.indexOf("\n");
+  if (firstNl < 0) {
+    return null;
+  }
+  const headerLine = rawText.slice(DIFF_HEADER_PREFIX.length, firstNl);
+  if (headerLine.trim().length === 0 || headerLine.includes("\r")) {
+    return null;
+  }
+
+  const afterHeader = rawText.slice(firstNl + 1, rawText.length - endSuffix.length);
+  const sepToken = "\n---\n";
+  const sepIdx = afterHeader.indexOf(sepToken);
+  if (sepIdx < 0) {
+    return null;
+  }
+  const metaText = afterHeader.slice(0, sepIdx);
+  const body = afterHeader.slice(sepIdx + sepToken.length);
+  if (!isValidDiffBody(body)) {
+    return null;
+  }
+
+  let source: DiffSource | undefined;
+  let oldPath: string | undefined;
+  let newPath: string | undefined;
+  let repo: string | undefined;
+  let baseRev: string | undefined;
+  let headRev: string | undefined;
+  let hunkSpec: string | undefined;
+
+  for (const line of metaText.split("\n")) {
+    if (line.includes("\r")) return null;
+    if (line.startsWith("source=")) {
+      if (source !== undefined) return null;
+      const mapped = TAG_TO_DIFF_SOURCE[line.slice(7)];
+      if (!mapped) return null;
+      source = mapped;
+    } else if (line.startsWith("oldPath=")) {
+      if (oldPath !== undefined) return null;
+      oldPath = line.slice(8);
+    } else if (line.startsWith("newPath=")) {
+      if (newPath !== undefined) return null;
+      newPath = line.slice(8);
+    } else if (line.startsWith("repo=")) {
+      if (repo !== undefined) return null;
+      repo = line.slice(5);
+    } else if (line.startsWith("baseRev=")) {
+      if (baseRev !== undefined) return null;
+      baseRev = line.slice(8);
+    } else if (line.startsWith("headRev=")) {
+      if (headRev !== undefined) return null;
+      headRev = line.slice(8);
+    } else if (line.startsWith("hunk=")) {
+      if (hunkSpec !== undefined) return null;
+      hunkSpec = line.slice(5);
+    } else {
+      return null;
+    }
+  }
+
+  if (!source || !oldPath || !newPath || !hunkSpec) {
+    return null;
+  }
+  if (!validateRelativeRepoPath(oldPath) || !validateRelativeRepoPath(newPath)) {
+    return null;
+  }
+  if (repo !== undefined && (repo.trim().length === 0 || hasHeaderHazard(repo))) {
+    return null;
+  }
+  if (source === "commits") {
+    if (!baseRev || !isValidFullCommitHex(baseRev) || !headRev || !isValidFullCommitHex(headRev)) {
+      return null;
+    }
+  } else {
+    if (baseRev !== undefined && !isValidFullCommitHex(baseRev)) return null;
+    if (headRev !== undefined && !isValidFullCommitHex(headRev)) return null;
+  }
+
+  const hunkMatch = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(hunkSpec);
+  if (!hunkMatch) {
+    return null;
+  }
+  const oldStart = Number(hunkMatch[1]);
+  const oldLines = hunkMatch[2] !== undefined ? Number(hunkMatch[2]) : 1;
+  const newStart = Number(hunkMatch[3]);
+  const newLines = hunkMatch[4] !== undefined ? Number(hunkMatch[4]) : 1;
+  if (
+    !isNonNegativeSafeInt(oldStart) ||
+    !isNonNegativeSafeInt(oldLines) ||
+    !isNonNegativeSafeInt(newStart) ||
+    !isNonNegativeSafeInt(newLines)
+  ) {
+    return null;
+  }
+
+  return {
+    kind: "diff",
+    source,
+    ...(repo !== undefined ? { repo } : {}),
+    oldPath,
+    newPath,
+    ...(baseRev !== undefined ? { baseRev } : {}),
+    ...(headRev !== undefined ? { headRev } : {}),
+    oldStart,
+    oldLines,
+    newStart,
+    newLines,
+    body,
+  };
+}
+
 export function parseShareMessage(rawText: string): ParsedShareMessage | null {
   if (typeof rawText !== "string") {
     return null;
@@ -637,6 +942,9 @@ export function parseShareMessage(rawText: string): ParsedShareMessage | null {
   }
   if (rawText.startsWith(COMMIT_HEADER_PREFIX)) {
     return parseCommitShare(rawText);
+  }
+  if (rawText.startsWith(DIFF_HEADER_PREFIX)) {
+    return parseDiffShare(rawText);
   }
   if (rawText.startsWith(`${LOG_HEADER_MARKER}\n`)) {
     return parseLogShare(rawText);

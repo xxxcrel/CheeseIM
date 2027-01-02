@@ -226,7 +226,7 @@ export function ContactsPane() {
               {pendingIncomingCount > 0 && (
                 <span
                   className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums"
-                  style={{ background: "var(--accent)", color: "var(--ink-on-accent)" }}
+                  style={{ background: "var(--unread-badge-bg)", color: "var(--unread-badge-ink)" }}
                 >
                   {pendingIncomingCount}
                 </span>

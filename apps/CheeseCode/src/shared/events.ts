@@ -92,6 +92,7 @@ export type UiActionKind =
   | "createGroup"
   | "sendAttachment"
   | "shareCommit"
+  | "shareDiff"
   | "shareLog"
   | "clearFilters";
 
@@ -267,7 +268,7 @@ export interface RedactionSummaryItem {
 
 export interface SharePreviewProjection {
   previewId: string;
-  kind: "code" | "commit" | "log";
+  kind: "code" | "commit" | "diff" | "log";
   targetConversationId: string;
   targetKind: "direct" | "group";
   targetName: string;
@@ -573,6 +574,7 @@ const UI_ACTIONS: ReadonlySet<string> = new Set<UiActionKind>([
   "createGroup",
   "sendAttachment",
   "shareCommit",
+  "shareDiff",
   "shareLog",
   "clearFilters",
 ]);
@@ -618,7 +620,7 @@ const GROUP_MEMBER_ACTIONS: ReadonlySet<string> = new Set<GroupMemberActionKind>
 
 const RECEIVE_OPTS: ReadonlySet<number> = new Set([0, 1, 2]);
 
-const SHARE_KINDS: ReadonlySet<string> = new Set(["code", "commit", "log"]);
+const SHARE_KINDS: ReadonlySet<string> = new Set(["code", "commit", "diff", "log"]);
 const CONVERSATION_KINDS: ReadonlySet<string> = new Set(["direct", "group"]);
 
 const WEBVIEW_ENVELOPE_KEYS = new Set([

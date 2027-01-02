@@ -169,9 +169,9 @@ export function ConversationList() {
                   style={
                     !isMuted && !active
                       ? {
-                          background: "var(--accent)",
+                          background: "var(--unread-badge-bg)",
                           borderColor: "transparent",
-                          color: "var(--ink-on-accent)",
+                          color: "var(--unread-badge-ink)",
                         }
                       : undefined
                   }

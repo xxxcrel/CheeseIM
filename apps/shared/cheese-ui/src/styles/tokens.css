@@ -4,10 +4,10 @@
   /* 表面阶梯：Warm Alabaster 统一浅色工作台 */
   --bg-rail: #eef0f4;
   --rail-ink: #64748b;
-  --rail-ink-active: #111827;
+  --rail-ink-active: #b45309;
   --rail-hover: rgba(15, 23, 42, 0.055);
-  --rail-active: #ffffff;
-  --rail-active-border: #d5dae3;
+  --rail-active: rgba(245, 184, 0, 0.16);
+  --rail-active-border: rgba(180, 83, 9, 0.36);
   --rail-border: #e3e6ec;
   --bg-sidebar: #f5f6f8;
   --bg-canvas: #ffffff;
@@ -33,18 +33,18 @@
   --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
   --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.34);
 
-  /* 统一按钮语义体系（浅色：纯白浮层 + 1px 描边 + 语义强调色） */
-  --btn-primary-bg: #f5b800;
-  --btn-primary-bg-hover: #e5ac00;
-  --btn-primary-bg-active: #ca8a04;
-  --btn-primary-border: rgba(180, 83, 9, 0.35);
-  --btn-primary-ink: #181404;
+  /* 统一按钮语义体系（浅色：半透明芝士琥珀 + 1px 琥珀描边，与选中态与发送气泡同源） */
+  --btn-primary-bg: rgba(245, 184, 0, 0.20);
+  --btn-primary-bg-hover: rgba(245, 184, 0, 0.30);
+  --btn-primary-bg-active: rgba(245, 184, 0, 0.38);
+  --btn-primary-border: rgba(180, 83, 9, 0.40);
+  --btn-primary-ink: #92400e;
   --btn-primary-shadow:
-    0 1px 2px rgba(180, 83, 9, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34);
-  --btn-primary-disabled-bg: rgba(245, 184, 0, 0.14);
-  --btn-primary-disabled-border: rgba(180, 83, 9, 0.2);
-  --btn-primary-disabled-ink: rgba(120, 53, 15, 0.52);
+    0 1px 2px rgba(180, 83, 9, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --btn-primary-disabled-bg: rgba(245, 184, 0, 0.07);
+  --btn-primary-disabled-border: rgba(180, 83, 9, 0.16);
+  --btn-primary-disabled-ink: rgba(146, 64, 14, 0.40);
 
   --btn-secondary-bg: #ffffff;
   --btn-secondary-bg-hover: #f8fafc;
@@ -83,6 +83,8 @@
 
   /* 语义状态色 */
   --status-read: #b45309;
+  --unread-badge-bg: #dc2626;
+  --unread-badge-ink: #ffffff;
   --status-ok: #15803d;
   --status-ok-bg: #ecfdf3;
   --status-warn: #b45309;
@@ -110,10 +112,10 @@
   /* 碳黑琥珀暗色体系（Obsidian Amber） */
   --bg-rail: #070709;
   --rail-ink: #7e808d;
-  --rail-ink-active: #f4f4f6;
+  --rail-ink-active: #fde047;
   --rail-hover: rgba(255, 255, 255, 0.055);
-  --rail-active: #16161d;
-  --rail-active-border: rgba(255, 255, 255, 0.12);
+  --rail-active: rgba(245, 184, 0, 0.14);
+  --rail-active-border: rgba(245, 184, 0, 0.42);
   --rail-border: rgba(255, 255, 255, 0.065);
   --bg-sidebar: #0a0a0d;
   --bg-canvas: #0c0c10;
@@ -139,19 +141,18 @@
   --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --btn-primary-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.28);
 
-  /* 统一按钮语义体系（暗色：碳黑浮层 + 1px 锐利描边 + Cheese Amber 主操作） */
-  --btn-primary-bg: #f5b800;
-  --btn-primary-bg-hover: #ffc71f;
-  --btn-primary-bg-active: #dfa700;
-  --btn-primary-border: rgba(254, 240, 138, 0.42);
-  --btn-primary-ink: #181404;
+  /* 统一按钮语义体系（暗色：半透明芝士琥珀 + 1px 琥珀描边，无刺眼实心高光） */
+  --btn-primary-bg: rgba(245, 184, 0, 0.16);
+  --btn-primary-bg-hover: rgba(245, 184, 0, 0.26);
+  --btn-primary-bg-active: rgba(245, 184, 0, 0.34);
+  --btn-primary-border: rgba(245, 184, 0, 0.48);
+  --btn-primary-ink: #fde047;
   --btn-primary-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.55),
-    0 0 16px -4px rgba(245, 184, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  --btn-primary-disabled-bg: rgba(245, 184, 0, 0.14);
-  --btn-primary-disabled-border: rgba(245, 184, 0, 0.26);
-  --btn-primary-disabled-ink: rgba(253, 224, 71, 0.52);
+    0 1px 2px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(254, 240, 138, 0.16);
+  --btn-primary-disabled-bg: rgba(245, 184, 0, 0.06);
+  --btn-primary-disabled-border: rgba(245, 184, 0, 0.16);
+  --btn-primary-disabled-ink: rgba(253, 224, 71, 0.38);
 
   --btn-secondary-bg: #16171f;
   --btn-secondary-bg-hover: #1e202b;
@@ -190,6 +191,8 @@
 
   /* 语义状态色 */
   --status-read: #f5b800;
+  --unread-badge-bg: #ef4444;
+  --unread-badge-ink: #ffffff;
   --status-ok: #34d399;
   --status-ok-bg: rgba(52, 211, 153, 0.14);
   --status-warn: #fbbf24;

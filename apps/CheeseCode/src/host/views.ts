@@ -76,6 +76,7 @@ export interface ViewsControllerDeps {
   outputChannel: vscode.OutputChannel;
   onManageProjectGroups: () => Promise<void>;
   onShareCommit: (preferredConversationId?: string) => Promise<void>;
+  onShareDiff?: (preferredConversationId?: string) => Promise<void>;
   onShareLog: (preferredConversationId?: string) => Promise<void>;
 }
 
@@ -2235,6 +2236,13 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       case "shareCommit":
         await this.deps.onShareCommit(state.conversationId ?? undefined);
+        return;
+      case "shareDiff":
+        if (this.deps.onShareDiff) {
+          await this.deps.onShareDiff(state.conversationId ?? undefined);
+        } else if (typeof this.deps.share.shareDiffHunkCommand === "function") {
+          await this.deps.share.shareDiffHunkCommand(state.conversationId ?? undefined);
+        }
         return;
       case "shareLog":
         await this.deps.onShareLog(state.conversationId ?? undefined);

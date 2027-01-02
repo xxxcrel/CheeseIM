@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import type { MessageRecord } from "@cheeseim/sdk";
 import type { API, Commit, GitExtension, Repository } from "../types/vscode-git";
 import {
+  formatDiffHunkHeader,
   isValidFullCommitHex,
   normalizeToLf,
   parseShareMessage,
@@ -15,7 +16,11 @@ import {
 } from "../shared/shareFormat";
 import { canonicalizeGitRemoteUrl } from "./projects";
 import type {
+  ChangedFileItem,
   CommitSummaryItem,
+  DiffHunkItem,
+  ExtractedDiffError,
+  ExtractedDiffResult,
   GitReadOnlyAdapter,
   ResolvedRepoFile,
 } from "./contracts";
@@ -66,6 +71,81 @@ export function parseDiffTreeNameStatus(stdout: string): CommitChangedFile[] {
     }
   }
   return results;
+}
+
+/**
+ * 解析统一 Diff 文本为单文件 Hunk 列表。
+ */
+export function parseUnifiedDiffHunks(diffStdout: string): DiffHunkItem[] {
+  const hunks: DiffHunkItem[] = [];
+  const lines = normalizeToLf(diffStdout).split("\n");
+  let current: {
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    header: string;
+    bodyLines: string[];
+    summary: string;
+  } | null = null;
+
+  const flush = () => {
+    if (!current || current.bodyLines.length === 0) {
+      current = null;
+      return;
+    }
+    hunks.push({
+      oldStart: current.oldStart,
+      oldLines: current.oldLines,
+      newStart: current.newStart,
+      newLines: current.newLines,
+      header: current.header,
+      body: current.bodyLines.join("\n"),
+      summary: current.summary || current.header,
+    });
+    current = null;
+  };
+
+  for (const line of lines) {
+    const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (match) {
+      flush();
+      const oldStart = Number(match[1]);
+      const oldLines = match[2] !== undefined ? Number(match[2]) : 1;
+      const newStart = Number(match[3]);
+      const newLines = match[4] !== undefined ? Number(match[4]) : 1;
+      current = {
+        oldStart,
+        oldLines,
+        newStart,
+        newLines,
+        header: formatDiffHunkHeader(oldStart, oldLines, newStart, newLines),
+        bodyLines: [],
+        summary: "",
+      };
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith("diff --git ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+      flush();
+      continue;
+    }
+    if (line.startsWith("\\ ")) {
+      continue;
+    }
+    if (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ")) {
+      current.bodyLines.push(line);
+      if (!current.summary && (line.startsWith("+") || line.startsWith("-"))) {
+        current.summary = line.slice(0, 80);
+      }
+    }
+  }
+  flush();
+  return hunks;
+}
+
+function isBinaryDiffOutput(stdout: string): boolean {
+  return /^Binary files .* differ$/m.test(stdout) || /^GIT binary patch$/m.test(stdout);
 }
 
 function formatFallbackCommitShow(commit: Commit, note?: string): string {
@@ -544,6 +624,151 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
       message: c.message,
       authorDate: c.authorDate,
     }));
+  }
+
+  async listChangedFiles(repoRoot: string): Promise<ChangedFileItem[]> {
+    const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+    if (!fs.existsSync(repoRoot)) {
+      return [];
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        gitPath,
+        ["-c", "core.quotePath=false", "status", "--porcelain=v1"],
+        {
+          cwd: repoRoot,
+          maxBuffer: MAX_COMMIT_SHOW_BYTES,
+          timeout: COMMIT_SHOW_TIMEOUT_MS,
+          encoding: "utf8",
+        },
+      );
+      const items: ChangedFileItem[] = [];
+      for (const rawLine of normalizeToLf(stdout).split("\n")) {
+        if (rawLine.length < 4) continue;
+        const x = rawLine[0];
+        const y = rawLine[1];
+        let relPath = rawLine.slice(3).trim();
+        if (relPath.includes(" -> ")) {
+          relPath = relPath.split(" -> ").pop()!.trim();
+        }
+        if (!validateRelativeRepoPath(relPath)) continue;
+        items.push({
+          relativePath: relPath,
+          staged: x !== " " && x !== "?",
+          unstaged: y !== " " && y !== "?",
+        });
+      }
+      return items;
+    } catch {
+      return [];
+    }
+  }
+
+  private async verifyCommitObjectExists(
+    repoRoot: string,
+    rev: string,
+  ): Promise<boolean> {
+    if (!isValidFullCommitHex(rev) || !fs.existsSync(repoRoot)) {
+      return false;
+    }
+    const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+    try {
+      await execFileAsync(gitPath, ["cat-file", "-e", `${rev}^{commit}`], {
+        cwd: repoRoot,
+        timeout: COMMIT_SHOW_TIMEOUT_MS,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async extractDiffHunks(
+    repoRoot: string,
+    relPath: string,
+    source: "working" | "staged" | "commits",
+    commitPair?: { baseRev: string; headRev: string },
+  ): Promise<ExtractedDiffResult | ExtractedDiffError> {
+    if (!validateRelativeRepoPath(relPath)) {
+      return { ok: false, reason: "error", message: "仓库相对路径不合法" };
+    }
+    if (!fs.existsSync(repoRoot)) {
+      return { ok: false, reason: "error", message: "本地仓库目录不存在" };
+    }
+    const gitPath = this.getGitApi()?.git?.path?.trim() || "git";
+    const args = [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "-U3",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+    ];
+    let baseRev: string | undefined;
+    let headRev: string | undefined;
+
+    if (source === "staged") {
+      args.push("--cached");
+    } else if (source === "commits") {
+      if (
+        !commitPair ||
+        !isValidFullCommitHex(commitPair.baseRev) ||
+        !isValidFullCommitHex(commitPair.headRev)
+      ) {
+        return { ok: false, reason: "error", message: "对比提交哈希不合法" };
+      }
+      baseRev = commitPair.baseRev;
+      headRev = commitPair.headRev;
+      args.push(baseRev, headRev);
+    }
+    args.push("--", relPath);
+
+    try {
+      const { stdout } = await execFileAsync(gitPath, args, {
+        cwd: repoRoot,
+        maxBuffer: MAX_COMMIT_SHOW_BYTES,
+        timeout: COMMIT_SHOW_TIMEOUT_MS,
+        encoding: "utf8",
+      });
+      if (isBinaryDiffOutput(stdout)) {
+        return {
+          ok: false,
+          reason: "binary",
+          message: "检测到二进制文件差异，不支持分享 Diff Hunk。",
+        };
+      }
+      const hunks = parseUnifiedDiffHunks(stdout);
+      if (hunks.length === 0) {
+        return {
+          ok: false,
+          reason: "empty",
+          message: "所选文件与来源没有可分享的文本 Diff 改动块。",
+        };
+      }
+      if (source !== "commits") {
+        const api = this.getGitApi();
+        const repo = api?.getRepository(vscode.Uri.file(repoRoot));
+        const head = repo?.state.HEAD?.commit;
+        if (head && isValidFullCommitHex(head)) {
+          baseRev = head;
+        }
+      }
+      return {
+        ok: true,
+        oldPath: relPath,
+        newPath: relPath,
+        ...(baseRev ? { baseRev } : {}),
+        ...(headRev ? { headRev } : {}),
+        hunks,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        reason: "error",
+        message: err instanceof Error ? err.message : "读取 git diff 失败",
+      };
+    }
   }
 
   private async pickMatchingRepo(repoKey: string): Promise<Repository | null> {
@@ -1091,6 +1316,91 @@ export class GitReadOnlyService implements GitReadOnlyAdapter {
         ));
       await this.revealAndHighlight(doc, textRangeToVscodeRange(matches[0]));
       void vscode.window.showInformationMessage("本地匹配（工作区快照）");
+      return;
+    }
+
+    if (parsed.kind === "diff") {
+      const hunkHeader = formatDiffHunkHeader(
+        parsed.oldStart,
+        parsed.oldLines,
+        parsed.newStart,
+        parsed.newLines,
+      );
+      const openReadOnlyPatch = async (note?: string) => {
+        const patchText = [
+          `# Diff (${parsed.source}) ${parsed.oldPath}${parsed.oldPath !== parsed.newPath ? ` -> ${parsed.newPath}` : ""}`,
+          ...(parsed.repo ? [`# Repo: ${parsed.repo}`] : []),
+          ...(parsed.baseRev ? [`# Base: ${parsed.baseRev}`] : []),
+          ...(parsed.headRev ? [`# Head: ${parsed.headRev}`] : []),
+          ...(note ? [`# ${note}`] : []),
+          `--- a/${parsed.oldPath}`,
+          `+++ b/${parsed.newPath}`,
+          hunkHeader,
+          parsed.body,
+          "",
+        ].join("\n");
+        const uri = this.createReadonlyFileUri(
+          `${path.basename(parsed.newPath)}.diff`,
+          patchText,
+        );
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc, {
+          selection: new vscode.Range(0, 0, 0, 0),
+          preview: true,
+        });
+      };
+
+      if (
+        parsed.source === "commits" &&
+        parsed.repo &&
+        parsed.baseRev &&
+        parsed.headRev &&
+        isValidFullCommitHex(parsed.baseRev) &&
+        isValidFullCommitHex(parsed.headRev)
+      ) {
+        const repo = await this.pickMatchingRepo(parsed.repo);
+        if (repo) {
+          const [hasBase, hasHead] = await Promise.all([
+            this.verifyCommitObjectExists(repo.rootUri.fsPath, parsed.baseRev),
+            this.verifyCommitObjectExists(repo.rootUri.fsPath, parsed.headRev),
+          ]);
+          if (hasBase && hasHead) {
+            const leftUri = this.createReadonlyFileUri(parsed.oldPath, () =>
+              this.loadFileAtCommit(repo, parsed.baseRev!, parsed.oldPath),
+            );
+            const rightUri = this.createReadonlyFileUri(parsed.newPath, () =>
+              this.loadFileAtCommit(repo, parsed.headRev!, parsed.newPath),
+            );
+            const startLine0 = Math.max(0, parsed.newStart - 1);
+            const endLine0 = Math.max(
+              startLine0,
+              startLine0 + Math.max(0, parsed.newLines - 1),
+            );
+            const title = `${path.basename(parsed.newPath)} (${parsed.baseRev.slice(0, 7)}..${parsed.headRev.slice(0, 7)})`;
+            await vscode.commands.executeCommand(
+              "vscode.diff",
+              leftUri,
+              rightUri,
+              title,
+              {
+                selection: new vscode.Range(startLine0, 0, endLine0, 0),
+                preview: true,
+              },
+            );
+            return;
+          }
+          await openReadOnlyPatch("本地缺少对比提交对象，已在只读补丁视图打开");
+          void vscode.window.showInformationMessage(
+            `本地缺少提交 ${parsed.baseRev.slice(0, 7)} 或 ${parsed.headRev.slice(0, 7)}，已在只读补丁视图打开（未修改工作区）。`,
+          );
+          return;
+        }
+      }
+
+      await openReadOnlyPatch("仅以只读补丁预览打开（未修改本地工作区、暂存区或 HEAD）");
+      void vscode.window.showInformationMessage(
+        "已在只读视图打开 Diff 改动块（未修改本地工作区）。",
+      );
       return;
     }
 

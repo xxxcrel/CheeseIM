@@ -37,6 +37,7 @@ import {
   IconChevronLeft,
   IconFileText,
   IconGitCommit,
+  IconGitCompare,
   IconPanelRight,
   IconPaperclip,
   IconUsers,
@@ -773,9 +774,42 @@ export const ChatView: React.FC<ChatViewProps> = ({
           const grouped =
             !showDateDivider &&
             prev !== null &&
+            !prev.revoked &&
+            !msg.revoked &&
             prev.senderId === msg.senderId &&
             prev.isSelf === msg.isSelf &&
             msg.sendTime - prev.sendTime < 5 * 60 * 1000;
+
+          if (msg.revoked) {
+            const isSelfRevoke =
+              msg.isSelf ||
+              Boolean(
+                session.userId &&
+                  msg.revokeOperatorName &&
+                  (msg.revokeOperatorName === session.userId ||
+                    msg.revokeOperatorName === session.displayName),
+              );
+            const revokeLabel = isSelfRevoke
+              ? "你撤回了一条消息"
+              : msg.revokeOperatorName
+                ? `${msg.revokeOperatorName} 撤回了一条消息`
+                : msg.senderName
+                  ? `${msg.senderName} 撤回了一条消息`
+                  : "该消息已被撤回";
+
+            return (
+              <React.Fragment key={msg.localId}>
+                {showDateDivider && (
+                  <div className="date-divider">
+                    <span>{dateLabel}</span>
+                  </div>
+                )}
+                <div className="msg-revoked-row" data-local-id={msg.localId}>
+                  <span className="msg-revoked-pill">{revokeLabel}</span>
+                </div>
+              </React.Fragment>
+            );
+          }
 
           const delivery = DELIVERY_META[msg.deliveryState];
           const canReply = Boolean(msg.serverMsgId && !msg.revoked && msg.deliveryState !== "failed");
@@ -992,6 +1026,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   className="composer-tool-icon-btn"
                   disabled={
+                    session.phase !== "connected" ||
+                    !session.workspaceTrusted ||
+                    !session.gitAvailable
+                  }
+                  onClick={() => onUiAction("shareDiff")}
+                  title={
+                    !session.workspaceTrusted
+                      ? "未受信任工作区已禁用 Diff 分享"
+                      : !session.gitAvailable
+                        ? "当前工作区未检测到 Git 仓库"
+                        : "选择单文件单个 Diff Hunk 分享到会话"
+                  }
+                  aria-label="分享 Diff 改动块"
+                >
+                  <IconGitCompare size={15} />
+                  {!isCompact && <span>Diff</span>}
+                </button>
+                <button
+                  type="button"
+                  className="composer-tool-icon-btn"
+                  disabled={
                     session.phase !== "connected" || !session.workspaceTrusted
                   }
                   onClick={() => onUiAction("shareLog")}
@@ -1020,10 +1075,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onKeyDown={handleComposerKeyDown}
                   onCompositionStart={handleCompositionStart}
                   onCompositionEnd={handleCompositionEnd}
-                  disabled={!draftEditable || session.phase !== "connected"}
+                  disabled={!draftEditable}
                   placeholder={
                     session.phase !== "connected"
-                      ? phaseHint || "离线中…"
+                      ? "离线中，可继续编辑草稿，重连后发送…"
                       : `给 ${messagesState.title} 发消息（${sendHint}）…`
                   }
                   rows={isCompact ? 2 : 2}
