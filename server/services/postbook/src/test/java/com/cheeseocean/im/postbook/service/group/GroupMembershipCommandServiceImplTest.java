@@ -287,6 +287,36 @@ class GroupMembershipCommandServiceImplTest {
     }
 
     @Test
+    void updateGroupMemberNicknameShouldAllowManagerAndDenyNormalMember() {
+        GroupRepository groupRepo = mock(GroupRepository.class);
+        GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);
+        GroupMemberEpochRepository epochRepo = mock(GroupMemberEpochRepository.class);
+        GroupMembershipSnapshotInitializer initializer = mock(GroupMembershipSnapshotInitializer.class);
+        GroupPermissionMetadataCache cache = mock(GroupPermissionMetadataCache.class);
+
+        Group group = activeGroup("g_nick");
+        when(groupRepo.findById("g_nick")).thenReturn(Optional.of(group));
+        when(memberRepo.findByGroupAndUser("g_nick", "owner1"))
+                .thenReturn(Optional.of(member("g_nick", "owner1", GroupMemberRoleEnum.OWNER)));
+        when(memberRepo.findByGroupAndUser("g_nick", "mem1"))
+                .thenReturn(Optional.of(member("g_nick", "mem1", GroupMemberRoleEnum.MEMBER)));
+        when(memberRepo.findByGroupAndUser("g_nick", "bot_ci_1"))
+                .thenReturn(Optional.of(member("g_nick", "bot_ci_1", GroupMemberRoleEnum.MEMBER)));
+
+        GroupMembershipCommandServiceImpl service = new GroupMembershipCommandServiceImpl(
+                groupRepo, memberRepo, epochRepo, initializer, Runnable::run, cache,
+                mock(ConversationSettingsMutationService.class), mock(ConversationViewCache.class),
+                mock(GroupRealtimeNotifier.class), 500);
+
+        BusinessException denied = assertThrows(BusinessException.class,
+                () -> service.updateGroupMemberNickname("g_nick", "mem1", "bot_ci_1", "新机器人"));
+        assertEquals(ErrorCode.GROUP_PERMISSION_DENIED, denied.getErrorCode());
+
+        service.updateGroupMemberNickname("g_nick", "owner1", "bot_ci_1", "  发布助手  ");
+        verify(memberRepo).updateFields("g_nick", "bot_ci_1", Map.of("nickname", "发布助手"));
+    }
+
+    @Test
     void missingGroupAndBlankGroupIdShouldThrowTypedBusinessException() {
         GroupRepository groupRepo = mock(GroupRepository.class);
         GroupMemberRepository memberRepo = mock(GroupMemberRepository.class);

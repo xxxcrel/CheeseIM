@@ -254,6 +254,16 @@ public class GroupFacade {
         groupMembershipCommandService.updateMyGroupNickname(groupId, userId, nickname);
     }
 
+    /** 群主/管理员修改群内成员（含 Bot/Agent）群昵称，或成员修改本人群昵称。 */
+    public void updateGroupMemberNickname(
+            SessionPrincipal session,
+            String groupId,
+            String targetUserId,
+            String nickname) {
+        String operatorUserId = requireUserId(session);
+        groupMembershipCommandService.updateGroupMemberNickname(groupId, operatorUserId, targetUserId, nickname);
+    }
+
     private Map<String, User> loadUsersInBatches(List<String> userIds) {
         Map<String, User> byId = new HashMap<>(userIds.size());
         for (int offset = 0; offset < userIds.size(); offset += 100) {

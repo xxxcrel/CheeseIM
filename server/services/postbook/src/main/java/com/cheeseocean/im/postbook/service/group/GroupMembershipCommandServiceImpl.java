@@ -396,6 +396,37 @@ public class GroupMembershipCommandServiceImpl implements GroupMembershipCommand
     }
 
     @Override
+    public void updateGroupMemberNickname(
+            String groupId,
+            String operatorUserId,
+            String targetUserId,
+            String nickname) {
+        requireGroupId(groupId);
+        requireOperatorId(operatorUserId);
+        if (targetUserId == null || targetUserId.isBlank()) {
+            throw new BusinessException(ErrorCode.INVALID_PARAM);
+        }
+        String cleanOperator = operatorUserId.trim();
+        String cleanTarget = targetUserId.trim();
+        Group group = requireActiveGroup(groupId);
+        GroupMember operator = requireGroupMember(group.getGroupId(), cleanOperator);
+        GroupMember target = requireGroupMember(group.getGroupId(), cleanTarget);
+        if (!cleanOperator.equals(cleanTarget)) {
+            GroupMemberRoleEnum operatorRole = operator.getRoleLevel() == null
+                    ? GroupMemberRoleEnum.MEMBER
+                    : operator.getRoleLevel();
+            GroupMemberRoleEnum targetRole = target.getRoleLevel() == null
+                    ? GroupMemberRoleEnum.MEMBER
+                    : target.getRoleLevel();
+            if (!operatorRole.canManage(targetRole)) {
+                throw new BusinessException(ErrorCode.GROUP_PERMISSION_DENIED);
+            }
+        }
+        String sanitized = nickname == null ? "" : nickname.trim();
+        groupMemberRepository.updateFields(group.getGroupId(), cleanTarget, Map.of("nickname", sanitized));
+    }
+
+    @Override
     public GroupMembershipChangeResult addMembers(String groupId, List<GroupMember> members) {
         requireGroupId(groupId);
         Group group = requireInitializedGroup(groupId);

@@ -97,6 +97,17 @@ public interface GroupMembershipCommandService {
     }
 
     /**
+     * 修改指定群成员（含群 Bot/Agent）在群内的显示昵称（仅本人或具备管理权限的群主/管理员可操作）。
+     */
+    default void updateGroupMemberNickname(
+            String groupId,
+            String operatorUserId,
+            String targetUserId,
+            String nickname) {
+        throw new UnsupportedOperationException("updateGroupMemberNickname not implemented");
+    }
+
+    /**
      * 批量添加尚未在群内的成员；同一批共享一个成员版本。
      */
     GroupMembershipChangeResult addMembers(String groupId, List<GroupMember> members);

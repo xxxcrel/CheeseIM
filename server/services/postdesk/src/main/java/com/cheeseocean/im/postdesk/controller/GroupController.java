@@ -213,6 +213,20 @@ public class GroupController {
         return Map.of("groupId", groupId, "nickname", request.getNickname() == null ? "" : request.getNickname().trim());
     }
 
+    /** 修改群内指定成员（含 Bot/Agent）的群昵称（需群主/管理员权限或本人）。 */
+    @PutMapping("/{groupId}/members/{userId}/nickname")
+    public Map<String, Object> updateMemberNickname(
+            SessionPrincipal session,
+            @PathVariable String groupId,
+            @PathVariable String userId,
+            @Valid @RequestBody UpdateGroupNicknameRequest request) {
+        requireFacade().updateGroupMemberNickname(session, groupId, userId, request.getNickname());
+        return Map.of(
+                "groupId", groupId,
+                "userId", userId,
+                "nickname", request.getNickname() == null ? "" : request.getNickname().trim());
+    }
+
     private GroupFacade requireFacade() {
         if (groupFacade == null) {
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
