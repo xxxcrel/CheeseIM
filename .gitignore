@@ -26,6 +26,12 @@ server/**/data/
 server/**/logs/
 */build
 */*/build
+!apps/CheeseDesk/build/
+apps/CheeseDesk/build/appicon.png
+apps/CheeseDesk/build/appicon.icon/
+apps/CheeseDesk/build/darwin/Assets.car
+apps/CheeseDesk/build/darwin/icons.icns
+apps/CheeseDesk/build/windows/icon.ico
 */*/out
 */target
 */*/target

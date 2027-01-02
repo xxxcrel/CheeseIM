@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=CheeseDesk
+Comment=CheeseIM Lightweight Desktop Client
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/cheesedesk %u
+Terminal=false
+Type=Application
+Icon=cheesedesk
+Categories=Utility;
+StartupWMClass=cheesedesk
+
+ 
