@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { UnreadBadge } from "@cheeseim/ui/primitives";
+import {
+  formatStructuredMessagePreview,
+  UnreadBadge,
+} from "@cheeseim/ui/primitives";
 import type {
   ConnectionPhase,
   ConversationProjection,
@@ -290,9 +293,16 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
             </span>
           </div>
           <div className="conv-row-bottom">
-            <span className="conv-preview" title={item.lastMessagePreview}>
-              {item.lastMessagePreview || (item.kind === "group" ? "群聊" : "单聊")}
-            </span>
+            {(() => {
+              const friendlyPreview = formatStructuredMessagePreview(
+                item.lastMessagePreview,
+              );
+              return (
+                <span className="conv-preview" title={friendlyPreview}>
+                  {friendlyPreview || (item.kind === "group" ? "群聊" : "单聊")}
+                </span>
+              );
+            })()}
             <span className="conv-tags">
               {item.isDefaultProjectGroup && (
                 <span className="badge badge-default-group">默认</span>

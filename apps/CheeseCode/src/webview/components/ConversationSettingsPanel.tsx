@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from "react";
 import {
   BotBrandAvatar,
+  isAgentBot,
   isBotUserId,
+  isOwnedBotUserId,
   resolveBotIconPreset,
 } from "@cheeseim/ui/primitives";
 import type {
@@ -29,6 +31,7 @@ import {
   IconSearch,
   IconShield,
   IconShieldBan,
+  IconSparkles,
   IconTrash2,
   IconUserMinus,
   IconUsers,
@@ -134,7 +137,7 @@ export const ConversationSettingsPanel: React.FC<
   const isBotAccount = (userId: string) =>
     isBotUserId(userId, session.trustedBotUserIds);
 
-  const { botMembers, humanMembers } = useMemo(() => {
+  const { agentMembers, ciBotMembers, botMembers, humanMembers } = useMemo(() => {
     const members = detail?.members ?? [];
     const sorted = [...members].sort((a, b) => {
       const rankDiff = roleRank(b.roleLevel) - roleRank(a.roleLevel);
@@ -142,8 +145,19 @@ export const ConversationSettingsPanel: React.FC<
       return a.displayName.localeCompare(b.displayName);
     });
     const bots = sorted.filter((m) => isBotAccount(m.userId));
+    const agents = bots.filter((m) =>
+      isAgentBot({ userId: m.userId, displayName: m.displayName }),
+    );
+    const ciBots = bots.filter(
+      (m) => !isAgentBot({ userId: m.userId, displayName: m.displayName }),
+    );
     const humans = sorted.filter((m) => !isBotAccount(m.userId));
-    return { botMembers: bots, humanMembers: humans };
+    return {
+      agentMembers: agents,
+      ciBotMembers: ciBots,
+      botMembers: bots,
+      humanMembers: humans,
+    };
   }, [detail?.members, trustedBotSet]);
 
   const filteredMembers = useMemo(() => {
@@ -341,15 +355,137 @@ export const ConversationSettingsPanel: React.FC<
               </div>
             </section>
 
-            {isGroup && botMembers.length > 0 && (
+            {isGroup && (
               <section className="inspector-section">
                 <div className="inspector-section-head">
                   <span className="inspector-section-title">
-                    <IconActivity size={12} /> 群机器人 ({botMembers.length})
+                    <IconSparkles size={12} /> 群 Agent ({agentMembers.length})
+                  </span>
+                  {!detail.dismissed && session.workspaceTrusted && (
+                    <button
+                      type="button"
+                      className="btn-icon btn-xs"
+                      onClick={() => onConversationAction("attachLocalAgent")}
+                      title="接入本机 Agent（Claude / Codex / OpenCode / API）"
+                      aria-label="接入本机 Agent"
+                    >
+                      <IconPlus size={13} />
+                    </button>
+                  )}
+                </div>
+                {agentMembers.length === 0 ? (
+                  <div className="inspector-bot-empty">
+                    暂未接入 AI Agent，点击右上角 <strong>+</strong> 自动探测并接入本机 Agent。
+                  </div>
+                ) : (
+                  <div className="inspector-member-list">
+                    {agentMembers.map((agent) => {
+                      const trusted = trustedBotSet.has(agent.userId);
+                      const botPreset = resolveBotIconPreset({
+                        userId: agent.userId,
+                        displayName: agent.displayName,
+                      });
+                      const canKickBot =
+                        !detail.dismissed &&
+                        canManageGroup &&
+                        roleRank(myRoleLevel) > roleRank(agent.roleLevel);
+                      const canRenameBot =
+                        !detail.dismissed &&
+                        (canKickBot ||
+                          isOwnedBotUserId(agent.userId, session.userId));
+                      return (
+                        <div key={agent.userId} className="inspector-bot-card-row">
+                          {agent.avatarDataUrl ? (
+                            <img
+                              className="inspector-member-avatar-img"
+                              src={agent.avatarDataUrl}
+                              alt=""
+                            />
+                          ) : (
+                            <BotBrandAvatar
+                              preset={botPreset}
+                              size={28}
+                              radius={8}
+                            />
+                          )}
+                          <div className="inspector-bot-card-body">
+                            <div className="inspector-bot-card-top">
+                              <span
+                                className="inspector-member-name"
+                                title={`${agent.displayName} (${agent.userId})`}
+                              >
+                                {agent.displayName}
+                              </span>
+                              <div className="inspector-member-actions">
+                                {canRenameBot && (
+                                  <button
+                                    type="button"
+                                    className="btn-icon btn-xs"
+                                    title="重命名 Agent"
+                                    aria-label={`重命名 ${agent.displayName}`}
+                                    onClick={() =>
+                                      onGroupMemberAction("rename", agent.userId)
+                                    }
+                                  >
+                                    <IconEdit3 size={12} />
+                                  </button>
+                                )}
+                                {onManageTrustedBot && (
+                                  <button
+                                    type="button"
+                                    className="btn-secondary btn-xs"
+                                    onClick={() =>
+                                      onManageTrustedBot(
+                                        trusted ? "remove" : "add",
+                                        agent.userId,
+                                      )
+                                    }
+                                  >
+                                    {trusted ? "取消信任" : "信任"}
+                                  </button>
+                                )}
+                                {canKickBot && (
+                                  <button
+                                    type="button"
+                                    className="btn-icon btn-xs btn-icon-danger"
+                                    title="移出群聊"
+                                    onClick={() =>
+                                      onGroupMemberAction("kick", agent.userId)
+                                    }
+                                  >
+                                    <IconUserMinus size={12} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="inspector-bot-card-badges">
+                              <span className="badge badge-amber-soft">Agent</span>
+                              <span
+                                className={
+                                  trusted ? "badge badge-bot-trusted" : "badge"
+                                }
+                              >
+                                {trusted ? "已信任" : "未信任"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {isGroup && ciBotMembers.length > 0 && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">
+                    <IconActivity size={12} /> 群机器人 ({ciBotMembers.length})
                   </span>
                 </div>
                 <div className="inspector-member-list">
-                  {botMembers.map((bot) => {
+                  {ciBotMembers.map((bot) => {
                     const trusted = trustedBotSet.has(bot.userId);
                     const botPreset = resolveBotIconPreset({
                       userId: bot.userId,
@@ -359,64 +495,85 @@ export const ConversationSettingsPanel: React.FC<
                       !detail.dismissed &&
                       canManageGroup &&
                       roleRank(myRoleLevel) > roleRank(bot.roleLevel);
+                    const canRenameBot =
+                      !detail.dismissed &&
+                      (canKickBot ||
+                        isOwnedBotUserId(bot.userId, session.userId));
                     return (
-                      <div key={bot.userId} className="inspector-member-row">
-                        <div className="inspector-member-info">
-                          {bot.avatarDataUrl ? (
-                            <img
-                              className="inspector-member-avatar-img"
-                              src={bot.avatarDataUrl}
-                              alt=""
-                            />
-                          ) : (
-                            <BotBrandAvatar
-                              preset={botPreset}
-                              size={26}
-                              radius={8}
-                            />
-                          )}
-                          <span
-                            className="inspector-member-name"
-                            title={bot.userId}
-                          >
-                            {bot.displayName}
-                          </span>
-                          <span className="badge badge-bot">Bot</span>
-                          <span
-                            className={
-                              trusted ? "badge badge-bot-trusted" : "badge"
-                            }
-                          >
-                            {trusted ? "已信任" : "未信任"}
-                          </span>
-                        </div>
-                        <div className="inspector-member-actions">
-                          {onManageTrustedBot && (
-                            <button
-                              type="button"
-                              className="btn-secondary btn-xs"
-                              onClick={() =>
-                                onManageTrustedBot(
-                                  trusted ? "remove" : "add",
-                                  bot.userId,
-                                )
+                      <div key={bot.userId} className="inspector-bot-card-row">
+                        {bot.avatarDataUrl ? (
+                          <img
+                            className="inspector-member-avatar-img"
+                            src={bot.avatarDataUrl}
+                            alt=""
+                          />
+                        ) : (
+                          <BotBrandAvatar
+                            preset={botPreset}
+                            size={28}
+                            radius={8}
+                          />
+                        )}
+                        <div className="inspector-bot-card-body">
+                          <div className="inspector-bot-card-top">
+                            <span
+                              className="inspector-member-name"
+                              title={`${bot.displayName} (${bot.userId})`}
+                            >
+                              {bot.displayName}
+                            </span>
+                            <div className="inspector-member-actions">
+                              {canRenameBot && (
+                                <button
+                                  type="button"
+                                  className="btn-icon btn-xs"
+                                  title="重命名 Bot"
+                                  aria-label={`重命名 ${bot.displayName}`}
+                                  onClick={() =>
+                                    onGroupMemberAction("rename", bot.userId)
+                                  }
+                                >
+                                  <IconEdit3 size={12} />
+                                </button>
+                              )}
+                              {onManageTrustedBot && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary btn-xs"
+                                  onClick={() =>
+                                    onManageTrustedBot(
+                                      trusted ? "remove" : "add",
+                                      bot.userId,
+                                    )
+                                  }
+                                >
+                                  {trusted ? "取消信任" : "信任"}
+                                </button>
+                              )}
+                              {canKickBot && (
+                                <button
+                                  type="button"
+                                  className="btn-icon btn-xs btn-icon-danger"
+                                  title="移出群聊"
+                                  onClick={() =>
+                                    onGroupMemberAction("kick", bot.userId)
+                                  }
+                                >
+                                  <IconUserMinus size={12} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="inspector-bot-card-badges">
+                            <span className="badge badge-bot">Bot</span>
+                            <span
+                              className={
+                                trusted ? "badge badge-bot-trusted" : "badge"
                               }
                             >
-                              {trusted ? "取消信任" : "信任"}
-                            </button>
-                          )}
-                          {canKickBot && (
-                            <button
-                              type="button"
-                              className="btn-icon btn-xs btn-icon-danger"
-                              title="移出群聊"
-                              onClick={() =>
-                                onGroupMemberAction("kick", bot.userId)
-                              }
-                            >
-                              <IconUserMinus size={12} />
-                            </button>
-                          )}
+                              {trusted ? "已信任" : "未信任"}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     );
@@ -870,6 +1027,35 @@ export const ConversationSettingsPanel: React.FC<
                   >
                     {copiedKey === "card" ? <IconCheck size={11} /> : <IconCopy size={11} />}
                     <span>{copiedKey === "card" ? "已复制" : "复制富文本卡片命令"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-xs link-card-btn"
+                    onClick={() =>
+                      copySnippet(
+                        "agent",
+                        JSON.stringify(
+                          {
+                            agent: {
+                              enabled: true,
+                              owner_user_id: session.userId || "your_user_id",
+                              mention_prefix: "@Agent",
+                              allowed_group_ids: [detail.targetId],
+                              mode: "propose_diff",
+                              runner: "cli_claude",
+                              rate_limit_per_hour: 20,
+                              max_duration_sec: 120,
+                              ledger_file: "./cheeseagent-ledger.json",
+                            },
+                          },
+                          null,
+                          2,
+                        ),
+                      )
+                    }
+                  >
+                    {copiedKey === "agent" ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                    <span>{copiedKey === "agent" ? "已复制" : "复制 Agent 编排配置"}</span>
                   </button>
                 </div>
 

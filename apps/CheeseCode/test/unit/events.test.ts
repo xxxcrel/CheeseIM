@@ -151,6 +151,11 @@ describe("events protocol v1", () => {
         },
         {
           ...baseEnv,
+          type: "openFileLink",
+          payload: { path: "src/index.ts", line: 12, endLine: 18 },
+        },
+        {
+          ...baseEnv,
           type: "logPreviewEdit",
           payload: { previewId: "prev-2", editedText: "trimmed log line" },
         },
@@ -313,6 +318,20 @@ describe("events protocol v1", () => {
           ...baseEnv,
           type: "manageTrustedBot",
           payload: { action: "reset", botUserId: "ci_bot" },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "openFileLink",
+          payload: { path: "", line: 1 },
+        }).ok,
+      ).toBe(false);
+      expect(
+        parseWebviewToHostMessage({
+          ...baseEnv,
+          type: "openFileLink",
+          payload: { path: "src/a.ts", line: 0 },
         }).ok,
       ).toBe(false);
     });

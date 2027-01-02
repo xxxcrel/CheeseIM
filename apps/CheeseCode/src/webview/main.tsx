@@ -234,9 +234,27 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
     vscodeBridge.openExternalLink(url);
   }, []);
 
+  const handleOpenFileLink = useCallback(
+    (target: { path: string; line?: number; endLine?: number }) => {
+      vscodeBridge.openFileLink({
+        path: target.path,
+        line: target.line,
+        endLine: target.endLine,
+      });
+    },
+    [],
+  );
+
   const handleManageTrustedBot = useCallback(
     (action: "add" | "remove", botUserId: string) => {
       vscodeBridge.manageTrustedBot(action, botUserId);
+    },
+    [],
+  );
+
+  const handleExecuteAgentCommand = useCallback(
+    (command: string, replyToMsgId?: string) => {
+      vscodeBridge.executeAgentCommand(command, replyToMsgId);
     },
     [],
   );
@@ -367,7 +385,9 @@ const App: React.FC<{ viewKind: ViewKind }> = ({ viewKind }) => {
           onLogPreviewEdit={handleLogPreviewEdit}
           onLocate={handleLocate}
           onOpenExternalLink={handleOpenExternalLink}
+          onOpenFileLink={handleOpenFileLink}
           onManageTrustedBot={handleManageTrustedBot}
+          onExecuteAgentCommand={handleExecuteAgentCommand}
           onLoadAttachmentMedia={handleLoadAttachmentMedia}
           onDownloadAttachment={handleDownloadAttachment}
           onLoadConversationDetail={handleLoadConversationDetail}

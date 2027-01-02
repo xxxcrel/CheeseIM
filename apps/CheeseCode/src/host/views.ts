@@ -32,7 +32,10 @@ import {
   type ViewKind,
   type WebviewToHostMessage,
 } from "../shared/events";
-import { normalizeTrustedBotUserIds } from "../shared/ciFormat";
+import {
+  readEffectiveTrustedBotUserIds,
+  updateTrustedBotUserId,
+} from "./trustedBots";
 import {
   normalizeTrustedDomains,
   parseTrustedHostingLink,
@@ -75,6 +78,7 @@ interface ViewState {
 
 export interface ViewsControllerDeps {
   extensionUri: vscode.Uri;
+  globalState?: vscode.Memento;
   session: SessionService;
   projects: ProjectGroupService;
   git: GitReadOnlyAdapter;
@@ -84,6 +88,8 @@ export interface ViewsControllerDeps {
   onShareCommit: (preferredConversationId?: string) => Promise<void>;
   onShareDiff?: (preferredConversationId?: string) => Promise<void>;
   onShareLog: (preferredConversationId?: string) => Promise<void>;
+  onSetupLocalAgent?: (groupId?: string) => Promise<void>;
+  onRenameBot?: (botUserId: string, displayName: string) => Promise<void>;
 }
 
 const INLINE_MEDIA_MAX_BYTES = 6 * 1024 * 1024;
@@ -911,10 +917,7 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
   }
 
   private readTrustedBotUserIds(): string[] {
-    const raw = vscode.workspace
-      .getConfiguration("cheeseim")
-      .get<string[]>("trustedBotUserIds");
-    return normalizeTrustedBotUserIds(raw);
+    return readEffectiveTrustedBotUserIds(this.deps.globalState);
   }
 
   private buildSessionStatus(): SessionStatusPayload {
@@ -2069,26 +2072,164 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
         return;
       }
 
+      case "openFileLink": {
+        await this.handleOpenFileLink(
+          state,
+          msg.payload.path,
+          msg.payload.line,
+          msg.payload.endLine,
+          msg.requestId,
+        );
+        return;
+      }
+
       case "manageTrustedBot": {
         const botId = msg.payload.botUserId.trim();
         if (!botId) {
           this.pushError(state, "INVALID_BOT_ID", "Bot 用户 ID 不能为空", ["dismiss"], msg.requestId);
           return;
         }
-        const current = this.readTrustedBotUserIds();
-        const next =
-          msg.payload.action === "add"
-            ? Array.from(new Set([...current, botId]))
-            : current.filter((id) => id !== botId);
-        await vscode.workspace
-          .getConfiguration("cheeseim")
-          .update("trustedBotUserIds", next, vscode.ConfigurationTarget.Global);
+        await updateTrustedBotUserId(
+          msg.payload.action,
+          botId,
+          this.deps.globalState,
+        );
         for (const viewState of this.viewStates.values()) {
           this.pushSessionStatus(viewState);
         }
         return;
       }
+
+      case "agentCommand": {
+        if (!state.conversationId) {
+          this.pushError(state, "NO_CONVERSATION", "当前未绑定会话", ["dismiss"], msg.requestId);
+          return;
+        }
+        const cmd = msg.payload.command.trim();
+        if (!/^\/agent [a-zA-Z0-9 _./:-]{1,192}$/.test(cmd)) {
+          this.pushError(state, "INVALID_AGENT_CMD", "Agent 控制指令格式非法", ["dismiss"], msg.requestId);
+          return;
+        }
+        try {
+          const replyTo = msg.payload.replyToMsgId
+            ? { serverMsgId: msg.payload.replyToMsgId, preview: "Agent 卡片" }
+            : undefined;
+          await this.deps.session.sendText(state.conversationId, cmd, replyTo);
+        } catch (err) {
+          this.pushError(
+            state,
+            "SEND_FAILED",
+            `发送 Agent 控制指令失败：${err instanceof Error ? err.message : String(err)}`,
+            ["dismiss"],
+            msg.requestId,
+          );
+        }
+        return;
+      }
     }
+  }
+
+  private async handleOpenFileLink(
+    state: ViewState,
+    rawPath: string,
+    line: number | undefined,
+    endLine: number | undefined,
+    requestId: string,
+  ): Promise<void> {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0) {
+      this.pushError(state, "NO_WORKSPACE", "当前未打开任何工作区目录，无法跳转文件", ["dismiss"], requestId);
+      return;
+    }
+
+    let cleaned = rawPath.trim();
+    if (cleaned.startsWith("file://")) {
+      try {
+        cleaned = vscode.Uri.parse(cleaned).fsPath;
+      } catch {
+        cleaned = cleaned.replace(/^file:\/\//i, "");
+      }
+    }
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch {
+      // keep raw when percent-encoding is invalid
+    }
+
+    const candidates: string[] = [];
+    if (path.isAbsolute(cleaned)) {
+      candidates.push(cleaned);
+    } else {
+      for (const folder of folders) {
+        if (folder.uri.scheme === "file") {
+          candidates.push(path.join(folder.uri.fsPath, cleaned));
+        }
+      }
+    }
+
+    let resolvedPath: string | null = null;
+    let isDirectory = false;
+    for (const candidate of candidates) {
+      let realTarget: string;
+      let stat: import("node:fs").Stats;
+      try {
+        realTarget = await fs.realpath(candidate);
+        stat = await fs.stat(realTarget);
+      } catch {
+        continue;
+      }
+      let insideWorkspace = false;
+      for (const folder of folders) {
+        if (folder.uri.scheme !== "file") continue;
+        let realRoot: string;
+        try {
+          realRoot = await fs.realpath(folder.uri.fsPath);
+        } catch {
+          continue;
+        }
+        const rel = path.relative(realRoot, realTarget);
+        if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+          insideWorkspace = true;
+          break;
+        }
+      }
+      if (!insideWorkspace) {
+        this.pushError(
+          state,
+          "FILE_OUT_OF_WORKSPACE",
+          "已阻止打开工作区外部的文件路径",
+          ["dismiss"],
+          requestId,
+        );
+        return;
+      }
+      resolvedPath = realTarget;
+      isDirectory = stat.isDirectory();
+      break;
+    }
+
+    if (!resolvedPath) {
+      this.pushError(
+        state,
+        "FILE_NOT_FOUND",
+        `未在当前工作区找到目标路径：${rawPath}`,
+        ["dismiss"],
+        requestId,
+      );
+      return;
+    }
+
+    const uri = vscode.Uri.file(resolvedPath);
+    if (isDirectory) {
+      await vscode.commands.executeCommand("revealInExplorer", uri);
+      return;
+    }
+
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const startLine0 = Math.max(0, (line ?? 1) - 1);
+    const endLine0 = Math.max(startLine0, (endLine ?? line ?? 1) - 1);
+    const selection = new vscode.Range(startLine0, 0, endLine0, 0);
+    await vscode.window.showTextDocument(doc, { preview: true, selection });
   }
 
   private async handleConversationAction(
@@ -2181,6 +2322,15 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           void vscode.window.showInformationMessage(
             `CheeseIM: 已邀请 ${userIds.length} 名成员`,
           );
+          await this.loadAndPushConversationDetail(state);
+          return;
+        }
+        case "attachLocalAgent": {
+          if (kind !== "group" || !this.deps.onSetupLocalAgent) return;
+          await this.deps.onSetupLocalAgent(targetId);
+          for (const viewState of this.viewStates.values()) {
+            this.pushSessionStatus(viewState);
+          }
           await this.loadAndPushConversationDetail(state);
           return;
         }
@@ -2284,6 +2434,57 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
           if (typeof this.deps.session.removeGroupMembers !== "function") return;
           await this.deps.session.removeGroupMembers(groupId, [userId]);
           break;
+        case "rename": {
+          let currentName = userId;
+          if (typeof this.deps.session.listGroupMembers === "function") {
+            const members = await this.deps.session.listGroupMembers(groupId).catch(() => []);
+            const target = members.find((m) => m.userId === userId);
+            if (target) {
+              currentName =
+                target.groupNickname || target.displayName || target.userNickname || userId;
+            }
+          }
+          const rawInput = await vscode.window.showInputBox({
+            title: "重命名 Bot / Agent",
+            prompt: "输入新的展示名称（个人托管 Agent 将同步更新全局名称与 @提及名）",
+            value: currentName,
+            validateInput: (val) => {
+              const trimmed = val.trim();
+              if (!trimmed) return "名称不能为空";
+              if (trimmed.length > 64) return "名称不能超过 64 个字符";
+              return undefined;
+            },
+          });
+          if (rawInput === undefined) {
+            return;
+          }
+          const nextName = rawInput.trim();
+          let updatedGlobally = false;
+          if (typeof this.deps.session.updateMyBot === "function") {
+            try {
+              await this.deps.session.updateMyBot(userId, { displayName: nextName });
+              updatedGlobally = true;
+              if (typeof this.deps.session.updateGroupMemberNickname === "function") {
+                await this.deps.session
+                  .updateGroupMemberNickname(groupId, userId, "")
+                  .catch(() => {});
+              }
+            } catch {
+              updatedGlobally = false;
+            }
+          }
+          if (!updatedGlobally) {
+            if (typeof this.deps.session.updateGroupMemberNickname !== "function") {
+              throw new Error("当前服务端或客户端不支持修改群成员名称");
+            }
+            await this.deps.session.updateGroupMemberNickname(groupId, userId, nextName);
+          }
+          if (typeof this.deps.onRenameBot === "function") {
+            await this.deps.onRenameBot(userId, nextName).catch(() => {});
+          }
+          void vscode.window.showInformationMessage(`CheeseIM: 已重命名为「${nextName}」`);
+          break;
+        }
       }
       await this.loadAndPushConversationDetail(state);
     } catch (err) {

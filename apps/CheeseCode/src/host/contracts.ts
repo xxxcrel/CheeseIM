@@ -9,6 +9,7 @@ import type {
   MessageRecord,
   OnlineDeviceRecord,
   RosterSnapshot,
+  UserBotRecord,
 } from "@cheeseim/sdk";
 import type { ConnectionPhase, SharePreviewProjection } from "../shared/events";
 
@@ -59,6 +60,18 @@ export interface SessionService {
   getUserSettings?(): Promise<{ receiveOpt: number }>;
   updateUserSettings?(receiveOpt: number): Promise<void>;
   listOnlineDevices?(): Promise<OnlineDeviceRecord[]>;
+  listMyBots?(): Promise<UserBotRecord[]>;
+  createMyBot?(payload: {
+    displayName: string;
+    iconPreset?: string;
+    ttlSeconds?: number;
+  }): Promise<UserBotRecord>;
+  updateMyBot?(
+    botUserId: string,
+    patch: { displayName?: string; iconPreset?: string; status?: "active" | "paused" },
+  ): Promise<UserBotRecord>;
+  rotateMyBotToken?(botUserId: string, ttlSeconds?: number): Promise<UserBotRecord>;
+  deleteMyBot?(botUserId: string): Promise<void>;
   kickoffDevice?(deviceId: string): Promise<void>;
   kickoffAllDevices?(): Promise<void>;
   getDiagnostics?(): DiagnosticsSnapshot | null;
@@ -109,6 +122,11 @@ export interface SessionService {
     muteSeconds: number,
   ): Promise<void>;
   updateMyGroupNickname?(groupId: string, nickname: string): Promise<void>;
+  updateGroupMemberNickname?(
+    groupId: string,
+    userId: string,
+    nickname: string,
+  ): Promise<void>;
   leaveGroup?(groupId: string): Promise<void>;
   dismissGroup?(groupId: string): Promise<void>;
   listBlacklist?(): Promise<string[]>;

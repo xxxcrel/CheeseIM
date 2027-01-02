@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { LocalAgentRuntime } from "./host/agentRuntime";
+import { runSetupLocalAgentWizard } from "./host/agentWizard";
 import type {
   ExtensionRuntimeServices,
   SharePreviewSink,
@@ -43,6 +45,34 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
   const session = new SessionController(context, { logger: safeLog });
   const projects = new ProjectGroupStore(context, session, git);
   const share = new ShareController(session, projects, git, previewSinkProxy);
+  const agentRuntime = new LocalAgentRuntime(context, outputChannel);
+
+  let lastAgentOwnerKey = "";
+  context.subscriptions.push(
+    session.onStateChange(() => {
+      const snap = session.getSnapshot();
+      if (snap.phase === "connected" && snap.userId && snap.endpoints) {
+        const key = `${snap.userId}|${snap.endpoints.apiBaseUrl}|${snap.endpoints.wsUrl}`;
+        if (key !== lastAgentOwnerKey) {
+          lastAgentOwnerKey = key;
+          void agentRuntime.startAllForOwner(snap.userId, snap.endpoints);
+        }
+      } else if (snap.phase === "signed_out" || snap.phase === "auth_error") {
+        lastAgentOwnerKey = "";
+        void agentRuntime.stopAll();
+      }
+    }),
+  );
+
+  const runSetupLocalAgent = async (groupId?: unknown) => {
+    if (!requireTrustedWorkspace("接入本机 Agent")) return;
+    await runSetupLocalAgentWizard(
+      session,
+      agentRuntime,
+      typeof groupId === "string" ? groupId : undefined,
+      context.globalState,
+    );
+  };
 
   const runManageProjectGroups = async () => {
     if (!requireTrustedWorkspace("关联项目群")) return;
@@ -79,6 +109,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
 
   const views = new ViewsController({
     extensionUri: context.extensionUri,
+    globalState: context.globalState,
     session,
     projects,
     git,
@@ -88,6 +119,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     onShareCommit: runShareCommit,
     onShareDiff: runShareDiff,
     onShareLog: runShareLog,
+    onSetupLocalAgent: runSetupLocalAgent,
+    onRenameBot: async (botUserId, displayName) => {
+      await agentRuntime.renameBot(botUserId, displayName);
+    },
   });
   viewsRef = views;
 
@@ -137,6 +172,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
     vscode.commands.registerCommand("cheeseim.shareCommit", runShareCommit),
     vscode.commands.registerCommand("cheeseim.shareDiffHunk", runShareDiff),
     vscode.commands.registerCommand("cheeseim.shareLog", runShareLog),
+    vscode.commands.registerCommand("cheeseim.setupLocalAgent", runSetupLocalAgent),
   );
 
   // Refresh status & project context when workspace trust is granted, without breaking open chats.
@@ -151,11 +187,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionRuntimeServ
 
   context.subscriptions.push(
     outputChannel,
+    agentRuntime,
     views,
     share,
     projects,
     git,
     new vscode.Disposable(() => {
+      void agentRuntime.stopAll();
       void session.dispose();
     }),
   );

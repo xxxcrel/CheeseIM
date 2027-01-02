@@ -1,0 +1,227 @@
+import * as vscode from "vscode";
+import {
+  detectLocalAgents,
+  type LocalAgentMode,
+  type LocalAgentRunnerKind,
+  type LocalAgentRuntime,
+  type ManagedLocalAgentConfig,
+} from "./agentRuntime";
+import type { SessionService } from "./contracts";
+import { updateTrustedBotUserId } from "./trustedBots";
+
+interface EnginePickItem extends vscode.QuickPickItem {
+  kindChoice: "existing" | "new";
+  existingBotUserId?: string;
+  runner?: LocalAgentRunnerKind;
+  binaryPath?: string;
+  iconPreset?: string;
+  defaultName?: string;
+}
+
+/**
+ * 30 秒无感接入向导：
+ * 自动探测本机 Claude / Codex / OpenCode / Ollama 或自定义 API Key，
+ * 自动调用 POST /api/im/bots 签发托管凭证（写入 SecretStorage）、拉入当前群、加入可信白名单并启动内置 Runtime。
+ */
+export async function runSetupLocalAgentWizard(
+  session: SessionService,
+  runtime: LocalAgentRuntime,
+  targetGroupId?: string,
+  globalState?: vscode.Memento,
+): Promise<boolean> {
+  const snap = session.getSnapshot();
+  if (!session.isConnected() || !snap.userId || !snap.endpoints) {
+    void vscode.window.showWarningMessage("CheeseIM: 请先登录并连接服务端后再接入本机 Agent。");
+    return false;
+  }
+  if (!session.createMyBot) {
+    void vscode.window.showWarningMessage("CheeseIM: 当前会话服务未启用自助 Bot 接口。");
+    return false;
+  }
+
+  const detected = detectLocalAgents();
+  const localConfigs = runtime.getConfigs().filter((c) => c.ownerUserId === snap.userId);
+  const picks: EnginePickItem[] = [];
+
+  // 1. 已托管的本机 Agent 可直接一键接入到其他群
+  for (const existing of localConfigs) {
+    picks.push({
+      label: `$(plug) 复用已有 Agent · ${existing.displayName}`,
+      description: `${existing.runner} · ${runtime.isRunning(existing.botUserId) ? "运行中" : "已离线"}`,
+      detail: `Bot ID: ${existing.botUserId}${targetGroupId ? " · 点击直接拉入当前群" : ""}`,
+      kindChoice: "existing",
+      existingBotUserId: existing.botUserId,
+    });
+  }
+
+  // 2. 自动探测到的本机 Coding Agent
+  for (const item of detected) {
+    picks.push({
+      label: `${item.present ? "$(sparkle)" : "$(terminal)"} ${item.label}`,
+      description: item.present ? "已探测到本机安装" : "未在 PATH 检测到（可手动指定路径）",
+      detail: item.binaryPath || `执行器: ${item.runner}`,
+      kindChoice: "new",
+      runner: item.runner,
+      binaryPath: item.binaryPath,
+      iconPreset: item.iconPreset,
+      defaultName: item.label,
+    });
+  }
+
+  // 3. 自定义 OpenAI / Gemini / DeepSeek / vLLM 兼容 API
+  picks.push({
+    label: "$(cloud) 自定义 OpenAI / Gemini / 私有模型 API",
+    description: "填 Base URL + API Key + Model（Key 仅存系统钥匙串）",
+    detail: "适用于公网 API 或企业内网 vLLM / Ollama / 模型网关",
+    kindChoice: "new",
+    runner: "openai_compat",
+    iconPreset: "agent",
+    defaultName: "AI Agent",
+  });
+
+  const chosen = await vscode.window.showQuickPick(picks, {
+    title: "CheeseIM: 无感接入本机 Agent（第 1/2 步：选择引擎）",
+    placeHolder: "选择已探测到的本机 Agent 或自定义 API 模型",
+    ignoreFocusOut: true,
+  });
+  if (!chosen) return false;
+
+  const endpointKey = `${snap.endpoints.apiBaseUrl}|${snap.endpoints.wsUrl}`;
+
+  if (chosen.kindChoice === "existing" && chosen.existingBotUserId) {
+    const cfg = localConfigs.find((c) => c.botUserId === chosen.existingBotUserId);
+    if (!cfg) return false;
+    if (targetGroupId) {
+      await runtime.attachGroup(cfg.botUserId, targetGroupId);
+      if (session.inviteGroupMembers) {
+        await session.inviteGroupMembers(targetGroupId, [cfg.botUserId]).catch(() => {});
+      }
+    }
+    await updateTrustedBotUserId("add", cfg.botUserId, globalState);
+    await runtime.startBot(cfg, snap.endpoints);
+    void vscode.window.showInformationMessage(
+      `CheeseIM: ${cfg.displayName} 已在线就绪，输入 @${cfg.mentionName} 即可远程操控。`,
+    );
+    return true;
+  }
+
+  const runner = chosen.runner ?? "openai_compat";
+  let binaryPath = chosen.binaryPath;
+  let apiBaseUrl: string | undefined;
+  let model: string | undefined;
+  let apiKey: string | undefined;
+
+  if (runner === "openai_compat") {
+    const isOllama = chosen.defaultName?.includes("Ollama");
+    const baseInput = await vscode.window.showInputBox({
+      title: "CheeseIM: 模型 API Base URL",
+      value: isOllama ? "http://127.0.0.1:11434/v1" : "https://api.openai.com/v1",
+      prompt: "输入 OpenAI 兼容接口地址（不含 /chat/completions）",
+      ignoreFocusOut: true,
+    });
+    if (!baseInput?.trim()) return false;
+    apiBaseUrl = baseInput.trim();
+
+    const modelInput = await vscode.window.showInputBox({
+      title: "CheeseIM: 模型名称",
+      value: isOllama ? "qwen2.5-coder" : "gpt-4o-mini",
+      prompt: "输入要调用的模型 ID",
+      ignoreFocusOut: true,
+    });
+    if (!modelInput?.trim()) return false;
+    model = modelInput.trim();
+
+    const keyInput = await vscode.window.showInputBox({
+      title: "CheeseIM: API Key（仅存本机钥匙串，Ollama 可留空）",
+      password: true,
+      prompt: "输入模型 API Key；本机 Ollama 无鉴权可直接回车跳过",
+      ignoreFocusOut: true,
+    });
+    if (keyInput === undefined) return false;
+    apiKey = keyInput.trim() || undefined;
+  } else if (!binaryPath) {
+    const pathInput = await vscode.window.showInputBox({
+      title: `CheeseIM: 指定 ${chosen.defaultName} 可执行文件路径`,
+      prompt: "输入本机 CLI 绝对路径",
+      placeHolder: "/usr/local/bin/claude",
+      ignoreFocusOut: true,
+    });
+    if (!pathInput?.trim()) return false;
+    binaryPath = pathInput.trim();
+  }
+
+  const modePick = await vscode.window.showQuickPick<
+    vscode.QuickPickItem & { mode: LocalAgentMode }
+  >(
+    [
+      {
+        label: "$(shield) 提案 + 拥有者审批（推荐）",
+        description: "你本人直接执行；群友触发时先发审批卡，需你点击「批准执行」",
+        mode: "propose_diff",
+      },
+      {
+        label: "$(eye) 仅只读分析",
+        description: "群成员均可直接触发只读分析，无写入/命令面",
+        mode: "readonly",
+      },
+    ],
+    {
+      title: "CheeseIM: 共享与安全档位（第 2/2 步）",
+      placeHolder: "选择该 Agent 在群内的执行权限策略",
+      ignoreFocusOut: true,
+    },
+  );
+  if (!modePick) return false;
+
+  const displayName =
+    (await vscode.window.showInputBox({
+      title: "CheeseIM: Agent 群内显示名称",
+      value: chosen.defaultName || "My Agent",
+      prompt: "群内将通过 @此名称 触发该 Agent",
+      ignoreFocusOut: true,
+    }))?.trim() || chosen.defaultName || "My Agent";
+
+  const created = await session.createMyBot({
+    displayName,
+    iconPreset: chosen.iconPreset || "agent",
+  });
+  if (!created.botUserId || !created.token) {
+    throw new Error("服务端未返回 Bot 凭证");
+  }
+
+  await runtime.saveBotToken(endpointKey, created.botUserId, created.token);
+  if (apiKey) {
+    await runtime.saveBotApiKey(created.botUserId, apiKey);
+  }
+
+  const cleanGroupId = targetGroupId ? targetGroupId.replace(/^g:/, "").trim() : "";
+  const cfg: ManagedLocalAgentConfig = {
+    botUserId: created.botUserId,
+    ownerUserId: snap.userId,
+    displayName: created.displayName || displayName,
+    iconPreset: created.iconPreset || chosen.iconPreset || "agent",
+    runner,
+    binaryPath,
+    apiBaseUrl,
+    model,
+    mode: modePick.mode,
+    mentionName: displayName.replace(/\s+/g, ""),
+    allowedGroupIds: cleanGroupId ? [cleanGroupId] : [],
+    paused: false,
+    workdir: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+  };
+  await runtime.upsertConfig(cfg);
+  await updateTrustedBotUserId("add", created.botUserId, globalState);
+
+  if (cleanGroupId && session.inviteGroupMembers) {
+    await session.inviteGroupMembers(cleanGroupId, [created.botUserId]);
+  }
+  await runtime.startBot(cfg, snap.endpoints);
+
+  void vscode.window.showInformationMessage(
+    cleanGroupId
+      ? `CheeseIM: ${cfg.displayName} 已自动加入当前群并上线！输入 @${cfg.mentionName} 即可操控。`
+      : `CheeseIM: ${cfg.displayName} 已创建并上线！可在任意群的「群机器人」中一键接入。`,
+  );
+  return true;
+}

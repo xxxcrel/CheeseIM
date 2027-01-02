@@ -246,8 +246,27 @@ export class WebviewBridge {
     this.post("openExternalLink", { url });
   }
 
+  public openFileLink(target: {
+    path: string;
+    line?: number;
+    endLine?: number;
+  }): void {
+    const payload: { path: string; line?: number; endLine?: number } = {
+      path: target.path,
+    };
+    if (target.line !== undefined) payload.line = target.line;
+    if (target.endLine !== undefined) payload.endLine = target.endLine;
+    this.post("openFileLink", payload);
+  }
+
   public manageTrustedBot(action: "add" | "remove", botUserId: string): void {
     this.post("manageTrustedBot", { action, botUserId });
+  }
+
+  public executeAgentCommand(command: string, replyToMsgId?: string): void {
+    const payload: { command: string; replyToMsgId?: string } = { command };
+    if (replyToMsgId) payload.replyToMsgId = replyToMsgId;
+    this.post("agentCommand", payload);
   }
 
   public retry(clientMsgId: string): void {

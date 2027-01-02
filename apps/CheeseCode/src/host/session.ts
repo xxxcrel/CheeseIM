@@ -25,6 +25,7 @@ import {
   type RosterSnapshot,
   type SessionState,
   type SyncEngineListener,
+  type UserBotRecord,
 } from "@cheeseim/sdk";
 import type { ConnectionPhase } from "../shared/events";
 import { FileUserCacheStore } from "./cacheStore";
@@ -2246,6 +2247,38 @@ export class SessionController implements SessionService {
     return engine.http.listOnlineDevices(token);
   }
 
+  async listMyBots(): Promise<UserBotRecord[]> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.listMyBots(token);
+  }
+
+  async createMyBot(payload: {
+    displayName: string;
+    iconPreset?: string;
+    ttlSeconds?: number;
+  }): Promise<UserBotRecord> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.createMyBot(token, payload);
+  }
+
+  async updateMyBot(
+    botUserId: string,
+    patch: { displayName?: string; iconPreset?: string; status?: "active" | "paused" },
+  ): Promise<UserBotRecord> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.updateMyBot(token, botUserId, patch);
+  }
+
+  async rotateMyBotToken(botUserId: string, ttlSeconds?: number): Promise<UserBotRecord> {
+    const { engine, token } = this.requireConnectedHttp();
+    return engine.http.rotateMyBotToken(token, botUserId, ttlSeconds);
+  }
+
+  async deleteMyBot(botUserId: string): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.deleteMyBot(token, botUserId);
+  }
+
   async kickoffDevice(deviceId: string): Promise<void> {
     const { engine, token } = this.requireConnectedHttp();
     const current = engine.getDiagnostics().deviceId === deviceId;
@@ -2389,6 +2422,16 @@ export class SessionController implements SessionService {
   async updateMyGroupNickname(groupId: string, nickname: string): Promise<void> {
     const { engine, token } = this.requireConnectedHttp();
     await engine.http.updateMyGroupNickname(token, groupId, nickname);
+    this.emitStateChange();
+  }
+
+  async updateGroupMemberNickname(
+    groupId: string,
+    userId: string,
+    nickname: string,
+  ): Promise<void> {
+    const { engine, token } = this.requireConnectedHttp();
+    await engine.http.updateGroupMemberNickname(token, groupId, userId, nickname);
     this.emitStateChange();
   }
 

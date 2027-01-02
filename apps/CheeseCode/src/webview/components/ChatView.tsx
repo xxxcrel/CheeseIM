@@ -1,6 +1,8 @@
 import {
   BotBrandAvatar,
   EMOJI_GROUPS,
+  formatStructuredMessagePreview,
+  isAgentBot,
   isBotUserId,
   resolveBotIconPreset,
 } from "@cheeseim/ui/primitives";
@@ -30,6 +32,10 @@ import type {
   SharePreviewProjection,
   UiActionKind,
 } from "../../shared/events";
+import {
+  collectSupersededAgentTaskMsgIds,
+  type FileLinkTarget,
+} from "@cheeseim/ui/primitives";
 import { parseBotCardMessage } from "../../shared/cardFormat";
 import {
   isTrustedCiSender,
@@ -120,7 +126,9 @@ export interface ChatViewProps {
   onLogPreviewEdit: (previewId: string, editedText: string) => void;
   onLocate: (ref: { serverMsgId?: string; localId: string }) => void;
   onOpenExternalLink: (url: string) => void;
+  onOpenFileLink?: (target: FileLinkTarget) => void;
   onManageTrustedBot: (action: "add" | "remove", botUserId: string) => void;
+  onExecuteAgentCommand?: (command: string, replyToMsgId?: string) => void;
   onLoadAttachmentMedia: (ref: {
     localId: string;
     serverMsgId?: string;
@@ -192,7 +200,7 @@ function messageContent(message: MessageProjection): string {
     return message.attachment.fileName || MEDIA_LABELS[message.attachment.kind];
   }
   const share = parseShareMessage(message.text);
-  if (!share) return message.text;
+  if (!share) return formatStructuredMessagePreview(message.text, message.senderName);
   return share.kind === "commit" ? share.subject : share.body;
 }
 
@@ -224,7 +232,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onLogPreviewEdit,
   onLocate,
   onOpenExternalLink,
+  onOpenFileLink,
   onManageTrustedBot,
+  onExecuteAgentCommand,
   onLoadAttachmentMedia,
   onDownloadAttachment,
   onLoadConversationDetail,
@@ -246,6 +256,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showInspector, setShowInspector] = useState<boolean>(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
   const [emojiGroupId, setEmojiGroupId] = useState<string>(EMOJI_GROUPS[0].id);
+  const [mentionMatch, setMentionMatch] = useState<{
+    start: number;
+    end: number;
+    query: string;
+  } | null>(null);
+  const [mentionIndex, setMentionIndex] = useState<number>(0);
 
   const [replyId, setReplyId] = useState<string>();
   const [copiedLocalId, setCopiedLocalId] = useState<string | null>(null);
@@ -268,7 +284,110 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setCopiedLocalId(null);
     setConfirmRevokeId(null);
     setShowEmojiPicker(false);
+    setMentionMatch(null);
   }, [messagesState?.conversationId, session.userId]);
+
+  const mentionCandidates = useMemo(() => {
+    if (messagesState?.kind !== "group") return [];
+    const members = conversationDetail?.members ?? [];
+    const seen = new Set<string>();
+    const list: Array<{ userId: string; displayName: string; isBot: boolean }> = [];
+    for (const m of members) {
+      if (m.userId === session.userId || seen.has(m.userId)) continue;
+      seen.add(m.userId);
+      list.push({
+        userId: m.userId,
+        displayName: m.displayName || m.userId,
+        isBot: isBotUserId(m.userId, session.trustedBotUserIds),
+      });
+    }
+    for (const botId of session.trustedBotUserIds ?? []) {
+      if (!seen.has(botId)) {
+        seen.add(botId);
+        list.push({ userId: botId, displayName: botId, isBot: true });
+      }
+    }
+    return list.sort((a, b) => Number(b.isBot) - Number(a.isBot));
+  }, [
+    messagesState?.kind,
+    conversationDetail?.members,
+    session.userId,
+    session.trustedBotUserIds,
+  ]);
+
+  const filteredMentions = useMemo(() => {
+    if (!mentionMatch || mentionCandidates.length === 0) return [];
+    const q = mentionMatch.query.toLowerCase();
+    return mentionCandidates
+      .filter(
+        (c) =>
+          !q ||
+          c.displayName.toLowerCase().includes(q) ||
+          c.userId.toLowerCase().includes(q),
+      )
+      .slice(0, 8);
+  }, [mentionMatch, mentionCandidates]);
+
+  const activeAgentTasks = useMemo(() => {
+    const items = messagesState?.items ?? [];
+    const allowlist = normalizeTrustedBotUserIds(session.trustedBotUserIds);
+    const byTask = new Map<
+      string,
+      { taskId: string; title: string; stage: string; status: string; version: number; localId: string }
+    >();
+    for (const msg of items) {
+      if (msg.revoked || msg.attachment) continue;
+      if (allowlist.length > 0 && !isTrustedCiSender(msg.senderId, allowlist)) continue;
+      const parsed = parseBotCardMessage(msg.text);
+      if (!parsed || !parsed.taskId || !parsed.status) continue;
+      const ver = parsed.version ?? 0;
+      const prev = byTask.get(parsed.taskId);
+      if (!prev || ver >= prev.version) {
+        byTask.set(parsed.taskId, {
+          taskId: parsed.taskId,
+          title: parsed.title,
+          stage: parsed.stage || parsed.status,
+          status: parsed.status,
+          version: ver,
+          localId: msg.localId,
+        });
+      }
+    }
+    return Array.from(byTask.values()).filter(
+      (t) => t.status === "running" || t.status === "waiting_approval",
+    );
+  }, [messagesState?.items, session.trustedBotUserIds]);
+
+  const detectMention = (text: string, caret: number) => {
+    if (mentionCandidates.length === 0) {
+      setMentionMatch(null);
+      return;
+    }
+    const before = text.slice(0, caret);
+    const m = before.match(/(?:^|\s)@([^\s@]{0,32})$/);
+    if (!m) {
+      setMentionMatch(null);
+      return;
+    }
+    const query = m[1];
+    setMentionMatch({ start: caret - query.length - 1, end: caret, query });
+    setMentionIndex(0);
+  };
+
+  const applyMention = (candidate: { userId: string; displayName: string }) => {
+    if (!mentionMatch || !draft || !draft.editable) return;
+    const token = `@${candidate.displayName} `;
+    const current = draft.text ?? "";
+    const next =
+      current.slice(0, mentionMatch.start) + token + current.slice(mentionMatch.end);
+    const caret = mentionMatch.start + token.length;
+    setMentionMatch(null);
+    onDraftChange(draft.draftVersion, next);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(caret, caret);
+    });
+  };
 
   useEffect(() => {
     if (!showEmojiPicker) return;
@@ -485,6 +604,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return () => window.cancelAnimationFrame(rafId);
   }, [messagesState, computeAndReportAtBottom]);
 
+  const supersededAgentIds = useMemo(() => {
+    if (!messagesState) return new Set<string>();
+    return collectSupersededAgentTaskMsgIds(
+      messagesState.items.map((m) => ({
+        id: m.localId,
+        text: m.text,
+        revoked: m.revoked,
+      })),
+    );
+  }, [messagesState]);
+
   const earliestSeq = useMemo(() => {
     if (!messagesState) {
       return 0;
@@ -566,6 +696,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (filteredMentions.length > 0 && !isComposingRef.current) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((idx) => (idx + 1) % filteredMentions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex(
+          (idx) => (idx - 1 + filteredMentions.length) % filteredMentions.length,
+        );
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        applyMention(
+          filteredMentions[Math.min(mentionIndex, filteredMentions.length - 1)],
+        );
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionMatch(null);
+        return;
+      }
+    }
     if (e.key === "Escape") {
       if (activeReply) {
         e.preventDefault();
@@ -782,6 +938,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onOpenExternalLink={onOpenExternalLink}
       />
 
+      {activeAgentTasks.length > 0 && (
+        <div className="agent-task-bar" role="status" aria-label="运行中的 Agent 任务">
+          {activeAgentTasks.map((task) => (
+            <div key={task.taskId} className="agent-task-chip">
+              <span
+                className={
+                  task.status === "waiting_approval"
+                    ? "agent-task-dot agent-task-dot-wait"
+                    : "agent-task-dot agent-task-dot-run"
+                }
+              />
+              <button
+                type="button"
+                className="agent-task-jump"
+                onClick={() => {
+                  const scroller = scrollRef.current;
+                  const target = scroller?.querySelector<HTMLElement>(
+                    `[data-local-id="${CSS.escape(task.localId)}"]`,
+                  );
+                  target?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+                title={`${task.title} (${task.taskId})`}
+              >
+                <span className="agent-task-title">{task.title}</span>
+                <span className="agent-task-stage">{task.stage}</span>
+              </button>
+              {onExecuteAgentCommand && session.phase === "connected" && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-xs"
+                  onClick={() =>
+                    onExecuteAgentCommand(`/agent cancel ${task.taskId}`)
+                  }
+                >
+                  取消
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="chat-workspace">
         <div className="chat-main-column">
           {sharePreview && (
@@ -844,6 +1042,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
         )}
 
         {messagesState.items.map((msg, idx) => {
+          if (supersededAgentIds.has(msg.localId)) {
+            return null;
+          }
+          const parsedAgentCard = !msg.revoked
+            ? parseBotCardMessage(msg.text)
+            : null;
+          const isAgentCard = Boolean(parsedAgentCard?.taskId);
           const prev = idx > 0 ? messagesState.items[idx - 1] : null;
           const dateLabel = formatDateDivider(msg.sendTime);
           const prevDateLabel = prev ? formatDateDivider(prev.sendTime) : null;
@@ -914,6 +1119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   "msg-row",
                   msg.isSelf ? "msg-row-self" : "msg-row-other",
                   grouped ? "msg-row-grouped" : "",
+                  isAgentCard ? "msg-row-agent" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -989,7 +1195,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       </span>
                     )}
 
-                    <div className="msg-bubble">
+                    <div className={isAgentCard ? "msg-bubble msg-bubble-agent" : "msg-bubble"}>
                       {!msg.revoked && msg.replyToMsgId && (
                         <blockquote className="msg-quote">{msg.replyToPreview || "引用消息"}</blockquote>
                       )}
@@ -1014,6 +1220,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
                             trustedBotUserIds={session.trustedBotUserIds}
                             trustedDomains={session.trustedHostingDomains}
                             onOpenExternalLink={onOpenExternalLink}
+                            onOpenFileLink={onOpenFileLink}
+                            onExecuteCommand={
+                              session.phase === "connected"
+                                ? onExecuteAgentCommand
+                                : undefined
+                            }
                             onCopyText={onCopyText}
                           />
                           <CiCard
@@ -1096,6 +1308,66 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <footer className="chat-composer" ref={composerRef}>
+            {filteredMentions.length > 0 && (
+              <div
+                className="mention-popover"
+                role="listbox"
+                aria-label="提及机器人或群成员"
+              >
+                {filteredMentions.map((item, idx) => (
+                  <button
+                    key={item.userId}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === mentionIndex}
+                    className={
+                      idx === mentionIndex
+                        ? "mention-item mention-item-active"
+                        : "mention-item"
+                    }
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      applyMention(item);
+                    }}
+                  >
+                    {item.isBot ? (
+                      <BotBrandAvatar
+                        preset={resolveBotIconPreset({
+                          userId: item.userId,
+                          displayName: item.displayName,
+                        })}
+                        size={20}
+                        radius={6}
+                      />
+                    ) : (
+                      <span className="mention-avatar-fallback" aria-hidden="true">
+                        {getInitials(item.displayName)}
+                      </span>
+                    )}
+                    <span className="mention-name">{item.displayName}</span>
+                    {item.isBot && (
+                      <span
+                        className={
+                          isAgentBot({
+                            userId: item.userId,
+                            displayName: item.displayName,
+                          })
+                            ? "badge badge-amber-soft"
+                            : "badge badge-bot"
+                        }
+                      >
+                        {isAgentBot({
+                          userId: item.userId,
+                          displayName: item.displayName,
+                        })
+                          ? "Agent"
+                          : "Bot"}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
             {showEmojiPicker && (
               <div
                 className="emoji-popover"
@@ -1256,7 +1528,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       return;
                     }
                     onDraftChange(draft.draftVersion, e.target.value);
+                    detectMention(
+                      e.target.value,
+                      e.target.selectionStart ?? e.target.value.length,
+                    );
                   }}
+                  onClick={(e) =>
+                    detectMention(
+                      e.currentTarget.value,
+                      e.currentTarget.selectionStart ?? e.currentTarget.value.length,
+                    )
+                  }
                   onKeyDown={handleComposerKeyDown}
                   onCompositionStart={handleCompositionStart}
                   onCompositionEnd={handleCompositionEnd}

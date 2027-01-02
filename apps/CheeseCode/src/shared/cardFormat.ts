@@ -34,6 +34,32 @@ const CARD_TONES: ReadonlySet<string> = new Set<CardTone>([
   "slate",
 ]);
 
+export type AgentTaskStatus =
+  | "running"
+  | "waiting_approval"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+const AGENT_TASK_STATUSES: ReadonlySet<string> = new Set<AgentTaskStatus>([
+  "running",
+  "waiting_approval",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "timed_out",
+]);
+
+const SAFE_AGENT_CMD_RE = /^\/agent [a-zA-Z0-9 _./:-]{1,192}$/;
+
+export function parseSafeAgentCommand(raw: string): string | null {
+  if (!raw.startsWith("cmd:")) return null;
+  const cmd = raw.slice(4).trim();
+  if (!SAFE_AGENT_CMD_RE.test(cmd)) return null;
+  return cmd;
+}
+
 export interface CardMetric {
   label: string;
   value: string;
@@ -47,6 +73,7 @@ export interface CardField {
 export interface CardAction {
   label: string;
   url: string;
+  command?: string;
 }
 
 export interface ParsedBotCard {
@@ -56,6 +83,10 @@ export interface ParsedBotCard {
   title: string;
   subtitle?: string;
   badge?: string;
+  taskId?: string;
+  stage?: string;
+  version?: number;
+  status?: AgentTaskStatus;
   metrics: CardMetric[];
   fields: CardField[];
   actions: CardAction[];
@@ -137,6 +168,10 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
   let title: string | undefined;
   let subtitle: string | undefined;
   let badge: string | undefined;
+  let taskId: string | undefined;
+  let stage: string | undefined;
+  let version: number | undefined;
+  let status: AgentTaskStatus | undefined;
   const metrics: CardMetric[] = [];
   const fields: CardField[] = [];
   const actions: CardAction[] = [];
@@ -164,6 +199,27 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
         if (badge !== undefined || !val.trim()) return null;
         badge = val.trim();
         break;
+      case "task":
+        if (taskId !== undefined || !val.trim()) return null;
+        taskId = val.trim();
+        break;
+      case "stage":
+        if (stage !== undefined || !val.trim()) return null;
+        stage = val.trim();
+        break;
+      case "ver": {
+        if (version !== undefined || !/^[1-9]\d*$/.test(val.trim())) return null;
+        const n = Number(val.trim());
+        if (!Number.isSafeInteger(n)) return null;
+        version = n;
+        break;
+      }
+      case "status": {
+        const s = val.trim();
+        if (status !== undefined || !AGENT_TASK_STATUSES.has(s)) return null;
+        status = s as AgentTaskStatus;
+        break;
+      }
       case "metric": {
         if (metrics.length >= 4) return null;
         const pair = splitPair(val);
@@ -182,7 +238,12 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
         if (actions.length >= 3) return null;
         const pair = splitPair(val);
         if (!pair) return null;
-        actions.push({ label: pair[0], url: pair[1] });
+        const cmd = parseSafeAgentCommand(pair[1]);
+        actions.push(
+          cmd
+            ? { label: pair[0], url: pair[1], command: cmd }
+            : { label: pair[0], url: pair[1] },
+        );
         break;
       }
       default:
@@ -201,6 +262,10 @@ export function parseBotCardMessage(rawText: string): ParsedBotCard | null {
     title,
     ...(subtitle ? { subtitle } : {}),
     ...(badge ? { badge } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(stage ? { stage } : {}),
+    ...(version !== undefined ? { version } : {}),
+    ...(status ? { status } : {}),
     metrics,
     fields,
     actions,

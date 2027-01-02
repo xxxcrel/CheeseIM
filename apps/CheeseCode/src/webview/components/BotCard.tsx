@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from "react";
 import {
+  AgentMarkdown,
+  type FileLinkTarget,
+} from "@cheeseim/ui/primitives";
+import {
   parseBotCardMessage,
   parseSafeCardLines,
   type CardTemplate,
@@ -26,6 +30,8 @@ export interface BotCardProps {
   trustedBotUserIds?: string[];
   trustedDomains?: string[];
   onOpenExternalLink: (url: string) => void;
+  onOpenFileLink?: (target: FileLinkTarget) => void;
+  onExecuteCommand?: (command: string, replyToServerMsgId?: string) => void;
   onCopyText: (text: string) => void;
 }
 
@@ -60,16 +66,20 @@ function renderInlineTokens(tokens: InlineCardToken[]) {
 }
 
 /**
- * 渲染可信 `[CheeseIM Card v1]` 富文本通知卡片（纯文本节点渲染，零 raw HTML）。
+ * 渲染可信 `[CheeseIM Card v1]` 通知卡片；带 `taskId` 的 Agent 消息采用原生轻排版与 `AgentMarkdown`。
  */
 export const BotCard: React.FC<BotCardProps> = ({
   message,
   trustedBotUserIds,
   trustedDomains,
   onOpenExternalLink,
+  onOpenFileLink,
+  onExecuteCommand,
   onCopyText,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [confirmCmd, setConfirmCmd] = useState<string | null>(null);
+  const [sentCmd, setSentCmd] = useState<string | null>(null);
 
   const allowlist = useMemo(
     () => normalizeTrustedBotUserIds(trustedBotUserIds),
@@ -87,11 +97,18 @@ export const BotCard: React.FC<BotCardProps> = ({
 
   const safeActions = useMemo(() => {
     if (!parsed) return [];
-    const out: Array<{ label: string; url: string }> = [];
+    const out: Array<
+      | { kind: "url"; label: string; url: string }
+      | { kind: "command"; label: string; command: string }
+    > = [];
     for (const action of parsed.actions) {
+      if (action.command) {
+        out.push({ kind: "command", label: action.label, command: action.command });
+        continue;
+      }
       const checked = parseTrustedHostingUrl(action.url, trustedDomains);
       if (checked) {
-        out.push({ label: action.label, url: checked.url });
+        out.push({ kind: "url", label: action.label, url: checked.url });
       }
     }
     return out;
@@ -101,6 +118,24 @@ export const BotCard: React.FC<BotCardProps> = ({
     () => (parsed?.body ? parseSafeCardLines(parsed.body) : []),
     [parsed?.body],
   );
+
+  const handleCommandClick = (command: string) => {
+    if (!onExecuteCommand) return;
+    const isHighRisk = /^\/agent\s+approve\b/i.test(command);
+    if (isHighRisk && confirmCmd !== command) {
+      setConfirmCmd(command);
+      window.setTimeout(() => {
+        setConfirmCmd((prev) => (prev === command ? null : prev));
+      }, 4000);
+      return;
+    }
+    setConfirmCmd(null);
+    setSentCmd(command);
+    onExecuteCommand(command, message.serverMsgId);
+    window.setTimeout(() => {
+      setSentCmd((prev) => (prev === command ? null : prev));
+    }, 2000);
+  };
 
   if (!parsed) return null;
   if (allowlist.length > 0 && !trusted) {
@@ -115,6 +150,114 @@ export const BotCard: React.FC<BotCardProps> = ({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1200);
   };
+
+  // Native AI Agent conversational rendering for cards carrying a taskId.
+  if (parsed.taskId) {
+    const status = parsed.status || "succeeded";
+    if (status === "running") {
+      return (
+        <div className="agent-running-bar" data-agent-status="running">
+          <span className="agent-pulse-dot" aria-hidden="true" />
+          <span className="agent-running-title">{parsed.title}</span>
+          {parsed.subtitle && (
+            <span className="agent-running-sub" title={parsed.subtitle}>
+              {parsed.subtitle}
+            </span>
+          )}
+          {safeActions
+            .filter((a) => a.kind === "command")
+            .map((act) => (
+              <button
+                key={act.command}
+                type="button"
+                className="btn-secondary btn-xs"
+                disabled={!onExecuteCommand}
+                onClick={() => handleCommandClick(act.command)}
+              >
+                {sentCmd === act.command ? "已发送" : act.label}
+              </button>
+            ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="agent-reply-shell" data-agent-status={status}>
+        <div className="agent-reply-meta">
+          <span
+            className={`agent-status-dot agent-status-${status}`}
+            aria-hidden="true"
+          />
+          <span className="agent-reply-title">{parsed.title}</span>
+          {parsed.subtitle && (
+            <span className="agent-reply-elapsed">{parsed.subtitle}</span>
+          )}
+          <button
+            type="button"
+            className="btn-icon btn-xs agent-reply-copy"
+            onClick={handleCopy}
+            title={copied ? "已复制" : "复制回复"}
+            aria-label={copied ? "已复制" : "复制回复"}
+          >
+            {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+          </button>
+        </div>
+
+        {parsed.body && (
+          <div className="agent-reply-body">
+            <AgentMarkdown
+              content={parsed.body}
+              onOpenFileLink={onOpenFileLink}
+              onOpenExternalLink={onOpenExternalLink}
+              onCopyText={onCopyText}
+              compact
+            />
+          </div>
+        )}
+
+        {(status === "waiting_approval" || safeActions.length > 0) && (
+          <div className="agent-approval-bar">
+            {safeActions.map((act) =>
+              act.kind === "command" ? (
+                <button
+                  key={act.command}
+                  type="button"
+                  className={
+                    /^\/agent\s+approve\b/i.test(act.command) ||
+                    confirmCmd === act.command
+                      ? "btn-primary btn-xs rich-card-cmd-btn"
+                      : "btn-secondary btn-xs rich-card-cmd-btn"
+                  }
+                  disabled={!onExecuteCommand}
+                  onClick={() => handleCommandClick(act.command)}
+                  title={act.command}
+                >
+                  <span>
+                    {sentCmd === act.command
+                      ? "已发送"
+                      : confirmCmd === act.command
+                        ? `确认${act.label}?`
+                        : act.label}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  key={act.url}
+                  type="button"
+                  className="btn-secondary btn-xs link-card-btn"
+                  onClick={() => onOpenExternalLink(act.url)}
+                  title={act.url}
+                >
+                  <IconExternalLink size={12} />
+                  <span>{act.label}</span>
+                </button>
+              ),
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -198,18 +341,41 @@ export const BotCard: React.FC<BotCardProps> = ({
           {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
           <span>{copied ? "已复制" : "复制内容"}</span>
         </button>
-        {safeActions.map((act) => (
-          <button
-            key={act.url}
-            type="button"
-            className="btn-secondary btn-xs rich-card-action-btn"
-            onClick={() => onOpenExternalLink(act.url)}
-            title={act.url}
-          >
-            <IconExternalLink size={12} />
-            <span>{act.label}</span>
-          </button>
-        ))}
+        {safeActions.map((act) =>
+          act.kind === "command" ? (
+            <button
+              key={act.command}
+              type="button"
+              className={
+                /^\/agent\s+approve\b/i.test(act.command) || confirmCmd === act.command
+                  ? "btn-primary btn-xs rich-card-cmd-btn"
+                  : "btn-secondary btn-xs rich-card-cmd-btn"
+              }
+              disabled={!onExecuteCommand}
+              onClick={() => handleCommandClick(act.command)}
+              title={act.command}
+            >
+              <span>
+                {sentCmd === act.command
+                  ? "已发送"
+                  : confirmCmd === act.command
+                    ? `确认${act.label}?`
+                    : act.label}
+              </span>
+            </button>
+          ) : (
+            <button
+              key={act.url}
+              type="button"
+              className="btn-secondary btn-xs link-card-btn"
+              onClick={() => onOpenExternalLink(act.url)}
+              title={act.url}
+            >
+              <IconExternalLink size={12} />
+              <span>{act.label}</span>
+            </button>
+          ),
+        )}
       </div>
     </div>
   );

@@ -116,4 +116,39 @@ describe("cardFormat [CheeseIM Card v1]", () => {
     expect(parseTrustedHostingUrl("https://evil.example/a/b/releases")).toBeNull();
     expect(parseTrustedHostingUrl("https://user:pass@github.com/a/b")).toBeNull();
   });
+
+  it("parses Agent task metadata and cmd: interactive control actions safely", () => {
+    const raw = [
+      "[CheeseIM Card v1] alert · amber",
+      "title=等待拥有者审批",
+      "badge=待审批",
+      "task=t_9f3a1c",
+      "stage=approval",
+      "ver=2",
+      "status=waiting_approval",
+      "action=批准执行|cmd:/agent approve t_9f3a1c n_82be",
+      "action=拒绝|cmd:/agent reject t_9f3a1c n_82be",
+      "---",
+      "- 请确认变更",
+      CARD_END_MARKER,
+    ].join("\n");
+
+    const parsed = parseBotCardMessage(raw);
+    expect(parsed?.taskId).toBe("t_9f3a1c");
+    expect(parsed?.stage).toBe("approval");
+    expect(parsed?.version).toBe(2);
+    expect(parsed?.status).toBe("waiting_approval");
+    expect(parsed?.actions[0].command).toBe("/agent approve t_9f3a1c n_82be");
+    expect(parsed?.actions[1].command).toBe("/agent reject t_9f3a1c n_82be");
+
+    // Unsafe shell chars in cmd: are NOT parsed as command.
+    const unsafe = [
+      "[CheeseIM Card v1] alert · amber",
+      "title=Injected",
+      "action=Run|cmd:/agent approve t_1; rm -rf /",
+      "---",
+      CARD_END_MARKER,
+    ].join("\n");
+    expect(parseBotCardMessage(unsafe)?.actions[0].command).toBeUndefined();
+  });
 });

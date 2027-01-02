@@ -130,14 +130,16 @@ export type ConversationActionKind =
   | "editGroupNotice"
   | "editMyGroupNick"
   | "toggleProjectBind"
-  | "toggleDefaultProject";
+  | "toggleDefaultProject"
+  | "attachLocalAgent";
 
 export type GroupMemberActionKind =
   | "setAdmin"
   | "unsetAdmin"
   | "mute"
   | "unmute"
-  | "kick";
+  | "kick"
+  | "rename";
 
 export interface GroupDetailProjection {
   groupId: string;
@@ -354,9 +356,17 @@ export type OpenExternalLinkMessage = WebviewMessageBase<
   "openExternalLink",
   { url: string }
 >;
+export type OpenFileLinkMessage = WebviewMessageBase<
+  "openFileLink",
+  { path: string; line?: number; endLine?: number }
+>;
 export type ManageTrustedBotMessage = WebviewMessageBase<
   "manageTrustedBot",
   { action: "add" | "remove"; botUserId: string }
+>;
+export type AgentCommandMessage = WebviewMessageBase<
+  "agentCommand",
+  { command: string; replyToMsgId?: string }
 >;
 export type RetryMessage = WebviewMessageBase<"retry", { clientMsgId: string }>;
 export type FocusMessage = WebviewMessageBase<"focus", { focused: boolean }>;
@@ -434,7 +444,9 @@ export type WebviewToHostMessage =
   | UpdateSettingsMessage
   | DeviceActionMessage
   | OpenExternalLinkMessage
-  | ManageTrustedBotMessage;
+  | OpenFileLinkMessage
+  | ManageTrustedBotMessage
+  | AgentCommandMessage;
 
 export interface HostMessageBase<T extends string, P> {
   v: typeof PROTOCOL_VERSION;
@@ -621,6 +633,7 @@ const CONVERSATION_ACTIONS: ReadonlySet<string> = new Set<ConversationActionKind
   "editMyGroupNick",
   "toggleProjectBind",
   "toggleDefaultProject",
+  "attachLocalAgent",
 ]);
 
 const GROUP_MEMBER_ACTIONS: ReadonlySet<string> = new Set<GroupMemberActionKind>([
@@ -629,6 +642,7 @@ const GROUP_MEMBER_ACTIONS: ReadonlySet<string> = new Set<GroupMemberActionKind>
   "mute",
   "unmute",
   "kick",
+  "rename",
 ]);
 
 const RECEIVE_OPTS: ReadonlySet<number> = new Set([0, 1, 2]);
@@ -964,6 +978,25 @@ export function parseWebviewToHostMessage(
       return { ok: true, value: raw as unknown as OpenExternalLinkMessage };
     }
 
+    case "openFileLink": {
+      const err = hasOnlyKeys(p, new Set(["path", "line", "endLine"]));
+      if (err) return fail(`openFileLink payload: ${err}`);
+      if (!isBoundedNonEmptyString(p.path, 1024)) {
+        return fail("openFileLink payload: invalid path");
+      }
+      if ("line" in p && p.line !== undefined) {
+        if (typeof p.line !== "number" || !Number.isSafeInteger(p.line) || p.line < 1) {
+          return fail("openFileLink payload: invalid line");
+        }
+      }
+      if ("endLine" in p && p.endLine !== undefined) {
+        if (typeof p.endLine !== "number" || !Number.isSafeInteger(p.endLine) || p.endLine < 1) {
+          return fail("openFileLink payload: invalid endLine");
+        }
+      }
+      return { ok: true, value: raw as unknown as OpenFileLinkMessage };
+    }
+
     case "manageTrustedBot": {
       const err = hasOnlyKeys(p, new Set(["action", "botUserId"]));
       if (err) return fail(`manageTrustedBot payload: ${err}`);
@@ -974,6 +1007,21 @@ export function parseWebviewToHostMessage(
         return fail("manageTrustedBot payload: invalid botUserId");
       }
       return { ok: true, value: raw as unknown as ManageTrustedBotMessage };
+    }
+
+    case "agentCommand": {
+      const err = hasOnlyKeys(p, new Set(["command", "replyToMsgId"]));
+      if (err) return fail(`agentCommand payload: ${err}`);
+      if (
+        typeof p.command !== "string" ||
+        !/^\/agent [a-zA-Z0-9 _./:-]{1,192}$/.test(p.command.trim())
+      ) {
+        return fail("agentCommand payload: invalid command");
+      }
+      if (!isOptionalNonEmptyBoundedString(p, "replyToMsgId")) {
+        return fail("agentCommand payload: invalid replyToMsgId");
+      }
+      return { ok: true, value: raw as unknown as AgentCommandMessage };
     }
 
     case "retry": {
