@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"log"
 	"net/http"
@@ -33,6 +34,10 @@ func main() {
 
 	dockSvc := dock.New()
 	notifySvc := notifications.New()
+	agentSvc := service.NewAgentService()
+	if err := agentSvc.Start(context.Background()); err != nil {
+		log.Printf("agent-core embedded start skipped: %v", err)
+	}
 
 	app := application.New(application.Options{
 		Name:         "CheeseDesk",
@@ -41,6 +46,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(dockSvc),
 			application.NewService(notifySvc),
+			application.NewService(agentSvc),
 			application.NewService(service.NewAuthService(rt)),
 			application.NewService(service.NewChatService(rt)),
 			application.NewService(service.NewRosterService(rt)),
@@ -69,6 +75,7 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 		OnShutdown: func() {
+			agentSvc.Stop()
 			rt.MarkQuitting()
 		},
 	})

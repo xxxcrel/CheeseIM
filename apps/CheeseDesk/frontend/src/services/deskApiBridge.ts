@@ -7,6 +7,15 @@ import type {
 
 const ROSTER_SERVICE_PREFIX = "github.com/cheeseim/cheesedesk/internal/service.RosterService";
 const SETTINGS_SERVICE_PREFIX = "github.com/cheeseim/cheesedesk/internal/service.SettingsService";
+const AGENT_SERVICE_PREFIX = "github.com/cheeseim/cheesedesk/internal/service.AgentService";
+
+export interface DeskAgentRuntimeInfo {
+  hostKind: string;
+  addr: string;
+  authToken: string;
+  wsUrl: string;
+  running: boolean;
+}
 
 export interface DeskUserProfile {
   userId: string;
@@ -126,4 +135,8 @@ export async function deskListOnlineDevices(): Promise<OnlineDeviceRecord[]> {
 export async function deskListAppIcons(): Promise<DeskAppIconPreset[]> {
   const res = await Call.ByName(`${SETTINGS_SERVICE_PREFIX}.ListAppIcons`);
   return Array.isArray(res) ? (res as DeskAppIconPreset[]) : [];
+}
+
+export async function deskGetAgentRuntimeInfo(): Promise<DeskAgentRuntimeInfo> {
+  return (await Call.ByName(`${AGENT_SERVICE_PREFIX}.GetRuntimeInfo`)) as DeskAgentRuntimeInfo;
 }

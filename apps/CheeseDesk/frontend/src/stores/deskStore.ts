@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  AGENT_THREAD_MARKER,
   applyVisualPreferences,
   buildDirectConversationId,
   buildGroupConversationId,
@@ -19,10 +20,14 @@ import {
   ReceiveOption,
   resolveEffectiveTheme,
   resolvePreviewText,
+  type AgentDiffSummary,
+  type AgentEngineOption,
+  type AgentThreadMeta,
   type ConnectionStatus,
   type ConversationRecord,
   type EndpointConfig,
   type IMUIStore,
+  type LiveAgentTurnState,
   type MediaTypeName,
   type MediaVariantName,
   type MessageDeliveryState,
@@ -61,6 +66,7 @@ import {
 } from "../services/mediaBridge";
 import {
   deskAppIconUrl,
+  deskGetAgentRuntimeInfo,
   deskGetGroupDetail,
   deskGetMyProfile,
   deskLeaveGroup,
@@ -74,6 +80,7 @@ import {
   deskUpdateMyGroupNickname,
   deskUpdateProfile,
   deskUploadAvatarBytes,
+  type DeskAgentRuntimeInfo,
 } from "../services/deskApiBridge";
 
 export { applyVisualPreferences, resolveEffectiveTheme };
@@ -630,6 +637,113 @@ function trimMessageWindow(items: MessageRecord[]): MessageRecord[] {
   return items.slice(items.length - MAX_ACTIVE_WINDOW_MESSAGES);
 }
 
+let agentDaemonInfo: DeskAgentRuntimeInfo | null = null;
+let agentWs: WebSocket | null = null;
+let agentWsReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let agentWsDisposed = false;
+
+async function agentDaemonFetch<T>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  if (!agentDaemonInfo || !agentDaemonInfo.running) {
+    agentDaemonInfo = await deskGetAgentRuntimeInfo();
+  }
+  if (!agentDaemonInfo || !agentDaemonInfo.running || !agentDaemonInfo.addr) {
+    throw new Error("本机 Agent Core 未运行");
+  }
+  const res = await fetch(`http://${agentDaemonInfo.addr}${path}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${agentDaemonInfo.authToken}`,
+      "Content-Type": "application/json",
+      ...(init.headers || {}),
+    },
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `Agent daemon HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+function stopAgentWs(): void {
+  agentWsDisposed = true;
+  if (agentWsReconnectTimer) {
+    clearTimeout(agentWsReconnectTimer);
+    agentWsReconnectTimer = null;
+  }
+  if (agentWs) {
+    try {
+      agentWs.close();
+    } catch {
+      // ignore
+    }
+    agentWs = null;
+  }
+}
+
+function mapDaemonStepKind(
+  rawKind: string | undefined,
+): LiveAgentTurnState["steps"][number]["kind"] {
+  switch (rawKind) {
+    case "read":
+      return "read";
+    case "search":
+      return "search";
+    case "exec":
+    case "execute":
+      return "exec";
+    case "edit":
+      return "edit";
+    case "error":
+      return "error";
+    case "done":
+      return "done";
+    default:
+      return "think";
+  }
+}
+
+function normalizeDaemonThreads(raw: unknown): Record<string, AgentThreadMeta> {
+  const out: Record<string, AgentThreadMeta> = {};
+  if (!Array.isArray(raw)) return out;
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const t = item as Record<string, unknown>;
+    const conversationId = String(t.conversationId ?? "");
+    if (!conversationId) continue;
+    out[conversationId] = {
+      conversationId,
+      title: typeof t.title === "string" ? t.title : undefined,
+      repoRoot: String(t.repoRoot ?? ""),
+      worktreePath: typeof t.worktreePath === "string" ? t.worktreePath : undefined,
+      branchName: typeof t.branchName === "string" ? t.branchName : undefined,
+      baseRev: typeof t.baseRev === "string" ? t.baseRev : undefined,
+      activeAgentId: String(t.activeAgentId ?? "agy"),
+      permissionMode:
+        t.permissionMode === "plan" || t.permissionMode === "auto" ? t.permissionMode : "ask",
+      useWorktree: Boolean(t.useWorktree),
+      archived: Boolean(t.archived),
+    };
+  }
+  return out;
+}
+
+function normalizeDaemonEngines(raw: unknown): AgentEngineOption[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((e) => ({
+      id: String(e.id ?? e.engineType ?? ""),
+      displayName: String(e.displayName ?? e.name ?? e.id ?? ""),
+      engineType: typeof e.engineType === "string" ? e.engineType : undefined,
+      available: typeof e.available === "boolean" ? e.available : undefined,
+      installHint: typeof e.installHint === "string" ? e.installHint : undefined,
+    }))
+    .filter((e) => Boolean(e.id));
+}
+
 /**
  * CheeseDesk 跨平台桌面端（Wails v3）统一前端 Store：
  * 实现共享 IMUIStore 契约，将 Go Core 服务与 Wails 事件桥接至 @cheeseim/ui 视图树。
@@ -769,6 +883,140 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
             })
             .catch(() => {});
         }
+        // 初始化连接内嵌 agent-core daemon 并订阅本机 WS 逐字流
+        void (async () => {
+          try {
+            const info = await deskGetAgentRuntimeInfo();
+            agentDaemonInfo = info;
+            if (!info.running || !info.addr) return;
+            const [enginesRaw, threadsRaw] = await Promise.all([
+              agentDaemonFetch<unknown>("/v1/agents/detect").catch(() => []),
+              agentDaemonFetch<unknown>("/v1/threads").catch(() => []),
+            ]);
+            set({
+              agentEngines: normalizeDaemonEngines(enginesRaw),
+              agentThreads: normalizeDaemonThreads(threadsRaw),
+            });
+            agentWsDisposed = false;
+            const connectWs = () => {
+              if (agentWsDisposed || !agentDaemonInfo?.wsUrl) return;
+              if (agentWs) {
+                try {
+                  agentWs.close();
+                } catch {
+                  // ignore
+                }
+              }
+              const ws = new WebSocket(agentDaemonInfo.wsUrl);
+              agentWs = ws;
+              ws.onmessage = (evt) => {
+                let msg: {
+                  type?: string;
+                  conversationId?: string;
+                  taskId?: string;
+                  payload?: Record<string, unknown>;
+                };
+                try {
+                  msg = JSON.parse(String(evt.data ?? ""));
+                } catch {
+                  return;
+                }
+                const convId = msg.conversationId || "";
+                const taskId = msg.taskId || "";
+                const payload = msg.payload || {};
+                if (!convId && msg.type !== "runtime_yielding") return;
+                if (msg.type === "runtime_yielding") {
+                  if (agentWsReconnectTimer) clearTimeout(agentWsReconnectTimer);
+                  agentWsReconnectTimer = setTimeout(() => {
+                    void deskGetAgentRuntimeInfo()
+                      .then((nextInfo) => {
+                        agentDaemonInfo = nextInfo;
+                        if (nextInfo.running) connectWs();
+                      })
+                      .catch(() => {});
+                  }, 1500);
+                  return;
+                }
+                set((prev) => {
+                  const current = { ...(prev.liveAgentTurns || {}) };
+                  const existing = current[convId];
+                  switch (msg.type) {
+                    case "turn_started":
+                      current[convId] = {
+                        taskId,
+                        conversationId: convId,
+                        agentName: String(payload.agentName ?? "Agent"),
+                        streamingText: "",
+                        steps: [],
+                        status: "running",
+                      };
+                      break;
+                    case "text_delta":
+                      if (existing && existing.taskId === taskId) {
+                        current[convId] = {
+                          ...existing,
+                          streamingText: existing.streamingText + String(payload.text ?? ""),
+                        };
+                      }
+                      break;
+                    case "tool_step":
+                      if (existing && existing.taskId === taskId) {
+                        const label = String(payload.title ?? payload.kind ?? "step").slice(0, 80);
+                        const nextSteps = [
+                          ...existing.steps,
+                          { kind: mapDaemonStepKind(String(payload.kind ?? "")), label },
+                        ].slice(-16);
+                        current[convId] = { ...existing, steps: nextSteps };
+                      }
+                      break;
+                    case "permission_requested":
+                      if (existing && existing.taskId === taskId) {
+                        current[convId] = {
+                          ...existing,
+                          status: "waiting_approval",
+                          pendingPermission: {
+                            nonce: String(payload.nonce ?? ""),
+                            taskId,
+                            title: String(payload.toolTitle ?? "需要审批"),
+                            detail: typeof payload.toolKind === "string" ? payload.toolKind : undefined,
+                            expiresAt: typeof payload.expiresAt === "number" ? payload.expiresAt : undefined,
+                          },
+                        };
+                      }
+                      break;
+                    case "permission_resolved":
+                      if (existing && existing.taskId === taskId) {
+                        current[convId] = {
+                          ...existing,
+                          status: "running",
+                          pendingPermission: undefined,
+                        };
+                      }
+                      break;
+                    case "turn_completed":
+                      if (existing && existing.taskId === taskId) {
+                        delete current[convId];
+                      }
+                      break;
+                    default:
+                      return prev;
+                  }
+                  return { liveAgentTurns: current };
+                });
+              };
+              ws.onclose = () => {
+                if (agentWs === ws) agentWs = null;
+                if (!agentWsDisposed) {
+                  if (agentWsReconnectTimer) clearTimeout(agentWsReconnectTimer);
+                  agentWsReconnectTimer = setTimeout(connectWs, 3000);
+                }
+              };
+            };
+            connectWs();
+          } catch {
+            // 未运行 agent-core 时静默跳过，保持普通 IM 功能可用
+          }
+        })();
       }
     } catch (err) {
       get().showErrorToast?.(err);
@@ -830,6 +1078,7 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   },
 
   logout: async () => {
+    stopAgentWs();
     try {
       await AuthService.Logout();
     } finally {
@@ -844,6 +1093,8 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
         replyTarget: null,
         roster: emptyRoster,
         blacklist: [],
+        agentThreads: {},
+        liveAgentTurns: {},
         searchOpen: false,
         inspectorOpen: false,
         createGroupOpen: false,
@@ -1065,6 +1316,32 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
   sendText: async (conversationId, text) => {
     const clean = text.trim();
     if (!conversationId || !clean) return;
+    const thread = get().agentThreads?.[conversationId];
+    if (thread) {
+      const reply = get().replyTarget;
+      const selfId = get().session?.userId || "";
+      try {
+        await agentDaemonFetch<{ taskId: string }>(
+          `/v1/threads/${encodeURIComponent(conversationId)}/turns`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              prompt: clean,
+              quotedText: reply ? `${reply.senderName}: ${reply.preview}` : "",
+              senderId: selfId,
+              isOwner: true,
+            }),
+          },
+        );
+        set((prev) => ({
+          draftsByConv: { ...prev.draftsByConv, [conversationId]: "" },
+          replyTarget: null,
+        }));
+      } catch (err) {
+        get().showErrorToast?.(err);
+      }
+      return;
+    }
     const reply = get().replyTarget;
     const payload = reply ? `> ${reply.senderName}: ${reply.preview}\n${clean}` : clean;
     try {
@@ -1438,6 +1715,106 @@ export const useDeskStore = create<DeskStoreState>((set, get) => ({
     if (!nextName) return;
     await deskRenameGroupBot(groupId, botUserId, nextName);
     get().showToast("info", `已重命名为 ${nextName}`);
+  },
+
+  createAgentThread: async (input) => {
+    const selfId = get().session?.userId || "";
+    const groupName = `${input.title} ${AGENT_THREAD_MARKER}`;
+    const group = await RosterService.CreateGroup(groupName, [input.activeAgentId].filter(Boolean));
+    const groupId = (group as { groupId?: string })?.groupId || "";
+    if (!groupId) {
+      throw new Error("创建 Agent Thread 群失败");
+    }
+    const conversationId = buildGroupConversationId(groupId);
+    const created = await agentDaemonFetch<Record<string, unknown>>("/v1/threads", {
+      method: "POST",
+      body: JSON.stringify({
+        conversationId,
+        title: input.title,
+        repoRoot: input.repoRoot,
+        activeAgentId: input.activeAgentId,
+        permissionMode: input.permissionMode,
+        useWorktree: input.useWorktree,
+        isPersonalThread: true,
+        ownerUserId: selfId,
+      }),
+    });
+    const metaMap = normalizeDaemonThreads([created]);
+    set((prev) => ({
+      agentThreads: { ...(prev.agentThreads || {}), ...metaMap },
+      navTab: "agents",
+    }));
+    await get().openGroupChat(groupId, input.title);
+    return conversationId;
+  },
+
+  updateAgentThread: async (conversationId, patch) => {
+    const updated = await agentDaemonFetch<Record<string, unknown>>(
+      `/v1/threads/${encodeURIComponent(conversationId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      },
+    );
+    const metaMap = normalizeDaemonThreads([updated]);
+    set((prev) => ({
+      agentThreads: { ...(prev.agentThreads || {}), ...metaMap },
+    }));
+  },
+
+  resetAgentThread: async (conversationId) => {
+    await agentDaemonFetch(
+      `/v1/threads/${encodeURIComponent(conversationId)}/reset`,
+      { method: "POST" },
+    );
+    get().showToast("info", "已重置 ACP 上下文并清空审批白名单");
+  },
+
+  resolveAgentPermission: async (nonce, decision) => {
+    const selfId = get().session?.userId || "";
+    await agentDaemonFetch(
+      `/v1/permissions/${encodeURIComponent(nonce)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision, actorUserId: selfId, isOwner: true }),
+      },
+    );
+  },
+
+  reviewThreadDiff: async (conversationId) => {
+    return agentDaemonFetch<AgentDiffSummary>(
+      `/v1/threads/${encodeURIComponent(conversationId)}/diff`,
+    );
+  },
+
+  commitThreadWorktree: async (conversationId, message) => {
+    await agentDaemonFetch(
+      `/v1/threads/${encodeURIComponent(conversationId)}/commit`,
+      {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      },
+    );
+    get().showToast("info", "已在 Worktree 分支提交");
+  },
+
+  mergeThreadWorktree: async (conversationId) => {
+    await agentDaemonFetch(
+      `/v1/threads/${encodeURIComponent(conversationId)}/merge`,
+      { method: "POST" },
+    );
+    get().showToast("info", "已合并回主工作区");
+  },
+
+  cleanupThreadWorktree: async (conversationId, force = false) => {
+    await agentDaemonFetch(
+      `/v1/threads/${encodeURIComponent(conversationId)}/cleanup`,
+      {
+        method: "POST",
+        body: JSON.stringify({ force }),
+      },
+    );
+    get().showToast("info", "已清理 Worktree");
   },
 
   updateUserReceiveOpt: async (receiveOpt) => {
