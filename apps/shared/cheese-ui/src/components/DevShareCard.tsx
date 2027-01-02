@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { BotBrandIcon, resolveBotIconPreset } from "../primitives/BotIcons";
 import {
+  AgentChangesSummaryBar,
+  AgentStepsDisclosure,
+} from "../primitives/AgentActivityBars";
+import {
   AgentMarkdown,
   type FileLinkTarget,
 } from "../primitives/AgentMarkdown";
@@ -549,9 +553,45 @@ export function DevShareCard({
       const cancelAction = parsed.actions.find(
         (a) => a.command && /^\/agent\s+cancel\b/i.test(a.command),
       );
-      const copyPayload = [parsed.title, parsed.body].filter(Boolean).join("\n");
 
       if (taskStatus === "running") {
+        const taskSteps = parsed.steps ?? [];
+        if (taskSteps.length > 0) {
+          return (
+            <div
+              className="w-full flex flex-col gap-1 px-3 py-1.5 rounded-[10px] whitespace-normal"
+              style={{
+                background: "var(--selection-bg, rgba(245, 184, 0, 0.10))",
+                border: "1px solid var(--selection-border, rgba(245, 184, 0, 0.30))",
+              }}
+            >
+              <div className="w-full flex items-center justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
+                  <AgentStepsDisclosure steps={taskSteps} running compact />
+                </div>
+                {cancelAction?.command && onExecuteCommand && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cmd = cancelAction.command!;
+                      setSentCmd(cmd);
+                      onExecuteCommand(cmd);
+                    }}
+                    className="px-2 py-0.5 rounded-[5px] text-[11px] font-medium shrink-0 cursor-pointer"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      color: "var(--ink-secondary)",
+                      border: "1px solid var(--border-hairline)",
+                    }}
+                  >
+                    {sentCmd === cancelAction.command ? "已取消" : "取消"}
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div
             className="w-full flex items-center justify-between gap-2.5 px-3 py-1.5 rounded-[10px] whitespace-normal"
@@ -623,10 +663,18 @@ export function DevShareCard({
 
       return (
         <div
-          className="w-full min-w-[240px] max-w-full whitespace-normal py-0.5 space-y-1.5"
-          style={{ color: "var(--ink-primary)" }}
+          className="w-full min-w-[260px] max-w-full rounded-[12px] px-3.5 py-2.5 whitespace-normal space-y-2"
+          style={{
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border-hairline)",
+            boxShadow: "var(--shadow-subtle, 0 1px 2px rgba(0, 0, 0, 0.06))",
+            color: "var(--ink-primary)",
+          }}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div
+            className="flex items-center justify-between gap-2 pb-2"
+            style={{ borderBottom: "1px solid var(--border-hairline)" }}
+          >
             <div className="min-w-0 flex items-center gap-1.5">
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -646,8 +694,11 @@ export function DevShareCard({
                 {parsed.subtitle ? ` · ${parsed.subtitle}` : ""}
               </span>
             </div>
-            <CopyIconButton value={copyPayload} label="复制" title="复制回复内容" />
           </div>
+
+          {parsed.steps && parsed.steps.length > 0 && (
+            <AgentStepsDisclosure steps={parsed.steps} />
+          )}
 
           {parsed.body && (
             <div className="text-[13.5px] leading-[1.6]">
@@ -658,6 +709,23 @@ export function DevShareCard({
                 onCopyText={onCopyText}
               />
             </div>
+          )}
+
+          {parsed.changes && parsed.changes.length > 0 && (
+            <AgentChangesSummaryBar
+              changes={parsed.changes}
+              onOpenFile={
+                onOpenFileLink
+                  ? (path) =>
+                      onOpenFileLink({
+                        label: path.split("/").pop() || path,
+                        rawHref: path,
+                        path,
+                        ext: path.split(".").pop()?.toLowerCase() || "file",
+                      })
+                  : undefined
+              }
+            />
           )}
 
           {taskStatus === "waiting_approval" && parsed.actions.length > 0 && (

@@ -245,15 +245,20 @@ function extractCardTaskMeta(text: string): CardTaskMeta | null {
 }
 
 /**
- * 扫描会话消息中同 taskId 的 [CheeseIM Card v1] 任务卡片，若后续已出现更高 ver 或终态消息，
- * 将更早的 running 占位消息 ID 加入返回集合供消息流自动折叠隐藏。
+ * 扫描会话消息中同 taskId 的 [CheeseIM Card v1] 任务卡片：
+ * - 出现终态（succeeded/failed/cancelled/timed_out）后，所有 running 消息均标记为 superseded；
+ * - 仅存在多个 running 消息时，除最新一条（最大 ver；若 ver 相同则取后出现者）外均标记为 superseded。
  */
 export function collectSupersededAgentTaskMsgIds(
   messages: ReadonlyArray<{ id: string; text?: string | null; revoked?: boolean }>,
 ): Set<string> {
-  const entries: Array<{ id: string; meta: CardTaskMeta }> = [];
-  const latestByTask = new Map<string, { maxVer: number; hasTerminal: boolean }>();
+  const entries: Array<{ id: string; meta: CardTaskMeta; order: number }> = [];
+  const latestByTask = new Map<
+    string,
+    { maxRunningVer: number; latestRunningId: string; hasTerminal: boolean }
+  >();
 
+  let order = 0;
   for (const msg of messages) {
     if (msg.revoked || typeof msg.text !== "string") {
       continue;
@@ -262,13 +267,18 @@ export function collectSupersededAgentTaskMsgIds(
     if (!meta) {
       continue;
     }
-    entries.push({ id: msg.id, meta });
-    const state = latestByTask.get(meta.taskId) ?? { maxVer: 0, hasTerminal: false };
-    if (meta.version > state.maxVer) {
-      state.maxVer = meta.version;
-    }
+    entries.push({ id: msg.id, meta, order });
+    order += 1;
+    const state = latestByTask.get(meta.taskId) ?? {
+      maxRunningVer: -1,
+      latestRunningId: "",
+      hasTerminal: false,
+    };
     if (TERMINAL_TASK_STATUSES.has(meta.status)) {
       state.hasTerminal = true;
+    } else if (meta.status === "running" && meta.version >= state.maxRunningVer) {
+      state.maxRunningVer = meta.version;
+      state.latestRunningId = msg.id;
     }
     latestByTask.set(meta.taskId, state);
   }
@@ -282,7 +292,7 @@ export function collectSupersededAgentTaskMsgIds(
     if (!state) {
       continue;
     }
-    if (state.hasTerminal || entry.meta.version < state.maxVer) {
+    if (state.hasTerminal || entry.id !== state.latestRunningId) {
       superseded.add(entry.id);
     }
   }
@@ -682,6 +692,7 @@ interface ListItemNode {
 
 interface ListBlockNode {
   ordered: boolean;
+  start?: number;
   items: ListItemNode[];
 }
 
@@ -698,14 +709,14 @@ function isTableSeparatorLine(line: string): boolean {
   return /^\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(trimmed);
 }
 
-function isListLine(line: string): { indent: number; ordered: boolean; text: string } | null {
+function isListLine(line: string): { indent: number; ordered: boolean; start?: number; text: string } | null {
   const ul = /^(\s*)[-*]\s+(.*)$/.exec(line);
   if (ul) {
     return { indent: ul[1].length, ordered: false, text: ul[2] };
   }
-  const ol = /^(\s*)\d+\.\s+(.*)$/.exec(line);
+  const ol = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
   if (ol) {
-    return { indent: ol[1].length, ordered: true, text: ol[2] };
+    return { indent: ol[1].length, ordered: true, start: Number(ol[2]), text: ol[3] };
   }
   return null;
 }
@@ -716,12 +727,30 @@ function parseNestedList(
   baseIndent: number,
 ): { block: ListBlockNode; nextIdx: number } {
   const first = isListLine(lines[startIdx])!;
-  const block: ListBlockNode = { ordered: first.ordered, items: [] };
+  const block: ListBlockNode = {
+    ordered: first.ordered,
+    ...(first.ordered && first.start !== undefined ? { start: first.start } : {}),
+    items: [],
+  };
   let i = startIdx;
 
   while (i < lines.length) {
     const line = lines[i];
     if (line.trim().length === 0) {
+      // 松散列表（条目间以空行分隔）：前瞻下一条非空行，若仍属于同类列表则续接当前列表。
+      let look = i + 1;
+      while (look < lines.length && lines[look].trim().length === 0) {
+        look += 1;
+      }
+      const nextParsed = look < lines.length ? isListLine(lines[look]) : null;
+      if (
+        nextParsed &&
+        nextParsed.indent >= baseIndent &&
+        (nextParsed.indent > baseIndent || nextParsed.ordered === block.ordered)
+      ) {
+        i = look;
+        continue;
+      }
       break;
     }
     const parsed = isListLine(line);
@@ -761,6 +790,7 @@ function renderListBlock(
   return (
     <Tag
       key={keyPrefix}
+      start={block.ordered && block.start && block.start !== 1 ? block.start : undefined}
       style={{
         margin: compact ? "3px 0" : "4px 0",
         paddingLeft: block.ordered ? 20 : 18,

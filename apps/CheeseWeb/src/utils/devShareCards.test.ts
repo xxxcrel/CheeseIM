@@ -285,8 +285,53 @@ describe("parseDevShareMessage", () => {
           url: "https://github.com/cheeseocean/CheeseIM/releases/tag/cheesecode-v0.6.0",
         },
       ],
+      steps: [],
+      changes: [],
       body: "- 新增 **Bot 富文本卡片**（`alert` / `release`）\n<script>alert(1)</script>",
     });
+  });
+
+  it("parses [CheeseIM Card v1] step= and change= metadata and rejects invalid entries", () => {
+    const msg = [
+      "[CheeseIM Card v1] custom · emerald",
+      "task=task-42",
+      "ver=3",
+      "status=succeeded",
+      "title=Done",
+      "step=think|Planning changes",
+      "step=edit|Updated AgentMarkdown.tsx",
+      "change=src/a.ts|12|3",
+      "change=src/b.ts|0|4",
+      "---",
+      "All set.",
+      "[End CheeseIM Card]",
+    ].join("\n");
+
+    expect(parseDevShareMessage(msg)).toMatchObject({
+      kind: "card",
+      taskId: "task-42",
+      version: 3,
+      status: "succeeded",
+      steps: [
+        { kind: "think", label: "Planning changes" },
+        { kind: "edit", label: "Updated AgentMarkdown.tsx" },
+      ],
+      changes: [
+        { path: "src/a.ts", additions: 12, deletions: 3 },
+        { path: "src/b.ts", additions: 0, deletions: 4 },
+      ],
+    });
+
+    expect(
+      parseDevShareMessage(
+        "[CheeseIM Card v1] custom · amber\ntitle=x\nstep=bogus|abc\n---\n[End CheeseIM Card]",
+      ),
+    ).toBeNull();
+    expect(
+      parseDevShareMessage(
+        "[CheeseIM Card v1] custom · amber\ntitle=x\nchange=src/a.ts|-1|2\n---\n[End CheeseIM Card]",
+      ),
+    ).toBeNull();
   });
 
   it("supports all [CheeseIM Card v1] templates/tones and rejects malformed cards", () => {

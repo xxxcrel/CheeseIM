@@ -71,3 +71,13 @@ export {
   type AgentMarkdownProps,
   type FileLinkTarget,
 } from "./AgentMarkdown";
+
+export {
+  AgentChangesSummaryBar,
+  AgentStepsDisclosure,
+  type AgentChangesSummaryBarProps,
+  type AgentFileChange,
+  type AgentStepItem,
+  type AgentStepKind,
+  type AgentStepsDisclosureProps,
+} from "./AgentActivityBars";

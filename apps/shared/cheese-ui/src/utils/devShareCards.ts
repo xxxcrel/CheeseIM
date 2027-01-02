@@ -3,6 +3,12 @@
  * 零外部依赖（无 SDK / Zustand / React 导入），与 CheeseCode wire 格式 1:1 对齐。
  */
 
+import type {
+  AgentFileChange,
+  AgentStepItem,
+  AgentStepKind,
+} from "../primitives/AgentActivityBars";
+
 export const CODE_HEADER_PREFIX = "[CheeseIM Code v1] ";
 export const CODE_END_MARKER = "[End CheeseIM Code]";
 export const COMMIT_HEADER_PREFIX = "[CheeseIM Commit v1] ";
@@ -167,6 +173,8 @@ export type ParsedDevShareMessage =
       metrics: CardMetric[];
       fields: CardField[];
       actions: CardAction[];
+      steps?: AgentStepItem[];
+      changes?: AgentFileChange[];
       body: string;
     };
 
@@ -865,6 +873,55 @@ export function parseSafeCardLines(body: string): SafeCardLine[] {
   });
 }
 
+const VALID_AGENT_STEP_KINDS = new Set<AgentStepKind>([
+  "think",
+  "read",
+  "search",
+  "exec",
+  "edit",
+  "done",
+  "error",
+]);
+
+const MAX_CARD_STEPS = 16;
+const MAX_CARD_CHANGES = 16;
+const NON_NEGATIVE_INT_RE = /^\d+$/;
+
+function parseCardStepLine(raw: string): AgentStepItem | null {
+  const pair = splitPairLine(raw);
+  if (!pair) {
+    return null;
+  }
+  const [kindRaw, label] = pair;
+  if (!VALID_AGENT_STEP_KINDS.has(kindRaw as AgentStepKind)) {
+    return null;
+  }
+  return { kind: kindRaw as AgentStepKind, label };
+}
+
+function parseCardChangeLine(raw: string): AgentFileChange | null {
+  const lastPipe = raw.lastIndexOf("|");
+  if (lastPipe <= 0 || lastPipe >= raw.length - 1) {
+    return null;
+  }
+  const secondLastPipe = raw.lastIndexOf("|", lastPipe - 1);
+  if (secondLastPipe <= 0 || secondLastPipe >= lastPipe - 1) {
+    return null;
+  }
+  const path = raw.slice(0, secondLastPipe).trim();
+  const addStr = raw.slice(secondLastPipe + 1, lastPipe).trim();
+  const delStr = raw.slice(lastPipe + 1).trim();
+  if (!path || !NON_NEGATIVE_INT_RE.test(addStr) || !NON_NEGATIVE_INT_RE.test(delStr)) {
+    return null;
+  }
+  const additions = Number(addStr);
+  const deletions = Number(delStr);
+  if (!Number.isSafeInteger(additions) || !Number.isSafeInteger(deletions)) {
+    return null;
+  }
+  return { path, additions, deletions };
+}
+
 function parseBotCardShare(
   rawText: string,
   trustedDomains: readonly string[],
@@ -924,6 +981,8 @@ function parseBotCardShare(
   const metrics: CardMetric[] = [];
   const fields: CardField[] = [];
   const actions: CardAction[] = [];
+  const steps: AgentStepItem[] = [];
+  const changes: AgentFileChange[] = [];
 
   for (const line of metaText.split("\n")) {
     if (line.includes("\r")) {
@@ -971,6 +1030,16 @@ function parseBotCardShare(
       const pair = splitPairLine(line.slice(6));
       if (!pair) return null;
       fields.push({ key: pair[0], value: pair[1] });
+    } else if (line.startsWith("step=")) {
+      if (steps.length >= MAX_CARD_STEPS) return null;
+      const step = parseCardStepLine(line.slice(5));
+      if (!step) return null;
+      steps.push(step);
+    } else if (line.startsWith("change=")) {
+      if (changes.length >= MAX_CARD_CHANGES) return null;
+      const change = parseCardChangeLine(line.slice(7));
+      if (!change) return null;
+      changes.push(change);
     } else if (line.startsWith("action=")) {
       if (actions.length >= MAX_CARD_ACTIONS) return null;
       const pair = splitPairLine(line.slice(7));
@@ -1007,6 +1076,8 @@ function parseBotCardShare(
     metrics,
     fields,
     actions,
+    steps,
+    changes,
     body,
   };
 }

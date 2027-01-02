@@ -497,7 +497,13 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
 
   const handleCopy = async (msg: MessageRecord) => {
     try {
-      await navigator.clipboard.writeText(msg.text);
+      const parsed = !msg.revoked ? parseDevShareMessage(msg.text) : null;
+      const textToCopy =
+        parsed?.kind === "card"
+          ? parsed.body?.trim() ||
+            [parsed.title, parsed.subtitle].filter(Boolean).join("\n")
+          : msg.text;
+      await navigator.clipboard.writeText(textToCopy);
       setCopiedId(msg.localId);
       setTimeout(() => setCopiedId((prev) => (prev === msg.localId ? null : prev)), 1400);
     } catch {
