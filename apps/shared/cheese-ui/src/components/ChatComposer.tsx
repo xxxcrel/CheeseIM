@@ -58,6 +58,8 @@ export interface ChatComposerProps {
   onTyping: (starting: boolean) => void;
   onClearReply: () => void;
   onInfoToast: (text: string) => void;
+  /** 输入框底部的紧凑胶囊栏（个人 Agent Thread 切换引擎 / Worktree / 权限 / /new） */
+  footerBar?: React.ReactNode;
 }
 
 const MAX_VOICE_DURATION_MS = 60_000;
@@ -107,6 +109,7 @@ export function ChatComposer({
   onTyping,
   onClearReply,
   onInfoToast,
+  footerBar,
 }: ChatComposerProps) {
   const [popover, setPopover] = useState<ComposerPopover>("none");
   const [emojiGroupId, setEmojiGroupId] = useState("common");
@@ -1059,6 +1062,7 @@ export function ChatComposer({
               <ArrowUp size={16} strokeWidth={2} />
             </button>
           </div>
+          {footerBar}
         </div>
       )}
     </div>

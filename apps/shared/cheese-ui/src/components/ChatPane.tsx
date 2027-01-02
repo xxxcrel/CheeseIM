@@ -24,11 +24,21 @@ import {
 import { resolvePreviewText } from "../../../i18n/preview/index";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import {
+  AgentStepsDisclosure,
+} from "../primitives/AgentActivityBars";
+import {
+  AgentMarkdown,
   collectSupersededAgentTaskMsgIds,
   type FileLinkTarget,
 } from "../primitives/AgentMarkdown";
 import { isBotUserId } from "../primitives/BotIcons";
-import { ContentType, type MessageRecord } from "../types/im";
+import {
+  ContentType,
+  isAgentThreadConversation,
+  type AgentDiffSummary,
+  type AgentPermissionMode,
+  type MessageRecord,
+} from "../types/im";
 import {
   formatDateDivider,
   formatMessageTime,
@@ -215,6 +225,16 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const roster = useIMStore((s) => s.roster);
   const userAvatars = useIMStore((s) => s.userAvatars);
   const failedMessageErrors = useIMStore((s) => s.failedMessageErrors);
+  const agentThreads = useIMStore((s) => s.agentThreads);
+  const liveAgentTurns = useIMStore((s) => s.liveAgentTurns);
+  const agentEngines = useIMStore((s) => s.agentEngines);
+  const updateAgentThread = useIMStore((s) => s.updateAgentThread);
+  const resetAgentThread = useIMStore((s) => s.resetAgentThread);
+  const resolveAgentPermission = useIMStore((s) => s.resolveAgentPermission);
+  const reviewThreadDiff = useIMStore((s) => s.reviewThreadDiff);
+  const commitThreadWorktree = useIMStore((s) => s.commitThreadWorktree);
+  const mergeThreadWorktree = useIMStore((s) => s.mergeThreadWorktree);
+  const cleanupThreadWorktree = useIMStore((s) => s.cleanupThreadWorktree);
   const locale = normalizeAppLocale(preferences.locale);
 
   const setInspectorOpen = useIMStore((s) => s.setInspectorOpen);
@@ -239,6 +259,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   const [thumbUrlsByMediaId, setThumbUrlsByMediaId] = useState<Record<string, string>>({});
   const requestedThumbIdsRef = useRef<Set<string>>(new Set());
   const [mentionCandidates, setMentionCandidates] = useState<MentionCandidate[]>([]);
+  const [diffDrawer, setDiffDrawer] = useState<AgentDiffSummary | null>(null);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.conversationId === activeConversationId) ?? null,
@@ -529,6 +550,148 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
   };
 
   const isDismissedGroup = activeConv.kind === "group" && Boolean(activeConv.dismissed);
+  const activeThreadMeta = activeConversationId ? agentThreads?.[activeConversationId] : undefined;
+  const isActiveAgentThread = isAgentThreadConversation(activeConv, agentThreads);
+  const activeLiveTurn = useMemo(() => {
+    if (!activeConversationId) return null;
+    const live = liveAgentTurns?.[activeConversationId];
+    if (!live) return null;
+    const hasTerminalPersisted = activeMessages.some((m) => {
+      if (m.revoked || m.contentType !== ContentType.TEXT) return false;
+      const parsed = parseDevShareMessage(m.text);
+      if (!parsed || parsed.kind !== "card" || parsed.taskId !== live.taskId) return false;
+      return (
+        parsed.status === "succeeded" ||
+        parsed.status === "failed" ||
+        parsed.status === "cancelled" ||
+        parsed.status === "timed_out"
+      );
+    });
+    return hasTerminalPersisted ? null : live;
+  }, [activeConversationId, liveAgentTurns, activeMessages]);
+
+  const handleReviewDiff = () => {
+    if (!activeConv || !reviewThreadDiff) return;
+    void reviewThreadDiff(activeConv.conversationId).then((res) => {
+      if (res) setDiffDrawer(res);
+    });
+  };
+
+  const handleCommitWorktree = () => {
+    if (!activeConv || !commitThreadWorktree) return;
+    const message = window.prompt("输入 Commit 提交说明", "chore: apply agent changes");
+    if (message && message.trim()) {
+      void commitThreadWorktree(activeConv.conversationId, message.trim());
+    }
+  };
+
+  const handleMergeWorktree = () => {
+    if (!activeConv || !mergeThreadWorktree) return;
+    void mergeThreadWorktree(activeConv.conversationId);
+  };
+
+  const handleCleanupWorktree = () => {
+    if (!activeConv || !cleanupThreadWorktree) return;
+    if (window.confirm("确定清理当前 Thread 的 Git Worktree 吗？")) {
+      void cleanupThreadWorktree(activeConv.conversationId, false);
+    }
+  };
+
+  const activeAgentFooterBar =
+    isActiveAgentThread && activeThreadMeta && updateAgentThread ? (
+      <div
+        className="px-3 py-1.5 flex items-center justify-between gap-2 flex-wrap text-[11px]"
+        style={{ borderTop: "1px solid var(--border-hairline)" }}
+      >
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <select
+            aria-label="切换 Agent 引擎"
+            value={activeThreadMeta.activeAgentId}
+            onChange={(e) =>
+              void updateAgentThread(activeConv.conversationId, {
+                activeAgentId: e.target.value,
+              })
+            }
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer"
+            style={{
+              background: "var(--bg-surface)",
+              color: "var(--ink-primary)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            {(agentEngines && agentEngines.length > 0
+              ? agentEngines
+              : [
+                  { id: "agy", displayName: "agy" },
+                  { id: "opencode", displayName: "opencode" },
+                  { id: "claude_acp", displayName: "claude-acp" },
+                  { id: "codex_acp", displayName: "codex-acp" },
+                ]
+            ).map((eng) => (
+              <option key={eng.id} value={eng.id}>
+                {eng.displayName}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() =>
+              void updateAgentThread(activeConv.conversationId, {
+                useWorktree: !activeThreadMeta.useWorktree,
+              })
+            }
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer"
+            style={{
+              background: activeThreadMeta.useWorktree
+                ? "var(--selection-bg)"
+                : "var(--bg-surface)",
+              color: activeThreadMeta.useWorktree
+                ? "var(--selection-ink)"
+                : "var(--ink-secondary)",
+              border: activeThreadMeta.useWorktree
+                ? "1px solid var(--selection-border)"
+                : "1px solid var(--border-hairline)",
+            }}
+          >
+            {activeThreadMeta.useWorktree ? "Worktree" : "当前目录"}
+          </button>
+          <select
+            aria-label="切换权限档位"
+            value={activeThreadMeta.permissionMode}
+            onChange={(e) =>
+              void updateAgentThread(activeConv.conversationId, {
+                permissionMode: e.target.value as AgentPermissionMode,
+              })
+            }
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium cursor-pointer"
+            style={{
+              background: "var(--bg-surface)",
+              color: "var(--ink-primary)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            <option value="plan">Plan</option>
+            <option value="ask">Ask</option>
+            <option value="auto">Auto</option>
+          </select>
+        </div>
+        {resetAgentThread && (
+          <button
+            type="button"
+            onClick={() => void resetAgentThread(activeConv.conversationId)}
+            className="px-2 py-0.5 rounded-full text-[11px] font-medium font-mono cursor-pointer"
+            title="重置 ACP 上下文并清空本会话审批白名单"
+            style={{
+              background: "transparent",
+              color: "var(--ink-tertiary)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            /new
+          </button>
+        )}
+      </div>
+    ) : undefined;
 
   return (
     <main
@@ -1038,6 +1201,16 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                                         }
                                         onOpenFileLink={handleOpenFileLink}
                                         onCopyText={handleCopyPlainText}
+                                        onReviewChanges={reviewThreadDiff ? handleReviewDiff : undefined}
+                                        onCommitChanges={
+                                          commitThreadWorktree ? handleCommitWorktree : undefined
+                                        }
+                                        onMergeChanges={
+                                          mergeThreadWorktree ? handleMergeWorktree : undefined
+                                        }
+                                        onCleanupChanges={
+                                          cleanupThreadWorktree ? handleCleanupWorktree : undefined
+                                        }
                                       />
                                     </div>
                                   );
@@ -1190,7 +1363,149 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             })}
           </div>
         )}
+
+        {activeLiveTurn && (
+          <div className="mt-3 px-2 py-2 space-y-2">
+            <div className="flex items-center gap-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
+              <span
+                className="w-2 h-2 rounded-full shrink-0 animate-pulse"
+                style={{ background: "#f5b800" }}
+              />
+              <span className="font-medium" style={{ color: "var(--ink-primary)" }}>
+                {activeLiveTurn.agentName}
+              </span>
+              <span style={{ color: "var(--ink-tertiary)" }}>
+                {activeLiveTurn.status === "waiting_approval" ? "等待审批" : "正在输出..."}
+              </span>
+            </div>
+            {activeLiveTurn.steps.length > 0 && (
+              <AgentStepsDisclosure
+                steps={activeLiveTurn.steps}
+                running={activeLiveTurn.status === "running"}
+                compact
+              />
+            )}
+            {activeLiveTurn.streamingText && (
+              <AgentMarkdown
+                content={activeLiveTurn.streamingText}
+                onOpenFileLink={handleOpenFileLink}
+                onCopyText={handleCopyPlainText}
+              />
+            )}
+            {activeLiveTurn.pendingPermission && (
+              <div
+                className="p-2.5 rounded-[9px] space-y-2"
+                style={{
+                  background: "var(--selection-bg)",
+                  border: "1px solid var(--selection-border)",
+                }}
+              >
+                <div className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                  {activeLiveTurn.pendingPermission.title}
+                </div>
+                {activeLiveTurn.pendingPermission.detail && (
+                  <div
+                    className="text-[11px] font-mono break-words"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    {activeLiveTurn.pendingPermission.detail}
+                  </div>
+                )}
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(
+                    [
+                      ["once", "允许一次"],
+                      ["session", "本会话始终允许"],
+                      ["deny", "拒绝"],
+                    ] as const
+                  ).map(([decision, label]) => (
+                    <button
+                      key={decision}
+                      type="button"
+                      onClick={() => {
+                        const perm = activeLiveTurn.pendingPermission!;
+                        if (resolveAgentPermission) {
+                          void resolveAgentPermission(
+                            perm.nonce,
+                            decision,
+                            activeConv.conversationId,
+                            perm.taskId,
+                          );
+                        } else {
+                          void sendText(
+                            activeConv.conversationId,
+                            `/agent perm ${perm.taskId} ${perm.nonce} ${decision}`,
+                          );
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium cursor-pointer"
+                      style={
+                        decision === "deny"
+                          ? {
+                              background: "var(--status-danger-bg)",
+                              color: "var(--status-danger)",
+                              border: "1px solid rgba(239, 68, 68, 0.28)",
+                            }
+                          : decision === "session"
+                            ? {
+                                background: "var(--status-ok-bg)",
+                                color: "var(--status-ok)",
+                                border: "1px solid rgba(16, 185, 129, 0.30)",
+                              }
+                            : {
+                                background: "var(--bg-elevated)",
+                                color: "var(--selection-ink)",
+                                border: "1px solid var(--selection-border)",
+                              }
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         </div>
+
+        {diffDrawer && (
+          <div
+            className="relative z-10 shrink-0 max-h-64 overflow-y-auto px-4 py-3 space-y-2"
+            style={{
+              background: "var(--bg-surface)",
+              borderTop: "1px solid var(--border-hairline)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+                Worktree Diff ({diffDrawer.files.length} files · {diffDrawer.baseRev.slice(0, 8)})
+              </span>
+              <button
+                type="button"
+                onClick={() => setDiffDrawer(null)}
+                className="px-2 py-0.5 rounded-[5px] text-[11px] cursor-pointer"
+                style={{
+                  background: "var(--bg-elevated)",
+                  color: "var(--ink-secondary)",
+                  border: "1px solid var(--border-hairline)",
+                }}
+              >
+                关闭
+              </button>
+            </div>
+            <pre
+              className="m-0 p-2 rounded-[6px] text-[11.5px] font-mono overflow-x-auto whitespace-pre"
+              style={{
+                background: "var(--bg-elevated)",
+                color: "var(--ink-primary)",
+                border: "1px solid var(--border-hairline)",
+              }}
+            >
+              {diffDrawer.patch || "暂无差异"}
+            </pre>
+          </div>
+        )}
 
         {isDismissedGroup ? (
           <div
@@ -1242,6 +1557,7 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
             onTyping={(starting) => void sendTyping(activeConv.conversationId, starting)}
             onClearReply={() => setReplyTarget(null)}
             onInfoToast={(msg) => showToast("info", msg)}
+            footerBar={activeAgentFooterBar}
           />
         )}
       </div>

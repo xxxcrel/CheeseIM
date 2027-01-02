@@ -1,4 +1,5 @@
 import {
+  Bot,
   MessageSquare,
   Moon,
   RefreshCw,
@@ -9,7 +10,7 @@ import {
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
 import { UnreadBadge } from "../primitives/UnreadBadge";
 import { resolveEffectiveTheme } from "../utils/format";
-import { FriendRequestStatus, type NavTab } from "../types/im";
+import { FriendRequestStatus, isAgentThreadConversation, type NavTab } from "../types/im";
 import { Avatar } from "./ui/Avatar";
 import {
   AdaptiveButtonGroup,
@@ -24,20 +25,27 @@ export function NavRail() {
   const navTab = useIMStore((s) => s.navTab);
   const setNavTab = useIMStore((s) => s.setNavTab);
   const conversations = useIMStore((s) => s.conversations);
+  const agentThreads = useIMStore((s) => s.agentThreads);
   const incomingRequests = useIMStore((s) => s.roster.incomingRequests);
   const connectionState = useIMStore((s) => s.connectionState);
   const reconnect = useIMStore((s) => s.reconnect);
   const preferences = useIMStore((s) => s.preferences);
   const updatePreferences = useIMStore((s) => s.updatePreferences);
 
-  const totalUnread = conversations.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+  const chatUnread = conversations
+    .filter((c) => !isAgentThreadConversation(c, agentThreads))
+    .reduce((acc, c) => acc + (c.unreadCount || 0), 0);
+  const agentUnread = conversations
+    .filter((c) => isAgentThreadConversation(c, agentThreads))
+    .reduce((acc, c) => acc + (c.unreadCount || 0), 0);
   const pendingRequests = incomingRequests.filter(
     (r) => r.status === FriendRequestStatus.PENDING,
   ).length;
   const effectiveTheme = resolveEffectiveTheme(preferences.theme);
 
   const primaryItems: Array<{ id: NavTab; label: string; icon: typeof MessageSquare; badge?: number }> = [
-    { id: "chats", label: "消息", icon: MessageSquare, badge: totalUnread },
+    { id: "chats", label: "消息", icon: MessageSquare, badge: chatUnread },
+    { id: "agents", label: "Agent", icon: Bot, badge: agentUnread },
     { id: "contacts", label: "通讯录", icon: Users, badge: pendingRequests },
   ];
 
@@ -134,7 +142,11 @@ export function NavRail() {
             ariaLabel="主导航切换"
             orientation="vertical"
             size="md"
-            value={navTab === "chats" || navTab === "contacts" ? navTab : null}
+            value={
+              navTab === "chats" || navTab === "agents" || navTab === "contacts"
+                ? navTab
+                : null
+            }
             onValueChange={setNavTab}
             highlightClassName={
               effectiveTheme === "dark"

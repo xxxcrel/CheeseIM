@@ -239,12 +239,28 @@ function CardPill({
   );
 }
 
+const PERM_CMD_RE = /^\/agent\s+perm\s+(\S+)\s+(\S+)\s+(once|session|deny)$/i;
+
+function getPermCommandLabel(cmd: string, fallback: string): string {
+  const m = PERM_CMD_RE.exec(cmd.trim());
+  if (!m) return fallback;
+  const decision = m[3].toLowerCase();
+  if (decision === "once") return "允许一次";
+  if (decision === "session") return "本会话始终允许";
+  if (decision === "deny") return "拒绝";
+  return fallback;
+}
+
 export interface DevShareCardProps {
   parsed: ParsedDevShareMessage;
   onExecuteCommand?: (command: string) => void;
   onOpenFileLink?: (target: FileLinkTarget) => void;
   onOpenExternalLink?: (url: string) => void;
   onCopyText?: (text: string) => void;
+  onReviewChanges?: () => void;
+  onCommitChanges?: () => void;
+  onMergeChanges?: () => void;
+  onCleanupChanges?: () => void;
 }
 
 /**
@@ -256,6 +272,10 @@ export function DevShareCard({
   onOpenFileLink,
   onOpenExternalLink,
   onCopyText,
+  onReviewChanges,
+  onCommitChanges,
+  onMergeChanges,
+  onCleanupChanges,
 }: DevShareCardProps) {
   const [confirmCmd, setConfirmCmd] = useState<string | null>(null);
   const [sentCmd, setSentCmd] = useState<string | null>(null);
@@ -725,6 +745,10 @@ export function DevShareCard({
                       })
                   : undefined
               }
+              onReviewAll={onReviewChanges ? () => onReviewChanges() : undefined}
+              onCommit={onCommitChanges}
+              onMerge={onMergeChanges}
+              onCleanup={onCleanupChanges}
             />
           )}
 
@@ -738,8 +762,14 @@ export function DevShareCard({
             >
               {parsed.actions.map((action, idx) => {
                 if (action.command) {
-                  const isApprove = /^\/agent\s+approve\b/i.test(action.command);
+                  const permMatch = PERM_CMD_RE.exec(action.command.trim());
+                  const permDecision = permMatch ? permMatch[3].toLowerCase() : null;
+                  const isApprove = !permMatch && /^\/agent\s+approve\b/i.test(action.command);
+                  const isDeny = permDecision === "deny";
+                  const isSession = permDecision === "session";
+                  const isOnce = permDecision === "once";
                   const isConfirming = confirmCmd === action.command;
+                  const displayLabel = getPermCommandLabel(action.command, action.label);
                   return (
                     <button
                       key={`${action.command}-${idx}`}
@@ -764,24 +794,36 @@ export function DevShareCard({
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
                       style={
-                        isApprove || isConfirming
+                        isDeny
                           ? {
-                              background: "var(--selection-bg)",
-                              color: "var(--selection-ink)",
-                              border: "1px solid var(--selection-border)",
+                              background: "var(--status-danger-bg, rgba(239, 68, 68, 0.12))",
+                              color: "var(--status-danger, #dc2626)",
+                              border: "1px solid rgba(239, 68, 68, 0.28)",
                             }
-                          : {
-                              background: "var(--bg-elevated)",
-                              color: "var(--ink-primary)",
-                              border: "1px solid var(--border-hairline)",
-                            }
+                          : isOnce || isApprove || isConfirming
+                            ? {
+                                background: "var(--selection-bg)",
+                                color: "var(--selection-ink)",
+                                border: "1px solid var(--selection-border)",
+                              }
+                            : isSession
+                              ? {
+                                  background: "var(--status-ok-bg, rgba(16, 185, 129, 0.12))",
+                                  color: "var(--status-ok, #15803d)",
+                                  border: "1px solid rgba(16, 185, 129, 0.30)",
+                                }
+                              : {
+                                  background: "var(--bg-elevated)",
+                                  color: "var(--ink-primary)",
+                                  border: "1px solid var(--border-hairline)",
+                                }
                       }
                     >
                       {sentCmd === action.command
                         ? "已发送"
                         : isConfirming
-                          ? `确认${action.label}?`
-                          : action.label}
+                          ? `确认${displayLabel}?`
+                          : displayLabel}
                     </button>
                   );
                 }

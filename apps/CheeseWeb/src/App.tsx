@@ -160,7 +160,7 @@ export function App() {
             <div className="web-shell-body">
               <NavRail />
 
-              {navTab === "chats" && (
+              {(navTab === "chats" || navTab === "agents") && (
                 <>
                   <ConversationList />
                   <ChatPane />

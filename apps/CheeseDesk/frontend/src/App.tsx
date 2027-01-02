@@ -366,7 +366,7 @@ export const App: React.FC = () => {
               )}
 
               <div className="flex-1 min-h-0 flex overflow-hidden">
-                {navTab === "chats" && (
+                {(navTab === "chats" || navTab === "agents") && (
                   <>
                     <ConversationList />
                     <ChatPane />

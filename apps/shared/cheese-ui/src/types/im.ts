@@ -69,8 +69,72 @@ export interface MessageRecord extends SdkMessageRecord {
   previewType?: string;
 }
 
-export type NavTab = "chats" | "contacts" | "settings";
+export type NavTab = "chats" | "agents" | "contacts" | "settings";
+export type AgentPermissionMode = "plan" | "ask" | "auto";
 export type ThemeMode = "light" | "dark" | "system";
+
+export interface AgentThreadMeta {
+  conversationId: string;
+  title?: string;
+  repoRoot: string;
+  worktreePath?: string;
+  branchName?: string;
+  baseRev?: string;
+  activeAgentId: string;
+  permissionMode: AgentPermissionMode;
+  useWorktree: boolean;
+  archived?: boolean;
+}
+
+export interface AgentEngineOption {
+  id: string;
+  displayName: string;
+  engineType?: string;
+  available?: boolean;
+  installHint?: string;
+}
+
+export interface AgentPermissionPrompt {
+  nonce: string;
+  taskId: string;
+  title: string;
+  detail?: string;
+  toolName?: string;
+  expiresAt?: number;
+}
+
+export interface LiveAgentTurnState {
+  taskId: string;
+  conversationId: string;
+  agentName: string;
+  streamingText: string;
+  thoughtText?: string;
+  steps: Array<{ kind: "think" | "read" | "search" | "exec" | "edit" | "done" | "error"; label: string }>;
+  pendingPermission?: AgentPermissionPrompt;
+  status: "running" | "waiting_approval" | "succeeded" | "failed" | "cancelled" | "timed_out";
+}
+
+export interface AgentDiffSummary {
+  baseRev: string;
+  files: Array<{ path: string; additions: number; deletions: number }>;
+  patch: string;
+}
+
+export const AGENT_THREAD_MARKER = "[CheeseIM Agent Thread]";
+
+export function isAgentThreadConversation(
+  conv: Pick<ConversationRecord, "conversationId" | "title"> | null | undefined,
+  agentThreads?: Readonly<Record<string, AgentThreadMeta>> | null,
+): boolean {
+  if (!conv) return false;
+  if (agentThreads && conv.conversationId in agentThreads) {
+    return true;
+  }
+  if (conv.title && conv.title.includes(AGENT_THREAD_MARKER)) {
+    return true;
+  }
+  return false;
+}
 export type DensityMode = "comfortable" | "compact";
 export type SendKeyMode = "enter" | "mod+enter";
 export type WallpaperMode =
@@ -172,6 +236,13 @@ export interface IMUIStore {
   /** 可选：userId -> avatarUrl 缓存，用于消息列表与会话头像实时展示 */
   userAvatars?: Record<string, string>;
 
+  /** 可选：个人 Agent Thread 元信息（以 conversationId 为键） */
+  agentThreads?: Record<string, AgentThreadMeta>;
+  /** 可选：本机 daemon WS 实时推送的逐字流任务状态（以 conversationId 为键） */
+  liveAgentTurns?: Record<string, LiveAgentTurnState>;
+  /** 可选：已探测的本地 ACP 引擎列表 */
+  agentEngines?: AgentEngineOption[];
+
   searchOpen: boolean;
   inspectorOpen: boolean;
   createGroupOpen: boolean;
@@ -263,6 +334,29 @@ export interface IMUIStore {
   searchMessages: (query: string) => Promise<SearchMessageHit[]>;
   getUIDiagnostics: () => UIDiagnostics;
   refreshDiagnostics?: () => Promise<void>;
+
+  createAgentThread?: (input: {
+    title: string;
+    repoRoot: string;
+    activeAgentId: string;
+    permissionMode: AgentPermissionMode;
+    useWorktree: boolean;
+  }) => Promise<string | void>;
+  updateAgentThread?: (
+    conversationId: string,
+    patch: Partial<Pick<AgentThreadMeta, "activeAgentId" | "permissionMode" | "useWorktree" | "archived">>,
+  ) => Promise<void>;
+  resetAgentThread?: (conversationId: string) => Promise<void>;
+  resolveAgentPermission?: (
+    nonce: string,
+    decision: "once" | "session" | "deny",
+    conversationId?: string,
+    taskId?: string,
+  ) => Promise<void>;
+  reviewThreadDiff?: (conversationId: string) => Promise<AgentDiffSummary | null>;
+  commitThreadWorktree?: (conversationId: string, message: string) => Promise<void>;
+  mergeThreadWorktree?: (conversationId: string) => Promise<void>;
+  cleanupThreadWorktree?: (conversationId: string, force?: boolean) => Promise<void>;
 }
 
 /**

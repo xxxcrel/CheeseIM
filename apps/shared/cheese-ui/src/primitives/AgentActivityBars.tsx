@@ -30,6 +30,9 @@ export interface AgentChangesSummaryBarProps {
   changes: AgentFileChange[];
   onOpenFile?: (path: string) => void;
   onReviewAll?: (changes: AgentFileChange[]) => void;
+  onCommit?: () => void;
+  onMerge?: () => void;
+  onCleanup?: () => void;
   compact?: boolean;
 }
 
@@ -304,6 +307,9 @@ export const AgentChangesSummaryBar: FC<AgentChangesSummaryBarProps> = ({
   changes,
   onOpenFile,
   onReviewAll,
+  onCommit,
+  onMerge,
+  onCleanup,
   compact = false,
 }) => {
   const [open, setOpen] = useState(false);
@@ -396,30 +402,92 @@ export const AgentChangesSummaryBar: FC<AgentChangesSummaryBarProps> = ({
           <Chevron open={open} />
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (onReviewAll) {
-              onReviewAll(changes);
-            } else {
-              setOpen((prev) => !prev);
-            }
-          }}
-          style={{
-            flexShrink: 0,
-            padding: compact ? "2px 8px" : "3px 10px",
-            borderRadius: 6,
-            border: "1px solid var(--border-hairline, rgba(148,163,184,0.32))",
-            background: "var(--bg-elevated, rgba(255,255,255,0.06))",
-            color: "var(--ink-primary, inherit)",
-            fontSize: compact ? 11 : 11.5,
-            fontWeight: 500,
-            cursor: "pointer",
-            lineHeight: 1.45,
-          }}
-        >
-          Review
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {onCommit && (
+            <button
+              type="button"
+              onClick={onCommit}
+              style={{
+                flexShrink: 0,
+                padding: compact ? "2px 7px" : "3px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border-hairline, rgba(148,163,184,0.28))",
+                background: "transparent",
+                color: "var(--ink-secondary, #6b7280)",
+                fontSize: compact ? 11 : 11.5,
+                fontWeight: 500,
+                cursor: "pointer",
+                lineHeight: 1.45,
+              }}
+            >
+              提交
+            </button>
+          )}
+          {onMerge && (
+            <button
+              type="button"
+              onClick={onMerge}
+              style={{
+                flexShrink: 0,
+                padding: compact ? "2px 7px" : "3px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border-hairline, rgba(148,163,184,0.28))",
+                background: "transparent",
+                color: "var(--ink-secondary, #6b7280)",
+                fontSize: compact ? 11 : 11.5,
+                fontWeight: 500,
+                cursor: "pointer",
+                lineHeight: 1.45,
+              }}
+            >
+              合并
+            </button>
+          )}
+          {onCleanup && (
+            <button
+              type="button"
+              onClick={onCleanup}
+              style={{
+                flexShrink: 0,
+                padding: compact ? "2px 7px" : "3px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border-hairline, rgba(148,163,184,0.28))",
+                background: "transparent",
+                color: "var(--status-danger, #dc2626)",
+                fontSize: compact ? 11 : 11.5,
+                fontWeight: 500,
+                cursor: "pointer",
+                lineHeight: 1.45,
+              }}
+            >
+              清理
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (onReviewAll) {
+                onReviewAll(changes);
+              } else {
+                setOpen((prev) => !prev);
+              }
+            }}
+            style={{
+              flexShrink: 0,
+              padding: compact ? "2px 8px" : "3px 10px",
+              borderRadius: 6,
+              border: "1px solid var(--border-hairline, rgba(148,163,184,0.32))",
+              background: "var(--bg-elevated, rgba(255,255,255,0.06))",
+              color: "var(--ink-primary, inherit)",
+              fontSize: compact ? 11 : 11.5,
+              fontWeight: 500,
+              cursor: "pointer",
+              lineHeight: 1.45,
+            }}
+          >
+            Review
+          </button>
+        </div>
       </div>
 
       {open && (
