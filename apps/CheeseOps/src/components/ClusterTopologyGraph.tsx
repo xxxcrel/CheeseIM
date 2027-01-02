@@ -30,13 +30,13 @@ interface NodePortEntry {
 
 const MODULE_SPECS: ModuleSpec[] = [
   { key: "postdesk", label: "postdesk", role: "HTTP 入口 / 鉴权", x: 200, y: 38, w: 210, h: 86 },
-  { key: "postbook", label: "postbook", role: "名录 / 群 / 会话收件箱", x: 476, y: 34, w: 210, h: 64 },
+  { key: "postbook", label: "postbook", role: "名录 / 群 / 会话收件箱与回执", x: 476, y: 34, w: 210, h: 64 },
   { key: "postdepot", label: "postdepot", role: "富媒体 / 对象存储", x: 476, y: 108, w: 210, h: 64 },
   { key: "postoffice", label: "postoffice", role: "TCP / WS 长连接网关", x: 200, y: 194, w: 210, h: 106 },
   {
     key: "postmaster",
     label: "postmaster",
-    role: "定序 / 群扇出 / 在线直推",
+    role: "历史事务定序 / 群扇出 / 在线直推",
     x: 476,
     y: 194,
     w: 210,
@@ -46,10 +46,10 @@ const MODULE_SPECS: ModuleSpec[] = [
   {
     key: "postman",
     label: "postman",
-    role: "离线推送 / 厂商通道",
-    x: 748,
+    role: "离线推送 / 在线复检 / 设备 Token 管理",
+    x: 758,
     y: 194,
-    w: 196,
+    w: 186,
     h: 106,
     listenerPrefix: "push-offline",
   },
@@ -341,7 +341,7 @@ export function ClusterTopologyGraph({
                 x="184"
                 y="6"
                 width="774"
-                height="426"
+                height="340"
                 rx="14"
                 fill="#111722"
                 fillOpacity="0.45"
@@ -393,27 +393,44 @@ export function ClusterTopologyGraph({
             </text>
           </g>
 
-          {/* 存储底座 */}
+          {/* 历史存储与离线推送依赖 */}
           <g>
             <rect
-              x="476"
-              y="350"
-              width="210"
+              x="444"
+              y="364"
+              width="168"
               height="72"
               rx="10"
               fill="#121824"
               stroke="#263042"
               strokeWidth="1.2"
             />
-            <text x="581" y="381" textAnchor="middle" fill="#c9d1d9" fontSize="12" fontWeight="600">
-              PostgreSQL + Redis
+            <text x="528" y="394" textAnchor="middle" fill="#c9d1d9" fontSize="12" fontWeight="600">
+              PostgreSQL
             </text>
-            <text x="581" y="401" textAnchor="middle" fill="#8b949e" fontSize="10">
-              业务库 / 历史分区 / 路由与热态
+            <text x="528" y="414" textAnchor="middle" fill="#8b949e" fontSize="10">
+              会话序号与消息历史
             </text>
           </g>
 
-          {/* ==================== 全部直线直角转弯连线 ==================== */}
+          <g>
+            <rect x="632" y="364" width="130" height="72" rx="10" fill="#121824" stroke="#263042" />
+            <text x="697" y="394" textAnchor="middle" fill="#c9d1d9" fontSize="12" fontWeight="600">
+              Redis
+            </text>
+            <text x="697" y="414" textAnchor="middle" fill="#8b949e" fontSize="10">
+              推送租约 / 设备 Token
+            </text>
+          </g>
+          <g>
+            <rect x="782" y="364" width="162" height="72" rx="10" fill="#121824" stroke="#263042" />
+            <text x="863" y="394" textAnchor="middle" fill="#c9d1d9" fontSize="12" fontWeight="600">
+              厂商推送网关
+            </text>
+            <text x="863" y="414" textAnchor="middle" fill="#8b949e" fontSize="10">
+              APNs / FCM / 华为 / 小米 / 极光
+            </text>
+          </g>
 
           {/* Client -> postdesk（直角上折） */}
           <path
@@ -487,7 +504,7 @@ export function ClusterTopologyGraph({
 
           {/* postmaster -> postman (offlinepush 水平直线) */}
           <path
-            d="M 686 246 H 748"
+            d="M 686 246 H 758"
             fill="none"
             stroke={flowActive("postmaster", "postman") ? "#58a6ff" : "#d29922"}
             strokeWidth="2"
@@ -495,13 +512,17 @@ export function ClusterTopologyGraph({
             className={flowActive("postmaster", "postman") ? "ops-flow-line" : ""}
             markerEnd={flowActive("postmaster", "postman") ? "url(#arrow-blue)" : "url(#arrow-amber)"}
           />
-          <text x="717" y="238" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
-            offlinepush
+          <text x="722" y="238" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
+            OFFLINE_PUSH
           </text>
 
-          {/* postmaster -> PG/Redis (HISTORY 垂直直线) */}
+          {/* postman 读写推送状态，按设备厂商派发 */}
+          <path d="M 800 300 V 320 H 697 V 364" fill="none" stroke="#484f58" markerEnd="url(#arrow-muted)" />
+          <path d="M 863 300 V 364" fill="none" stroke="#484f58" markerEnd="url(#arrow-muted)" />
+
+          {/* postmaster 在历史库事务内定序并提交 */}
           <path
-            d="M 581 300 V 350"
+            d="M 550 300 V 364"
             fill="none"
             stroke={moduleState.postmaster?.healthy ? "#58a6ff" : "#484f58"}
             strokeWidth="1.6"
@@ -509,8 +530,8 @@ export function ClusterTopologyGraph({
             className={moduleState.postmaster?.healthy ? "ops-flow-line" : ""}
             markerEnd={moduleState.postmaster?.healthy ? "url(#arrow-blue)" : "url(#arrow-muted)"}
           />
-          <text x="615" y="341" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
-            HISTORY
+          <text x="578" y="336" textAnchor="middle" fill="#8b949e" fontSize="9" fontFamily="monospace">
+            历史事务
           </text>
 
           {/* postmaster -> postoffice (:5149 在线直推，正交直角 U 形回路) */}
