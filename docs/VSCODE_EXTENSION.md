@@ -143,9 +143,7 @@
 
 `markConversationRead` 会把 `conv.maxSeq` 纳入计算。视图回报已渲染的最高正 `seq`，宿主与本轮下发快照和 SDK 最新上界比对，落后时先补拉。`isConversationActivelyViewed` 使用同一判定，防止 SDK 收到新消息时提前自动已读。由宿主在渲染追平后补调 `markConversationRead`，相同水位不重复提交。
 
-**首版接入缺口**。[协议](PROTOCOL.md)要求单聊消息持久化后再发设备送达 ACK。当前 `handleIncomingWsMessage` 和 `pullSeqRange` 在合并后即可调用 `sendDeliveryAck`，`MemoryUserCacheStore` 无持久化保证。隐藏回执图标无法阻止这两个调用。
-
-P0 建议保留内存模式，在 SDK 增加可关闭自动设备送达的选项，插件显式关闭，覆盖实时收取和历史补拉两处。此选项尚未实现，需单独评审 SDK 调用方。代价是仅在插件收取消息时，发送方可能没有独立的设备送达提示。已读仍按上述条件上报。V1 验收分别检查两条路径的出站帧，不能凭聊天界面判定。
+**本地持久化与设备送达**：宿主通过 `FileUserCacheStore` 将会话与消息缓存按 `(apiBaseUrl|wsUrl, userId)` 哈希隔离并原子落盘至 `context.globalStorageUri/user-cache`（登出时清除），据此开启 `autoDeliveryAck: true`，使单聊实时推送与历史补拉按 [PROTOCOL.md](PROTOCOL.md) 正常回发 `CHAT_DELIVERY`（发送端可见送达双勾）。无持久化目录（仅内存回退）时自动降级为 `autoDeliveryAck: false`。已读回执仍严格按上述五条件上报。
 
 ## 4. Webview 通信与代码分享
 
@@ -374,7 +372,7 @@ range=42:1-44:6
 
 无可靠事件版本时按消息时间展示时间线，隐藏“当前状态”。详情链接由集成端按已授权项目构造，IDE 打开前再次校验域名和项目。普通账号模仿机器人正文时仍显示普通消息，不能获得可信来源标识。
 
-P2 实现状态：`apps/CheeseBot` 提供 `[CheeseIM CI v1]` `send-ci` CLI 与 GitHub/GitLab/Gitea Webhook 服务；`CheeseCode`（`0.5.0`）已支持 `cheeseim.trustedBotUserIds` 防伪白名单、CI 状态卡片及会话顶部聚合状态条，跨端 `@cheeseim/ui` 同步支持只读 CI 卡片渲染。
+实现状态：`apps/CheeseBot` 提供 `[CheeseIM CI v1]` `send-ci`、`[CheeseIM Card v1]` `send-card` CLI 与 GitHub/GitLab/Gitea Webhook 服务；`CheeseCode`（`0.6.1`）已支持 `cheeseim.trustedBotUserIds` 防伪白名单、CI 状态卡片与顶部聚合状态条、声明式富文本 Bot 卡片（`alert`/`release`/`digest`/`custom`）、群设置内独立 Bot 分区与 CI 集成助手；跨端 `@cheeseim/ui` 同步支持只读代码、Commit、Diff、PR/Issue、CI 与 Bot 卡片渲染。
 
 ## 9. Agent 通讯与实施顺序
 
@@ -402,11 +400,11 @@ P2 实现状态：`apps/CheeseBot` 提供 `[CheeseIM CI v1]` `send-ci` CLI 与 G
 
 ### 9.2 分阶段放行
 
-| 优先级 | 可交付范围 | 进入下一步的证据 |
-| --- | --- | --- |
-| P0 项目协作 | 本机项目群绑定、代码高亮与版本定位、Commit、脱敏日志、真实单群聊 | 两台机器不同路径完成分享和定位，错误版本不误跳，取消零发送 |
-| P1 评审 | 选定 Diff、PR 和 Issue 链接、版本化卡片、跨端回退 | 在线与离线一致，无 Git、无权限和私有仓库均能安全降级 |
-| P2 事件聚合 | 先接一条 CI 失败和恢复链路，再按需扩展来源、团队绑定与授权 | 重复、乱序、离线补拉、密钥撤销及跨项目隔离测试通过 |
-| P3 Agent | 先只读分析和结果通知，再做可取消、可审计的任务及受控转派 | 重放不重复执行，撤权立即阻断新任务，崩溃后可对账 |
+| 优先级 | 可交付范围 | 进入下一步的证据 | 状态 |
+| --- | --- | --- | --- |
+| P0 项目协作 | 本机项目群绑定、代码高亮与版本定位、Commit、脱敏日志、真实单群聊 | 两台机器不同路径完成分享和定位，错误版本不误跳，取消零发送 | 已交付（实机双端复核中） |
+| P1 评审 | 选定 Diff、PR 和 Issue 链接、版本化卡片、跨端回退 | 在线与离线一致，无 Git、无权限和私有仓库均能安全降级 | 已交付 |
+| P2 事件聚合 | CI 失败/恢复聚合链路、声明式 Bot 富卡片与群集成配置 | 重复、乱序、离线补拉、密钥撤销及跨项目隔离测试通过 | 已交付 |
+| P3 Agent | 先只读分析和结果通知，再做可取消、可审计的任务及受控转派 | 重放不重复执行，撤权立即阻断新任务，崩溃后可对账 | 待接入任务平台 |
 
 以上规划不改变现有六服务边界，不在消息发送热路径调用 Git、CI 或模型服务。引入共享绑定、独立接收服务或任务存储前，先验证已有项目平台是否能承担相应职责。

@@ -552,7 +552,7 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
   // ---------------------------------------------------------------------------
   // A3
   // ---------------------------------------------------------------------------
-  it("A3: CHAT_READ fires ONLY when all 5 conditions hold; autoDeliveryAck=false & CHAT_DELIVERY=0", async () => {
+  it("A3: CHAT_READ fires ONLY when all 5 conditions hold; autoDeliveryAck tracks persistent cacheStore", async () => {
     const h = harness.current!;
     const ctx = h.createExtensionContext();
     const token = makeFakeJwt("user-a");
@@ -569,8 +569,17 @@ describe("A1–A4 Host Integration: Session, Chat, Read-Receipt, Sync", () => {
     mockTokenLogin(h, token);
     await session.signInInteractive();
 
-    // Verify autoDeliveryAck: false passed to SDK.
+    // Without globalStorageUri (memory fallback), autoDeliveryAck stays false.
     expect(handles[0].options.autoDeliveryAck).toBe(false);
+
+    // With globalStorageUri (FileUserCacheStore), autoDeliveryAck is enabled.
+    const persistentCtx = h.createExtensionContext("/mock/extension", "/mock/global-storage");
+    const persistentSession = new SessionController(persistentCtx as any, { engineFactory: factory });
+    mockTokenLogin(h, token);
+    await persistentSession.signInInteractive();
+    expect(handles[1].options.autoDeliveryAck).toBe(true);
+    expect(handles[1].options.cacheStore?.constructor?.name).toBe("FileUserCacheStore");
+    await persistentSession.dispose();
 
     const views = new ViewsController({
       extensionUri: ctx.extensionUri as any,

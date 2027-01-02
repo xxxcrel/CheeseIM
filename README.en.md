@@ -4,7 +4,7 @@
 
 **A Modular, Self-Hostable Instant Messaging System Built for High-Concurrency Evolution**
 
-Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / CheeseDesk / CheeseBox / CheeseOps Applications
+Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / CheeseDesk / CheeseCode / CheeseBox / CheeseBot / CheeseOps Applications
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -28,9 +28,21 @@ Distributed Messaging Server · Go / TypeScript Client SDKs · CheeseWeb / Chees
 
 ## Client Showcase
 
-Desktop (`CheeseDesk`), web (`CheeseWeb`), and terminal (`CheeseBox`) clients interoperate in real time over a unified communication protocol, delivering a consistent multi-device messaging experience.
+Desktop (`CheeseDesk`), web (`CheeseWeb`), IDE collaboration (`CheeseCode`), and terminal (`CheeseBox`) clients interoperate in real time over a unified communication protocol, delivering a consistent multi-device messaging and developer workflow experience.
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesecode-dark.jpg" alt="CheeseCode VS Code Extension Dark Mode" />
+      <br />
+      <sub><strong>CheeseCode (VS Code · Dark)</strong> · CI pipeline aggregation, rich bot cards & code navigation</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesecode-light.jpg" alt="CheeseCode VS Code Extension Light Mode" />
+      <br />
+      <sub><strong>CheeseCode (VS Code · Light)</strong> · Warm Amber theme, dedicated group bots & side chat</sub>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/assets/demo/cheesedesk-chat.jpg" alt="CheeseDesk Chat View" />
@@ -258,9 +270,9 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 CheeseIM/
 ├── server/          Java 25 · Spring Boot 4 · Dubbo 3 distributed messaging server & ops-center / ops-agent
 ├── sdks/            Cross-platform Go Client SDK (sdks/go) & TypeScript SDK (sdks/ts, Browser & Node.js)
-├── apps/            CheeseDesk · CheeseWeb · CheeseBox · CheeseOps console & @cheeseim/ui shared library
+├── apps/            CheeseDesk · CheeseWeb · CheeseCode (VS Code) · CheeseBot (CI/Card bridge) · CheeseBox · CheeseOps & @cheeseim/ui shared library
 ├── distro/          Docker Compose · Helm Chart · multi-database schemas · Prometheus/Grafana ops rules & E2E scripts
-└── docs/            Full doc index · wire protocol · deployment, observability & operations runbooks
+└── docs/            Full doc index · wire protocol · IDE collaboration spec · deployment, observability & operations runbooks
 ```
 
 ```bash
@@ -268,8 +280,10 @@ cd server && ./gradlew check                              # Java server tests + 
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
+cd apps/CheeseBot && go test -race ./...                  # CheeseBot CI & rich bot card bridge
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core
 cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
+cd apps && npm run typecheck -w cheeseim-vscode && npm test -w cheeseim-vscode && npm run build -w cheeseim-vscode # CheeseCode
 cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 ```
 
@@ -282,6 +296,7 @@ cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 | Full documentation index | [docs/INDEX.md](docs/INDEX.md) |
 | Architecture, storage spec & benchmarks | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | Wire protocol & TCP/WS framing | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
+| IDE collaboration, CI bridge & design system | [VSCODE_EXTENSION.md](docs/VSCODE_EXTENSION.md) · [CheeseCode README](apps/CheeseCode/README.md) · [CheeseBot README](apps/CheeseBot/README.md) · [DESIGN_SYSTEM.md](apps/shared/cheese-ui/DESIGN_SYSTEM.md) |
 | Deployment, Helm chart & client runbook | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) · [docs/CLIENT_RUNBOOK.md](docs/CLIENT_RUNBOOK.md) |
 | Observability, ops-center, DLT, DR & performance | [OPS_CENTER.md](server/docs/architecture/OPS_CENTER.md) · [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
 | AI coding agent guidelines | [AGENTS.md](AGENTS.md) · [server/AGENTS.md](server/AGENTS.md) |

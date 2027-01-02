@@ -7,6 +7,7 @@ import {
   Users,
 } from "lucide-react";
 import { useIMPlatform, useIMStore } from "../context/IMStoreContext";
+import { UnreadBadge } from "../primitives/UnreadBadge";
 import { resolveEffectiveTheme } from "../utils/format";
 import { FriendRequestStatus, type NavTab } from "../types/im";
 import { Avatar } from "./ui/Avatar";
@@ -156,16 +157,12 @@ export function NavRail() {
                   <span className="relative inline-flex items-center justify-center" title={item.label}>
                     <Icon size={20} strokeWidth={active ? 2.1 : 1.8} />
                     {item.badge !== undefined && item.badge > 0 && (
-                      <span
-                        className="absolute -top-2 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-semibold flex items-center justify-center tabular-nums"
-                        style={{
-                          background: "var(--unread-badge-bg)",
-                          color: "var(--unread-badge-ink)",
-                          border: "1.5px solid var(--bg-rail)",
-                        }}
-                      >
-                        {item.badge > 99 ? "99+" : item.badge}
-                      </span>
+                      <UnreadBadge
+                        count={item.badge}
+                        size="sm"
+                        ringColor="var(--bg-rail)"
+                        className="absolute -top-1.5 -right-2"
+                      />
                     )}
                   </span>
                 ),
@@ -188,16 +185,12 @@ export function NavRail() {
               >
                 <Icon size={18} strokeWidth={active ? 2.1 : 1.75} />
                 {item.badge !== undefined && item.badge > 0 && (
-                  <span
-                    className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-semibold flex items-center justify-center tabular-nums"
-                    style={{
-                      background: "var(--unread-badge-bg)",
-                      color: "var(--unread-badge-ink)",
-                      border: "1.5px solid var(--bg-rail)",
-                    }}
-                  >
-                    {item.badge > 99 ? "99+" : item.badge}
-                  </span>
+                  <UnreadBadge
+                    count={item.badge}
+                    size="sm"
+                    ringColor="var(--bg-rail)"
+                    className="absolute top-0.5 right-0.5"
+                  />
                 )}
               </button>
             );

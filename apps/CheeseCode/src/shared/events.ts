@@ -154,6 +154,7 @@ export interface GroupMemberProjection {
   displayName: string;
   roleLevel: number;
   muted: boolean;
+  avatarDataUrl?: string;
 }
 
 export interface ConversationDetailPayload {
@@ -1210,6 +1211,7 @@ const GROUP_MEMBER_KEYS = new Set([
   "displayName",
   "roleLevel",
   "muted",
+  "avatarDataUrl",
 ]);
 
 const MESSAGE_ITEM_KEYS = new Set([
@@ -1426,6 +1428,14 @@ function validateGroupMemberProjection(item: unknown): string | null {
     return "groupMember: invalid roleLevel";
   }
   if (typeof item.muted !== "boolean") return "groupMember: invalid muted";
+  if (
+    "avatarDataUrl" in item &&
+    item.avatarDataUrl !== undefined &&
+    (typeof item.avatarDataUrl !== "string" ||
+      !/^data:image\/[a-z0-9.+-]+;base64,/i.test(item.avatarDataUrl))
+  ) {
+    return "groupMember: invalid avatarDataUrl";
+  }
   return null;
 }
 

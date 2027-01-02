@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from "react";
 import {
+  BotBrandIcon,
+  resolveBotIconPreset,
+} from "@cheeseim/ui/primitives";
+import {
   isTrustedCiSender,
   normalizeTrustedBotUserIds,
   parseCiMessage,
@@ -99,7 +103,17 @@ export const CiCard: React.FC<CiCardProps> = ({
             <span>{CI_STATUS_LABELS[parsed.status]}</span>
           </span>
           <span className="rich-card-title">{parsed.pipeline}</span>
-          <span className="badge">{parsed.source}</span>
+          <span className="badge ci-source-badge">
+            <BotBrandIcon
+              preset={resolveBotIconPreset({
+                source: parsed.source,
+                userId: message.senderId,
+                displayName: message.senderName,
+              })}
+              size={11}
+            />
+            <span>{parsed.source}</span>
+          </span>
           {allowlist.length === 0 && (
             <span className="badge ci-unverified-badge">未配置可信 Bot</span>
           )}

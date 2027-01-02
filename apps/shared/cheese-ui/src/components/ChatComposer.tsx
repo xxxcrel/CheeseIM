@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { EMOJI_GROUPS } from "../primitives/EmojiCatalog";
 import type { MediaTypeName, SendKeyMode } from "../types/im";
 import { inferMediaTypeFromFile } from "../utils/media";
 import {
@@ -21,45 +22,6 @@ import {
 } from "./ui/glass/AdaptiveControls";
 
 type ComposerPopover = "none" | "emoji" | "attach";
-
-const EMOJI_GROUPS: Array<{ id: string; label: string; items: string[] }> = [
-  {
-    id: "common",
-    label: "常用",
-    items: [
-      "😀", "😄", "😂", "🥹", "😊", "😉", "😎", "🤔",
-      "😮", "😅", "😭", "😤", "🥳", "🤝", "👍", "👏",
-      "🙏", "👌", "🔥", "✨", "🎉", "❤️", "💯", "🚀",
-    ],
-  },
-  {
-    id: "faces",
-    label: "表情",
-    items: [
-      "🙂", "🙃", "😌", "😍", "🥰", "😋", "😜", "🤪",
-      "🤨", "🧐", "🤓", "😏", "😴", "🤯", "😳", "🥺",
-      "😬", "🫠", "🫡", "🤗", "🤭", "🤫", "😶", "🥱",
-    ],
-  },
-  {
-    id: "gestures",
-    label: "手势",
-    items: [
-      "👋", "🤚", "✋", "🤙", "✌️", "🤞", "🤟", "🤘",
-      "👊", "✊", "🤛", "🤜", "🙌", "🫶", "💪", "👀",
-      "🫡", "🙇", "🤷", "🤦", "🙆", "🙅", "💅", "✍️",
-    ],
-  },
-  {
-    id: "objects",
-    label: "工作",
-    items: [
-      "💻", "📱", "⌨️", "🖥️", "📎", "📌", "📝", "📁",
-      "📊", "📈", "🔍", "🔔", "⏰", "☕", "🍵", "🍕",
-      "⚡", "🌟", "🎯", "🏆", "🛠️", "🔒", "✅", "❌",
-    ],
-  },
-];
 
 export interface ReplyPreview {
   serverMsgId: string;

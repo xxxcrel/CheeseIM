@@ -1,6 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { UsersRound } from "lucide-react";
 import { useOptionalIMStoreApi } from "../../context/IMStoreContext";
+import {
+  BotBrandIcon,
+  getBotIconMeta,
+  isBotUserId,
+  resolveBotIconPreset,
+  type BotIconPreset,
+} from "../../primitives/BotIcons";
 import { getAvatarTone, getInitials } from "../../utils/format";
 
 export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl";
@@ -93,7 +100,11 @@ export interface AvatarProps {
   /** 头像图片 URL 或 media:{mediaId} 引用（支持自动解析签名下载链接，加载失败回退缩写） */
   src?: string;
   size?: AvatarSize;
-  kind?: "user" | "group";
+  kind?: "user" | "group" | "bot";
+  /** 显式指定内置 Bot 品牌图标预设（可选；未指定时按 seed/label/botSource 自动识别） */
+  botPreset?: BotIconPreset;
+  /** CI / Webhook 来源标识，用于匹配 GitHub / GitLab / Jenkins 等内置图标 */
+  botSource?: string;
   /** 空态兜底图标（当 seed 与 label 均为空时展示） */
   emptyIcon?: ReactNode;
   /** 是否显示外圈描边环（用于登录卡片头像预览等强调位） */
@@ -111,12 +122,25 @@ export function Avatar({
   src,
   size = "lg",
   kind = "user",
+  botPreset,
+  botSource,
   emptyIcon,
   ring = false,
   className = "",
 }: AvatarProps) {
   const effectiveLabel = (label ?? seed).trim();
   const hasIdentity = Boolean(seed.trim() || effectiveLabel);
+  const isBot =
+    kind === "bot" || (kind === "user" && (Boolean(botPreset) || Boolean(botSource) || isBotUserId(seed)));
+  const resolvedBotPreset = isBot
+    ? botPreset ??
+      resolveBotIconPreset({
+        userId: seed,
+        displayName: effectiveLabel,
+        source: botSource,
+      })
+    : null;
+  const botMeta = resolvedBotPreset ? getBotIconMeta(resolvedBotPreset) : null;
   const tone = getAvatarTone(seed.trim() || effectiveLabel || "CheeseIM");
   const spec = SIZE_STYLES[size];
   const resolvedSrc = useResolvedAvatarSrc(src);
@@ -132,8 +156,19 @@ export function Avatar({
     <div
       className={`${spec.box} shrink-0 overflow-hidden flex items-center justify-center font-semibold select-none transition-colors ${className}`}
       style={{
-        background: showImage ? "var(--bg-surface)" : hasIdentity ? tone.bg : "var(--bg-surface)",
-        color: hasIdentity ? tone.fg : "var(--ink-tertiary)",
+        background: showImage
+          ? "var(--bg-surface)"
+          : botMeta
+            ? botMeta.bg
+            : hasIdentity
+              ? tone.bg
+              : "var(--bg-surface)",
+        color: botMeta
+          ? botMeta.fg
+          : hasIdentity
+            ? tone.fg
+            : "var(--ink-tertiary)",
+        border: !showImage && botMeta ? `1px solid ${botMeta.border}` : undefined,
         boxShadow: ring
           ? "0 0 0 4px var(--bg-canvas), 0 0 0 5px var(--border-hairline)"
           : undefined,
@@ -148,6 +183,8 @@ export function Avatar({
         />
       ) : kind === "group" ? (
         <UsersRound size={spec.icon} />
+      ) : resolvedBotPreset ? (
+        <BotBrandIcon preset={resolvedBotPreset} size={spec.icon + 1} />
       ) : hasIdentity ? (
         getInitials(effectiveLabel)
       ) : (

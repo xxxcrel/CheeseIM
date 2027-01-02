@@ -27,6 +27,7 @@ import {
   type SyncEngineListener,
 } from "@cheeseim/sdk";
 import type { ConnectionPhase } from "../shared/events";
+import { FileUserCacheStore } from "./cacheStore";
 import type { AuthAccountSnapshot, EndpointPair, SessionService } from "./contracts";
 
 const ACTIVE_ACCOUNT_REF_KEY = "cheeseim.activeAccountRef";
@@ -304,6 +305,8 @@ export class SessionController implements SessionService {
   private activeUserId: string | undefined;
   private activeDisplayName: string | undefined;
   private avatar?: { ref: string; dataUrl?: string; pending?: Promise<void> };
+  private readonly mediaAvatarCache = new Map<string, string>();
+  private readonly mediaAvatarPending = new Map<string, Promise<string | undefined>>();
   private activeToken: string | null = null;
   private engine: CheeseSyncEngine | null = null;
   private authConfirmed = false;
@@ -465,6 +468,8 @@ export class SessionController implements SessionService {
     this.authConfirmed = false;
     this.activeToken = null;
     this.avatar = undefined;
+    this.mediaAvatarCache.clear();
+    this.mediaAvatarPending.clear();
     this.activeUserId = undefined;
     this.activeDisplayName = undefined;
     this.activeReadConvId = "";
@@ -635,9 +640,18 @@ export class SessionController implements SessionService {
       },
     };
 
+    const globalStoragePath = this.context.globalStorageUri?.fsPath?.trim();
+    const hasPersistentCache = Boolean(globalStoragePath);
+    const cacheStore = hasPersistentCache
+      ? new FileUserCacheStore({
+          storageDir: path.join(globalStoragePath!, "user-cache"),
+          namespace: `${endpoints.apiBaseUrl}|${endpoints.wsUrl}`,
+        })
+      : new MemoryUserCacheStore();
+
     const engineOptions: CheeseSyncEngineOptions = {
-      cacheStore: new MemoryUserCacheStore(),
-      autoDeliveryAck: false,
+      cacheStore,
+      autoDeliveryAck: hasPersistentCache,
       fetch: resolvedFetch,
       webSocket: resolvedWebSocket,
     };
@@ -1202,6 +1216,8 @@ export class SessionController implements SessionService {
     const loginEpoch = this.epoch;
     this.engine = null;
     this.avatar = undefined;
+    this.mediaAvatarCache.clear();
+    this.mediaAvatarPending.clear();
     this.authConfirmed = false;
     this.activeReadConvId = "";
     this.startupPromise = null;
@@ -2140,6 +2156,46 @@ export class SessionController implements SessionService {
     return this.authConfirmed ? this.avatar?.dataUrl : undefined;
   }
 
+  getCachedAvatarRef(avatarRef: string): string | undefined {
+    if (!this.authConfirmed) return undefined;
+    const key = avatarRef.trim();
+    if (!key) return undefined;
+    if (this.avatar?.ref === key && this.avatar.dataUrl) {
+      return this.avatar.dataUrl;
+    }
+    return this.mediaAvatarCache.get(key);
+  }
+
+  async resolveAvatarRef(avatarRef: string): Promise<string | undefined> {
+    if (!this.authConfirmed) return undefined;
+    const key = avatarRef.trim();
+    if (!key.startsWith("media:")) return undefined;
+    const cached = this.getCachedAvatarRef(key);
+    if (cached) return cached;
+    const inFlight = this.mediaAvatarPending.get(key);
+    if (inFlight) return inFlight;
+
+    const originEpoch = this.epoch;
+    const task = this.fetchAttachmentBytes(key.slice(6), "original", MAX_AVATAR_BYTES)
+      .then(({ bytes, mimeType }) => {
+        if (this.epoch !== originEpoch || !this.authConfirmed) return undefined;
+        if (!/^image\/(png|jpeg|gif|webp)$/i.test(mimeType)) return undefined;
+        const dataUrl = `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`;
+        if (this.mediaAvatarCache.size >= 100) {
+          const oldest = this.mediaAvatarCache.keys().next().value;
+          if (oldest !== undefined) this.mediaAvatarCache.delete(oldest);
+        }
+        this.mediaAvatarCache.set(key, dataUrl);
+        return dataUrl;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.mediaAvatarPending.delete(key);
+      });
+    this.mediaAvatarPending.set(key, task);
+    return task;
+  }
+
   async getMyProfile() {
     const { engine, token } = this.requireConnectedHttp();
     const profile = await engine.http.getMyProfile(token);
@@ -2445,6 +2501,8 @@ export class SessionController implements SessionService {
     this.epoch += 1;
     this.engine = null;
     this.avatar = undefined;
+    this.mediaAvatarCache.clear();
+    this.mediaAvatarPending.clear();
     this.authConfirmed = false;
     this.activeReadConvId = "";
     this.startupPromise = null;

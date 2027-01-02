@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { UnreadBadge } from "@cheeseim/ui/primitives";
 import type {
   ConnectionPhase,
   ConversationProjection,
@@ -297,12 +298,11 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
                 <span className="badge badge-default-group">默认</span>
               )}
               {item.unreadCount > 0 && (
-                <span
-                  className="badge badge-unread"
-                  aria-label={`未读 ${item.unreadCount} 条`}
-                >
-                  {item.unreadCount > 99 ? "99+" : item.unreadCount}
-                </span>
+                <UnreadBadge
+                  count={item.unreadCount}
+                  size="md"
+                  muted={item.receiveOpt === 1 || item.receiveOpt === 2}
+                />
               )}
             </span>
           </div>
@@ -474,14 +474,11 @@ export const ConversationListView: React.FC<ConversationListViewProps> = ({
             >
               <span>{label}</span>
               {key === "contacts" && pendingIncomingRequests.length > 0 && (
-                <span
-                  className="badge badge-unread filter-tab-badge"
-                  aria-label={`${pendingIncomingRequests.length} 条待处理好友申请`}
-                >
-                  {pendingIncomingRequests.length > 99
-                    ? "99+"
-                    : pendingIncomingRequests.length}
-                </span>
+                <UnreadBadge
+                  count={pendingIncomingRequests.length}
+                  size="sm"
+                  ariaLabel={`${pendingIncomingRequests.length} 条待处理好友申请`}
+                />
               )}
             </button>
           ))}

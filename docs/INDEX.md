@@ -19,7 +19,7 @@
 | `docs/INDEX.md` | 本文件，全仓文档地图 |
 | `docs/assets/cheeseim-architecture.svg` | 六服务、普通群扇出和网关直推的中文矢量图源（`cheeseim-architecture.html` 为双语离线预览页） |
 | `docs/assets/cheeseim-architecture.en.svg` | README 服务总览英文自包含矢量图源，与中文版同步维护 |
-| `docs/assets/demo/` | README 与官网演示截图（CheeseDesk / CheeseWeb / CheeseBox / CheeseOps） |
+| `docs/assets/demo/` | README 与官网演示截图（CheeseCode / CheeseDesk / CheeseWeb / CheeseBox / CheeseOps） |
 | `website/README.md` | CheeseIM GitHub Pages 开发者文档站工程（Docusaurus 3 + React + TypeScript + MDX）与资产映射 |
 | `website/i18n/en/docusaurus-plugin-content-docs/current/` | 开发者文档英文版，含网关线程与心跳、发送管道、送达、撤回与错误码契约 |
 | `website/scripts/check-translations.mjs` | 文档构建前的英文页面、侧栏分类与界面翻译键检查 |
@@ -71,9 +71,9 @@
 | 路径 | 说明 |
 | --- | --- |
 | `docs/CLIENT_RUNBOOK.md` | Go SDK / CheeseBox / CheeseDesk / CheeseWeb 联调与双端 E2E 手册 |
-| `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 研发协作与首版实施方案](VSCODE_EXTENSION.md)（P0 V1–V8 已完成实现与自动化验收，含项目群、代码与 Git 定位、日志、Bot、Agent 和验收执行单） |
-| `apps/CheeseCode/README.md` | CheeseCode 扩展使用与构建说明；[个人设置面板](../apps/CheeseCode/src/webview/components/SettingsPanel.tsx)与[设置样式](../apps/CheeseCode/src/webview/settings.css)、[聊天消息操作](../apps/CheeseCode/src/webview/components/ChatView.tsx)与[操作栏样式](../apps/CheeseCode/src/webview/components/chat-actions.css) |
-| `apps/CheeseBot/README.md` | CheeseBot（Go 1.26，独立单二进制 CI Webhook / `send-ci` 通知机器人）配置与使用说明 |
+| `docs/VSCODE_EXTENSION.md` | [VS Code Desktop 研发协作方案](VSCODE_EXTENSION.md)（P0 项目协作、P1 Diff 与 PR/Issue 卡片、P2 `CheeseBot` CI/富卡片桥接与验收边界） |
+| `apps/CheeseCode/README.md` | CheeseCode VS Code 扩展功能矩阵、命令与配置表、安全边界、构建/测试与 VSIX 打包指南 |
+| `apps/CheeseBot/README.md` | CheeseBot（Go 1.26，独立单二进制 `send-ci` / `send-card` CLI 与 GitHub/GitLab/Gitea Webhook 桥接器）配置与使用说明 |
 | `apps/CheeseBox/README.md` | CheeseBox TUI 使用指南与命令说明 |
 | `apps/CheeseBox/arch.md` | CheeseBox TUI 架构与本地状态边界 |
 | `apps/CheeseDesk/README.md` | CheeseDesk 桌面端运行、环境变量与构建说明 |
@@ -85,7 +85,7 @@
 | `apps/CheeseWeb/arch.md` | CheeseWeb（React 19 + TS + WebSocket Binary Protobuf）架构与设计边界 |
 | `apps/CheeseWeb/DESIGN_SYSTEM.md` | CheeseWeb 舞台扩展与设计系统规范（核心令牌与共享组件归口至 `@cheeseim/ui`） |
 | `apps/CheeseOps/package.json` | CheeseOps 运维管理控制台前端（React 19 + TS + Vite，监听 `127.0.0.1:5180` 代理至 `ops-center`） |
-| `apps/shared/cheese-ui/DESIGN_SYSTEM.md` | `@cheeseim/ui` 跨端设计系统规范（Warm Alabaster / Obsidian Optics 令牌与 Web/全平台桌面端复用契约） |
+| `apps/shared/cheese-ui/DESIGN_SYSTEM.md` | `@cheeseim/ui` 跨端设计系统规范（Warm Amber / Obsidian Amber 令牌、只读研发卡片与 Web/桌面端复用契约） |
 
 ## 五、部署、观测、运维与压测
 

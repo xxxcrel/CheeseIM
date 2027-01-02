@@ -15,6 +15,7 @@ import {
   Layers,
   Sparkles,
 } from "lucide-react";
+import { BotBrandIcon, resolveBotIconPreset } from "../primitives/BotIcons";
 import {
   parseSafeCardLines,
   type CardTemplate,
@@ -430,12 +431,25 @@ export function DevShareCard({ parsed }: DevShareCardProps) {
           }}
         >
           <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
-            <Activity
-              size={14}
-              strokeWidth={1.5}
-              className="shrink-0"
-              style={{ color: palette.accent }}
-            />
+            {parsed.source ? (
+              <span
+                className="inline-flex items-center shrink-0"
+                title={parsed.source}
+                style={{ color: palette.accent }}
+              >
+                <BotBrandIcon
+                  preset={resolveBotIconPreset({ source: parsed.source })}
+                  size={14}
+                />
+              </span>
+            ) : (
+              <Activity
+                size={14}
+                strokeWidth={1.5}
+                className="shrink-0"
+                style={{ color: palette.accent }}
+              />
+            )}
             <span
               className="inline-flex items-center px-1.5 py-0.5 rounded-[5px] text-[10.5px] font-medium shrink-0 leading-none"
               style={{

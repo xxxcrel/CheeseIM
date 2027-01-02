@@ -707,11 +707,15 @@ export function createVscodeHarness(initialConfig: Record<string, unknown> = {})
     env,
   };
 
-  const createExtensionContext = (extensionPath = "/mock/extension") => {
+  const createExtensionContext = (
+    extensionPath = "/mock/extension",
+    globalStoragePath?: string,
+  ) => {
     const subscriptions: Array<{ dispose(): unknown }> = [];
     return {
       extensionUri: Uri.file(extensionPath),
       extensionPath,
+      globalStorageUri: globalStoragePath ? Uri.file(globalStoragePath) : undefined,
       secrets,
       globalState: createMemento(globalStore, true),
       workspaceState: createMemento(workspaceStore, false),

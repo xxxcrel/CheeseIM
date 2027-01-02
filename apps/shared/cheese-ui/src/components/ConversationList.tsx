@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { BellOff, Pin, Plus, Search, ShieldBan } from "lucide-react";
 import { normalizeAppLocale } from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
+import { UnreadBadge } from "../primitives/UnreadBadge";
 import { ReceiveOption, type ConversationRecord } from "../types/im";
 import { formatListTimestamp } from "../utils/format";
 import { resolveConversationPreview } from "../utils/preview";
@@ -162,22 +163,11 @@ export function ConversationList() {
                 <BellOff size={13} style={{ color: "var(--ink-tertiary)" }} />
               )}
               {conv.unreadCount > 0 && (
-                <span
-                  className={`count-pill ${
-                    isMuted ? "" : active ? "count-pill--accent" : ""
-                  }`}
-                  style={
-                    !isMuted && !active
-                      ? {
-                          background: "var(--unread-badge-bg)",
-                          borderColor: "transparent",
-                          color: "var(--unread-badge-ink)",
-                        }
-                      : undefined
-                  }
-                >
-                  {conv.unreadCount > 99 ? "99+" : conv.unreadCount}
-                </span>
+                <UnreadBadge
+                  count={conv.unreadCount}
+                  size="md"
+                  muted={isMuted}
+                />
               )}
             </div>
           </div>

@@ -798,19 +798,28 @@ export function ChatPane({ popoutMode = false }: ChatPaneProps) {
                           }`}
                         >
                           <div className={`w-[34px] shrink-0 ${showMetaRow ? "pt-[18px]" : ""}`}>
-                            {!row.groupedWithPrev && (
-                              <Avatar
-                                seed={row.msg.senderId || row.msg.senderName}
-                                label={row.msg.senderName || row.msg.senderId}
-                                src={
-                                  row.isSelf
-                                    ? session?.avatarUrl
-                                    : userAvatars?.[row.msg.senderId] ||
-                                      roster.friends.find((f) => f.userId === row.msg.senderId)?.avatarUrl
-                                }
-                                size="md"
-                              />
-                            )}
+                            {!row.groupedWithPrev && (() => {
+                              const parsedShare =
+                                row.msg.contentType === ContentType.TEXT && !row.msg.revoked
+                                  ? parseDevShareMessage(row.msg.text)
+                                  : null;
+                              const ciSource =
+                                parsedShare?.kind === "ci" ? parsedShare.source : undefined;
+                              return (
+                                <Avatar
+                                  seed={row.msg.senderId || row.msg.senderName}
+                                  label={row.msg.senderName || row.msg.senderId}
+                                  src={
+                                    row.isSelf
+                                      ? session?.avatarUrl
+                                      : userAvatars?.[row.msg.senderId] ||
+                                        roster.friends.find((f) => f.userId === row.msg.senderId)?.avatarUrl
+                                  }
+                                  botSource={ciSource}
+                                  size="md"
+                                />
+                              );
+                            })()}
                           </div>
 
                           <div

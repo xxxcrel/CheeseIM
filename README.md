@@ -4,7 +4,7 @@
 
 **面向自托管与高并发演进的模块化即时通信系统**
 
-分布式消息服务端 · Go / TypeScript Client SDK · CheeseWeb / CheeseDesk / CheeseBox / CheeseOps 全端应用
+分布式消息服务端 · Go / TypeScript Client SDK · CheeseWeb / CheeseDesk / CheeseCode / CheeseBox / CheeseBot / CheeseOps 全端应用
 
 [![Java](https://img.shields.io/badge/Java-25-orange?style=flat-square)](server/build.gradle)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.2.0-6DB33F?style=flat-square)](server/build.gradle)
@@ -28,9 +28,21 @@
 
 ## 客户端演示
 
-桌面端（CheeseDesk）、网页端（CheeseWeb）与终端客户端（CheeseBox）基于统一通信协议实时互通，提供一致的多端消息体验。
+桌面端（CheeseDesk）、网页端（CheeseWeb）、IDE 研发协作扩展（CheeseCode）与终端客户端（CheeseBox）基于统一通信协议实时互通，提供一致的多端消息与研发协作体验。
 
 <table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesecode-dark.jpg" alt="CheeseCode VS Code 扩展深色模式" />
+      <br />
+      <sub><strong>CheeseCode（VS Code 扩展 · 深色）</strong> · CI 状态聚合、声明式 Bot 富卡片与代码定位</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/demo/cheesecode-light.jpg" alt="CheeseCode VS Code 扩展浅色模式" />
+      <br />
+      <sub><strong>CheeseCode（VS Code 扩展 · 浅色）</strong> · 暖琥珀主题、群机器人分区与侧栏聊天</sub>
+    </td>
+  </tr>
   <tr>
     <td width="50%" align="center">
       <img src="docs/assets/demo/cheesedesk-chat.jpg" alt="CheeseDesk 桌面端聊天视图" />
@@ -258,9 +270,9 @@ curl -sS -X POST http://127.0.0.1:18079/api/server/tokens \
 CheeseIM/
 ├── server/          Java 25 · Spring Boot 4 · Dubbo 3 分布式消息服务端与 ops-center / ops-agent
 ├── sdks/            跨平台 Go Client SDK（sdks/go）与 TypeScript SDK（sdks/ts，支持 Browser & Node.js）
-├── apps/            CheeseDesk · CheeseWeb · CheeseBox · CheeseOps 运维控制台与 @cheeseim/ui 共享组件库
+├── apps/            CheeseDesk · CheeseWeb · CheeseCode（VS Code 扩展）· CheeseBot（CI/卡片桥接）· CheeseBox · CheeseOps 与 @cheeseim/ui 共享组件库
 ├── distro/          Docker Compose · Helm Chart · 多数据库建表脚本 · Prometheus/Grafana 运维规则与 E2E 脚本
-└── docs/            全仓文档索引 · 通信协议 · 部署、观测与运维手册
+└── docs/            全仓文档索引 · 通信协议 · IDE 协作方案 · 部署、观测与运维手册
 ```
 
 ```bash
@@ -268,8 +280,10 @@ cd server && ./gradlew check                              # Java 服务端测试
 cd sdks/go && go test ./... && go build ./...             # Go SDK
 cd sdks/ts && npm test && npm run build                   # TypeScript SDK
 cd apps/CheeseBox && go test -race ./...                  # CheeseBox TUI
+cd apps/CheeseBot && go test -race ./...                  # CheeseBot CI / Bot 富卡片桥接器
 cd apps/CheeseDesk && go test -race ./internal/... ./cmd/... # CheeseDesk Go Core
 cd apps/CheeseWeb && npm test && npm run build            # CheeseWeb
+cd apps && npm run typecheck -w cheeseim-vscode && npm test -w cheeseim-vscode && npm run build -w cheeseim-vscode # CheeseCode
 cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 ```
 
@@ -282,6 +296,7 @@ cd apps && npm --workspace=@cheeseim/ops run build        # CheeseOps
 | 全仓文档总索引 | [docs/INDEX.md](docs/INDEX.md) |
 | 架构全景、存储规范与压测基线 | [ASSESSMENT.md](server/docs/architecture/ASSESSMENT.md) · [STORAGE.md](server/docs/architecture/STORAGE.md) · [BENCHMARKS.md](server/docs/architecture/BENCHMARKS.md) |
 | 协议与 TCP/WS 帧规范 | [docs/PROTOCOL.md](docs/PROTOCOL.md) · [TCP_PROTOCOL.md](server/services/postoffice/docs/TCP_PROTOCOL.md) |
+| IDE 研发协作、CI 桥接与设计系统 | [VSCODE_EXTENSION.md](docs/VSCODE_EXTENSION.md) · [CheeseCode README](apps/CheeseCode/README.md) · [CheeseBot README](apps/CheeseBot/README.md) · [DESIGN_SYSTEM.md](apps/shared/cheese-ui/DESIGN_SYSTEM.md) |
 | 部署、Helm Chart 与客户端联调 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) · [Helm README](distro/helm/cheeseim/README.md) · [docs/CLIENT_RUNBOOK.md](docs/CLIENT_RUNBOOK.md) |
 | 可观测性、运维中心、DLT、灾备与压测 | [OPS_CENTER.md](server/docs/architecture/OPS_CENTER.md) · [OBSERVABILITY.md](docs/OBSERVABILITY.md) · [DLT_RUNBOOK.md](docs/DLT_RUNBOOK.md) · [DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) · [perf README](server/perf/README.md) |
 | AI 编码代理规范 | [AGENTS.md](AGENTS.md) · [server/AGENTS.md](server/AGENTS.md) |

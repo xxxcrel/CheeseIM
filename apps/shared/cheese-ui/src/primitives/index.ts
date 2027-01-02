@@ -42,3 +42,20 @@ export {
   type SyncWatermarkCardProps,
   type SyncWatermarkItem,
 } from "./InspectorPrimitives";
+
+export {
+  BUILTIN_BOT_ICON_PRESETS,
+  BotBrandAvatar,
+  BotBrandIcon,
+  getBotIconMeta,
+  isBotUserId,
+  resolveBotIconPreset,
+  type BotBrandAvatarProps,
+  type BotBrandIconProps,
+  type BotIconMeta,
+  type BotIconPreset,
+} from "./BotIcons";
+
+export { EMOJI_GROUPS, type EmojiGroup } from "./EmojiCatalog";
+
+export { UnreadBadge, type UnreadBadgeProps } from "./UnreadBadge";

@@ -25,7 +25,7 @@ CheeseIM 是**多语言混合 Monorepo**，三块独立工程：
 server/      Java 25 + Spring Boot 4 + Dubbo 3 + Gradle 多模块（20 个子模块）
 sdks/go      通用 IM Client SDK（Go 1.26.0）
 sdks/ts      通用 IM Client SDK（TypeScript / ESM，支持 Browser & Node.js，包名 @cheeseim/sdk）
-apps/        CheeseBox（Go TUI）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）、CheeseOps（React 19 运维管理控制台）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
+apps/        CheeseBox（Go TUI）、CheeseBot（Go CI Webhook / 卡片桥接器）、CheeseDesk（Go Core + Wails v3 全平台桌面端）、CheeseWeb（React 19 Web 端）、CheeseCode（VS Code Desktop 研发协作扩展）、CheeseOps（React 19 运维管理控制台）与共享 UI 包 shared/cheese-ui（@cheeseim/ui）
 ```
 
 - 三块工程**不共享构建**，分别用 `./gradlew` / `go test`。
@@ -131,8 +131,13 @@ cd server && ./gradlew compileJava
 # Go SDK
 cd sdks/go && go test ./...
 
-# CheeseBox
+# CheeseBox & CheeseBot
 cd apps/CheeseBox && go test ./... && go run ./cmd/cheesebox
+cd apps/CheeseBot && go test -race ./...
+
+# CheeseCode (VS Code 扩展) & CheeseWeb
+cd apps && npm run typecheck -w cheeseim-vscode && npm test -w cheeseim-vscode && npm run build -w cheeseim-vscode
+cd apps && npm test -w cheeseweb && npm run build -w cheeseweb
 
 # 端到端联调
 # 1. 启动 PostgreSQL（导入 distro/postgres/schema-{business,history}.sql）+ Redis

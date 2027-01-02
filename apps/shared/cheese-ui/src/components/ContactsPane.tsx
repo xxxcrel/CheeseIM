@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useIMStore } from "../context/IMStoreContext";
+import { UnreadBadge } from "../primitives/UnreadBadge";
 import { FriendRequestStatus, type FriendRecord, type GroupRecord } from "../types/im";
 import { GroupManagementSection } from "./GroupManagementSection";
 import { Avatar } from "./ui/Avatar";
@@ -224,12 +225,11 @@ export function ContactsPane() {
             </span>
             <span className="flex items-center gap-1.5 shrink-0">
               {pendingIncomingCount > 0 && (
-                <span
-                  className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[11px] font-semibold flex items-center justify-center tabular-nums"
-                  style={{ background: "var(--unread-badge-bg)", color: "var(--unread-badge-ink)" }}
-                >
-                  {pendingIncomingCount}
-                </span>
+                <UnreadBadge
+                  count={pendingIncomingCount}
+                  size="md"
+                  ariaLabel={`待处理好友申请 ${pendingIncomingCount} 条`}
+                />
               )}
               <ChevronRight size={14} style={{ color: "var(--ink-tertiary)" }} />
             </span>

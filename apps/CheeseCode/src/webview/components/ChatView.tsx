@@ -1,4 +1,10 @@
-import { Copy, CornerUpLeft, Undo2 } from "lucide-react";
+import {
+  BotBrandAvatar,
+  EMOJI_GROUPS,
+  isBotUserId,
+  resolveBotIconPreset,
+} from "@cheeseim/ui/primitives";
+import { Copy, CornerUpLeft, Smile, Undo2 } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -229,6 +235,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [isCompact, setIsCompact] = useState<boolean>(viewKind === "sideChat");
@@ -237,6 +244,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
   const [showPicker, setShowPicker] = useState<boolean>(false);
   const [showInspector, setShowInspector] = useState<boolean>(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState<boolean>(false);
+  const [emojiGroupId, setEmojiGroupId] = useState<string>(EMOJI_GROUPS[0].id);
 
   const [replyId, setReplyId] = useState<string>();
   const [copiedLocalId, setCopiedLocalId] = useState<string | null>(null);
@@ -258,7 +267,47 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setSendingDraftVersion(null);
     setCopiedLocalId(null);
     setConfirmRevokeId(null);
+    setShowEmojiPicker(false);
   }, [messagesState?.conversationId, session.userId]);
+
+  useEffect(() => {
+    if (!showEmojiPicker) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        composerRef.current &&
+        !composerRef.current.contains(event.target as Node)
+      ) {
+        setShowEmojiPicker(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowEmojiPicker(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showEmojiPicker]);
+
+  const handleInsertEmoji = (emoji: string) => {
+    if (!draft || !draft.editable) return;
+    const el = textareaRef.current;
+    const current = draft.text ?? "";
+    const start = el ? el.selectionStart ?? current.length : current.length;
+    const end = el ? el.selectionEnd ?? start : start;
+    const next = current.slice(0, start) + emoji + current.slice(end);
+    onDraftChange(draft.draftVersion, next);
+    window.requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      const caret = start + emoji.length;
+      textareaRef.current.setSelectionRange(caret, caret);
+    });
+  };
 
   useEffect(() => {
     return () => {
@@ -842,6 +891,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
           const delivery = DELIVERY_META[msg.deliveryState];
           const canReply = Boolean(msg.serverMsgId && !msg.revoked && msg.deliveryState !== "failed");
           const senderTone = getAvatarTone(msg.senderId || msg.senderName);
+          const parsedCi = !msg.revoked && !msg.attachment ? parseCiMessage(msg.text) : null;
+          const isBotSender =
+            Boolean(parsedCi) ||
+            isBotUserId(msg.senderId, session.trustedBotUserIds);
+          const memberAvatar = conversationDetail?.members?.find(
+            (m) => m.userId === msg.senderId,
+          )?.avatarDataUrl;
+          const senderAvatarDataUrl =
+            memberAvatar ??
+            (msg.isSelf ? session.avatarDataUrl ?? undefined : undefined);
 
           return (
             <React.Fragment key={msg.localId}>
@@ -868,13 +927,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }}
               >
                 {!grouped ? (
-                  <div
-                    className="msg-avatar"
-                    style={{ backgroundColor: senderTone.bg, color: senderTone.fg }}
-                    aria-hidden="true"
-                  >
-                    {getInitials(msg.senderName || msg.senderId)}
-                  </div>
+                  senderAvatarDataUrl ? (
+                    <img
+                      className="msg-avatar msg-avatar-img"
+                      src={senderAvatarDataUrl}
+                      alt=""
+                    />
+                  ) : isBotSender ? (
+                    <BotBrandAvatar
+                      className="msg-avatar-bot"
+                      preset={resolveBotIconPreset({
+                        userId: msg.senderId,
+                        displayName: msg.senderName,
+                        source: parsedCi?.source,
+                      })}
+                      size={30}
+                      radius={9}
+                    />
+                  ) : (
+                    <div
+                      className="msg-avatar"
+                      style={{ backgroundColor: senderTone.bg, color: senderTone.fg }}
+                      aria-hidden="true"
+                    >
+                      {getInitials(msg.senderName || msg.senderId)}
+                    </div>
+                  )
                 ) : (
                   <div className="msg-avatar-spacer" aria-hidden="true" />
                 )}
@@ -882,7 +960,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <div className="msg-content">
                   {!grouped && (
                     <div className="msg-meta">
-                      {!msg.isSelf && (
+                      {messagesState.kind === "group" && !msg.isSelf && (
                         <span className="msg-sender">
                           {msg.senderName || msg.senderId}
                         </span>
@@ -1017,7 +1095,49 @@ export const ChatView: React.FC<ChatViewProps> = ({
         })}
           </div>
 
-          <footer className="chat-composer">
+          <footer className="chat-composer" ref={composerRef}>
+            {showEmojiPicker && (
+              <div
+                className="emoji-popover"
+                role="dialog"
+                aria-label="选择表情"
+              >
+                <div className="emoji-tabs" role="tablist" aria-label="表情分类">
+                  {EMOJI_GROUPS.map((group) => (
+                    <button
+                      key={group.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={emojiGroupId === group.id}
+                      className={
+                        emojiGroupId === group.id
+                          ? "emoji-tab emoji-tab-active"
+                          : "emoji-tab"
+                      }
+                      onClick={() => setEmojiGroupId(group.id)}
+                    >
+                      {group.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="emoji-grid">
+                  {(
+                    EMOJI_GROUPS.find((g) => g.id === emojiGroupId) ??
+                    EMOJI_GROUPS[0]
+                  ).items.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className="emoji-item"
+                      onClick={() => handleInsertEmoji(emoji)}
+                      aria-label={`插入表情 ${emoji}`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {!draftEditable && (
               <div className="composer-readonly-note">
                 当前视图为只读（草稿正在另一窗口编辑，聚焦此处后可接管编辑）。
@@ -1039,6 +1159,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </div>
               )}
               <div className="composer-box-toolbar" aria-label="快捷分享工具栏">
+                <button
+                  type="button"
+                  className={
+                    showEmojiPicker
+                      ? "composer-tool-icon-btn composer-tool-icon-btn-active"
+                      : "composer-tool-icon-btn"
+                  }
+                  disabled={!draftEditable}
+                  onClick={() => setShowEmojiPicker((prev) => !prev)}
+                  title="插入表情"
+                  aria-label="插入表情"
+                  aria-expanded={showEmojiPicker}
+                >
+                  <Smile size={15} strokeWidth={1.6} />
+                  {!isCompact && <span>表情</span>}
+                </button>
                 <button
                   type="button"
                   className="composer-tool-icon-btn"

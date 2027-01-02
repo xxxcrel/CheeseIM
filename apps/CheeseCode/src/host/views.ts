@@ -1317,17 +1317,66 @@ export class ViewsController implements SharePreviewSink, vscode.Disposable {
               ownerUserId: detailRaw.ownerUserId || undefined,
             }
           : undefined;
-        const members: GroupMemberProjection[] = membersRaw.map((m) => ({
-          userId: m.userId,
-          displayName:
-            m.groupNickname || m.displayName || m.userNickname || m.userId,
-          roleLevel: Math.trunc(m.roleLevel || 1),
-          muted: typeof m.muteEndTime === "number" && m.muteEndTime > now,
-        }));
+        const selfUserId = this.deps.session.getSnapshot().userId;
+        const selfAvatar = this.deps.session.getAvatarDataUrl?.();
+        const buildMembers = (): GroupMemberProjection[] =>
+          membersRaw.map((m) => {
+            const ref = m.avatarUrl?.trim();
+            const cached = ref
+              ? this.deps.session.getCachedAvatarRef?.(ref)
+              : undefined;
+            const avatarDataUrl =
+              cached ?? (m.userId === selfUserId ? selfAvatar : undefined);
+            return {
+              userId: m.userId,
+              displayName:
+                m.groupNickname || m.displayName || m.userNickname || m.userId,
+              roleLevel: Math.trunc(m.roleLevel || 1),
+              muted: typeof m.muteEndTime === "number" && m.muteEndTime > now,
+              ...(avatarDataUrl ? { avatarDataUrl } : {}),
+            };
+          });
         this.pushConversationDetailBase(state, false, {
           groupDetail,
-          members,
+          members: buildMembers(),
         });
+
+        const resolveRef = this.deps.session.resolveAvatarRef;
+        if (typeof resolveRef === "function") {
+          const pendingRefs = Array.from(
+            new Set(
+              membersRaw
+                .map((m) => m.avatarUrl?.trim() ?? "")
+                .filter(
+                  (ref) =>
+                    ref.startsWith("media:") &&
+                    !this.deps.session.getCachedAvatarRef?.(ref),
+                ),
+            ),
+          ).slice(0, 40);
+          if (pendingRefs.length > 0) {
+            void Promise.allSettled(
+              pendingRefs.map((ref) => resolveRef.call(this.deps.session, ref)),
+            ).then((results) => {
+              if (
+                this.deps.session.getEpoch() !== originEpoch ||
+                state.binding !== originBinding ||
+                state.conversationId !== convId
+              ) {
+                return;
+              }
+              const anyResolved = results.some(
+                (r) => r.status === "fulfilled" && Boolean(r.value),
+              );
+              if (anyResolved) {
+                this.pushConversationDetailBase(state, false, {
+                  groupDetail,
+                  members: buildMembers(),
+                });
+              }
+            });
+          }
+        }
       } else {
         const blacklist =
           typeof this.deps.session.listBlacklist === "function"

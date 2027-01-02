@@ -54,6 +54,8 @@ export interface SessionService {
   }): Promise<{ userId: string; nickname: string; avatarUrl: string }>;
   uploadAvatarFile?(filePath: string): Promise<{ avatarUrl: string; dataUrl?: string }>;
   getAvatarDataUrl?(): string | undefined;
+  getCachedAvatarRef?(avatarRef: string): string | undefined;
+  resolveAvatarRef?(avatarRef: string): Promise<string | undefined>;
   getUserSettings?(): Promise<{ receiveOpt: number }>;
   updateUserSettings?(receiveOpt: number): Promise<void>;
   listOnlineDevices?(): Promise<OnlineDeviceRecord[]>;

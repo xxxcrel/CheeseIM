@@ -1,4 +1,9 @@
 import React, { useMemo, useState } from "react";
+import {
+  BotBrandAvatar,
+  isBotUserId,
+  resolveBotIconPreset,
+} from "@cheeseim/ui/primitives";
 import type {
   ConversationActionKind,
   ConversationDetailPayload,
@@ -121,21 +126,35 @@ export const ConversationSettingsPanel: React.FC<
     return { files, media, codeShares };
   }, [messages]);
 
-  const filteredMembers = useMemo(() => {
+  const trustedBotSet = useMemo(
+    () => new Set(session.trustedBotUserIds ?? []),
+    [session.trustedBotUserIds],
+  );
+
+  const isBotAccount = (userId: string) =>
+    isBotUserId(userId, session.trustedBotUserIds);
+
+  const { botMembers, humanMembers } = useMemo(() => {
     const members = detail?.members ?? [];
-    const q = memberSearch.trim().toLowerCase();
     const sorted = [...members].sort((a, b) => {
       const rankDiff = roleRank(b.roleLevel) - roleRank(a.roleLevel);
       if (rankDiff !== 0) return rankDiff;
       return a.displayName.localeCompare(b.displayName);
     });
-    if (!q) return sorted;
-    return sorted.filter(
+    const bots = sorted.filter((m) => isBotAccount(m.userId));
+    const humans = sorted.filter((m) => !isBotAccount(m.userId));
+    return { botMembers: bots, humanMembers: humans };
+  }, [detail?.members, trustedBotSet]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return humanMembers;
+    return humanMembers.filter(
       (m) =>
         m.displayName.toLowerCase().includes(q) ||
         m.userId.toLowerCase().includes(q),
     );
-  }, [detail?.members, memberSearch]);
+  }, [humanMembers, memberSearch]);
 
   const handleDangerClick = (
     action: "deleteConversation" | "leaveGroup" | "dismissGroup",
@@ -322,11 +341,95 @@ export const ConversationSettingsPanel: React.FC<
               </div>
             </section>
 
+            {isGroup && botMembers.length > 0 && (
+              <section className="inspector-section">
+                <div className="inspector-section-head">
+                  <span className="inspector-section-title">
+                    <IconActivity size={12} /> 群机器人 ({botMembers.length})
+                  </span>
+                </div>
+                <div className="inspector-member-list">
+                  {botMembers.map((bot) => {
+                    const trusted = trustedBotSet.has(bot.userId);
+                    const botPreset = resolveBotIconPreset({
+                      userId: bot.userId,
+                      displayName: bot.displayName,
+                    });
+                    const canKickBot =
+                      !detail.dismissed &&
+                      canManageGroup &&
+                      roleRank(myRoleLevel) > roleRank(bot.roleLevel);
+                    return (
+                      <div key={bot.userId} className="inspector-member-row">
+                        <div className="inspector-member-info">
+                          {bot.avatarDataUrl ? (
+                            <img
+                              className="inspector-member-avatar-img"
+                              src={bot.avatarDataUrl}
+                              alt=""
+                            />
+                          ) : (
+                            <BotBrandAvatar
+                              preset={botPreset}
+                              size={26}
+                              radius={8}
+                            />
+                          )}
+                          <span
+                            className="inspector-member-name"
+                            title={bot.userId}
+                          >
+                            {bot.displayName}
+                          </span>
+                          <span className="badge badge-bot">Bot</span>
+                          <span
+                            className={
+                              trusted ? "badge badge-bot-trusted" : "badge"
+                            }
+                          >
+                            {trusted ? "已信任" : "未信任"}
+                          </span>
+                        </div>
+                        <div className="inspector-member-actions">
+                          {onManageTrustedBot && (
+                            <button
+                              type="button"
+                              className="btn-secondary btn-xs"
+                              onClick={() =>
+                                onManageTrustedBot(
+                                  trusted ? "remove" : "add",
+                                  bot.userId,
+                                )
+                              }
+                            >
+                              {trusted ? "取消信任" : "信任"}
+                            </button>
+                          )}
+                          {canKickBot && (
+                            <button
+                              type="button"
+                              className="btn-icon btn-xs btn-icon-danger"
+                              title="移出群聊"
+                              onClick={() =>
+                                onGroupMemberAction("kick", bot.userId)
+                              }
+                            >
+                              <IconUserMinus size={12} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {isGroup && (
               <section className="inspector-section">
                 <div className="inspector-section-head">
                   <span className="inspector-section-title">
-                    群成员 ({detail.members?.length ?? detail.groupDetail?.memberCount ?? 0})
+                    群成员 ({humanMembers.length})
                   </span>
                   {!detail.dismissed && (
                     <button
@@ -363,6 +466,10 @@ export const ConversationSettingsPanel: React.FC<
                       const isSelf = Boolean(
                         session.userId && m.userId === session.userId,
                       );
+                      const memberAvatar =
+                        m.avatarDataUrl ??
+                        (isSelf ? session.avatarDataUrl ?? undefined : undefined);
+                      const memberTone = getAvatarTone(m.userId);
                       const badge = roleLabel(m.roleLevel);
                       const canManageTarget =
                         !detail.dismissed &&
@@ -373,6 +480,24 @@ export const ConversationSettingsPanel: React.FC<
                       return (
                         <div key={m.userId} className="inspector-member-row">
                           <div className="inspector-member-info">
+                            {memberAvatar ? (
+                              <img
+                                className="inspector-member-avatar-img"
+                                src={memberAvatar}
+                                alt=""
+                              />
+                            ) : (
+                              <span
+                                className="inspector-member-avatar"
+                                style={{
+                                  backgroundColor: memberTone.bg,
+                                  color: memberTone.fg,
+                                }}
+                                aria-hidden="true"
+                              >
+                                {getInitials(m.displayName || m.userId)}
+                              </span>
+                            )}
                             <span
                               className="inspector-member-name"
                               title={m.userId}
@@ -610,7 +735,7 @@ export const ConversationSettingsPanel: React.FC<
               <section className="inspector-section">
                 <div className="inspector-section-head">
                   <span className="inspector-section-title">
-                    <IconActivity size={12} /> CI / Bot 集成
+                    <IconActivity size={12} /> 群机器人与 CI 集成
                   </span>
                   <button
                     type="button"
@@ -625,6 +750,60 @@ export const ConversationSettingsPanel: React.FC<
                     <span>{copiedKey === "gid" ? "已复制" : "复制群 ID"}</span>
                   </button>
                 </div>
+
+                {botMembers.length > 0 ? (
+                  <div className="inspector-bot-list">
+                    {botMembers.map((bot) => {
+                      const trusted = trustedBotSet.has(bot.userId);
+                      const botPreset = resolveBotIconPreset({
+                        userId: bot.userId,
+                        displayName: bot.displayName,
+                      });
+                      return (
+                        <div key={bot.userId} className="inspector-bot-row">
+                          <div className="inspector-bot-meta">
+                            {bot.avatarDataUrl ? (
+                              <img
+                                className="inspector-member-avatar-img inspector-member-avatar-sm"
+                                src={bot.avatarDataUrl}
+                                alt=""
+                              />
+                            ) : (
+                              <BotBrandAvatar
+                                preset={botPreset}
+                                size={24}
+                                radius={7}
+                              />
+                            )}
+                            <span className="inspector-member-name" title={bot.userId}>
+                              {bot.displayName}
+                            </span>
+                            <span className="badge badge-bot">Bot</span>
+                            <span className="inspector-bot-uid">{bot.userId}</span>
+                          </div>
+                          {onManageTrustedBot && (
+                            <button
+                              type="button"
+                              className="btn-secondary btn-xs"
+                              onClick={() =>
+                                onManageTrustedBot(
+                                  trusted ? "remove" : "add",
+                                  bot.userId,
+                                )
+                              }
+                            >
+                              {trusted ? "已信任" : "设为可信"}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="inspector-bot-empty">
+                    当前群暂未加入机器人，可配置下方接入片段并拉入 Bot 账号。
+                  </div>
+                )}
 
                 <div className="ci-helper-group-id" title={detail.targetId}>
                   群 ID: <code>{detail.targetId}</code>

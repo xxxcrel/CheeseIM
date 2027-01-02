@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRightLeft,
+  Bot,
   Camera,
   ChevronDown,
   ChevronUp,
@@ -24,6 +25,7 @@ import {
   type StructuredErrorInfo,
 } from "../../../i18n/errors/index";
 import { useIMStore } from "../context/IMStoreContext";
+import { isBotUserId } from "../primitives/BotIcons";
 import {
   canManageGroupMember,
   GroupMemberRole,
@@ -44,6 +46,10 @@ export interface GroupManagementSectionProps {
   compact?: boolean;
   /** 群解散或退群后的回调 */
   onGroupExited?: () => void;
+}
+
+function isBotMember(member: GroupMemberRecord): boolean {
+  return isBotUserId(member.userId);
 }
 
 function formatRoleLabel(roleLevel: number): string {
@@ -74,6 +80,8 @@ export function GroupManagementSection({
   onGroupExited,
 }: GroupManagementSectionProps) {
   const session = useIMStore((s) => s.session);
+  const roster = useIMStore((s) => s.roster);
+  const userAvatars = useIMStore((s) => s.userAvatars);
   const getGroupDetail = useIMStore((s) => s.getGroupDetail);
   const listGroupMembers = useIMStore((s) => s.listGroupMembers);
   const updateGroupInfo = useIMStore((s) => s.updateGroupInfo);
@@ -159,16 +167,29 @@ export function GroupManagementSection({
     [members],
   );
 
+  const { botMembers, humanMembers } = useMemo(() => {
+    const bots: GroupMemberRecord[] = [];
+    const humans: GroupMemberRecord[] = [];
+    for (const member of members) {
+      if (isBotMember(member)) {
+        bots.push(member);
+      } else {
+        humans.push(member);
+      }
+    }
+    return { botMembers: bots, humanMembers: humans };
+  }, [members]);
+
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter(
+    if (!q) return humanMembers;
+    return humanMembers.filter(
       (m) =>
         m.userId.toLowerCase().includes(q) ||
         m.displayName.toLowerCase().includes(q) ||
         (m.userNickname || "").toLowerCase().includes(q),
     );
-  }, [members, memberSearch]);
+  }, [humanMembers, memberSearch]);
 
   const runAction = async (fn: () => Promise<void>, refreshAfter = true) => {
     setBusy(true);
@@ -494,6 +515,99 @@ export function GroupManagementSection({
         )}
       </div>
 
+      {/* 群机器人分区 */}
+      {botMembers.length > 0 && (
+        <div
+          className={compact ? "space-y-2" : "rounded-[12px] p-5 space-y-3"}
+          style={
+            compact
+              ? undefined
+              : {
+                  background: "var(--bg-canvas)",
+                  border: "1px solid var(--border-hairline)",
+                  boxShadow: "var(--shadow-subtle)",
+                }
+          }
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span
+              className="text-xs font-semibold inline-flex items-center gap-1.5"
+              style={{ color: "var(--ink-secondary)" }}
+            >
+              <Bot size={13} />
+              群机器人 ({botMembers.length})
+            </span>
+          </div>
+
+          <div
+            className="rounded-[10px] divide-y overflow-hidden"
+            style={{
+              background: compact ? "var(--bg-canvas)" : "var(--bg-canvas-subtle)",
+              border: "1px solid var(--border-hairline)",
+            }}
+          >
+            {botMembers.map((bot) => {
+              const manageable = canManageGroupMember(myRoleLevel, bot.roleLevel);
+              return (
+                <div
+                  key={bot.userId}
+                  className="px-2.5 py-2 flex items-center justify-between gap-2"
+                  style={{ borderColor: "var(--border-hairline)" }}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Avatar
+                      seed={bot.userId}
+                      label={bot.displayName || bot.userId}
+                      src={bot.avatarUrl || userAvatars?.[bot.userId]}
+                      kind="bot"
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[12.5px] font-medium truncate">
+                          {bot.displayName}
+                        </span>
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-[4px] leading-none font-medium shrink-0"
+                          style={{
+                            background: "var(--selection-bg)",
+                            color: "var(--selection-ink)",
+                          }}
+                        >
+                          Bot
+                        </span>
+                      </div>
+                      <span
+                        className="text-[10.5px] font-mono-tabular truncate block mt-0.5"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        {bot.userId}
+                      </span>
+                    </div>
+                  </div>
+
+                  {manageable && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(async () => {
+                          await removeGroupMembers(groupId, [bot.userId]);
+                        })
+                      }
+                      className="editorial-btn-chip editorial-btn-chip--danger shrink-0"
+                    >
+                      <UserMinus size={11} />
+                      移出
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 群成员列表与权限操作 */}
       <div
         className={compact ? "space-y-2" : "rounded-[12px] p-5 space-y-3"}
@@ -509,7 +623,7 @@ export function GroupManagementSection({
       >
         <div className="flex items-center justify-between gap-2 px-0.5">
           <span className="text-xs font-semibold" style={{ color: "var(--ink-secondary)" }}>
-            群成员 ({members.length})
+            群成员 ({humanMembers.length})
           </span>
           <AdaptiveButton
             variant="secondary"
@@ -521,7 +635,7 @@ export function GroupManagementSection({
           </AdaptiveButton>
         </div>
 
-        {members.length > 5 && (
+        {humanMembers.length > 5 && (
           <div className="input-shell h-8 px-2.5 rounded-[8px] flex items-center gap-1.5">
             <Search size={12} style={{ color: "var(--ink-tertiary)" }} />
             <input
@@ -566,7 +680,12 @@ export function GroupManagementSection({
                       <Avatar
                         seed={member.userId}
                         label={member.displayName || member.userId}
-                        src={member.avatarUrl}
+                        src={
+                          member.avatarUrl ||
+                          userAvatars?.[member.userId] ||
+                          (isSelf ? session?.avatarUrl : undefined) ||
+                          roster.friends.find((f) => f.userId === member.userId)?.avatarUrl
+                        }
                         size="sm"
                       />
                       <div className="min-w-0">
