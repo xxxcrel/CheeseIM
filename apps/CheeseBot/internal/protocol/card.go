@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -36,6 +37,30 @@ const (
 	CardToneViolet  = "violet"
 	CardToneSlate   = "slate"
 )
+
+const (
+	AgentTaskStatusRunning         = "running"
+	AgentTaskStatusWaitingApproval = "waiting_approval"
+	AgentTaskStatusSucceeded       = "succeeded"
+	AgentTaskStatusFailed          = "failed"
+	AgentTaskStatusCancelled       = "cancelled"
+	AgentTaskStatusTimedOut        = "timed_out"
+)
+
+const (
+	// CardCommandPrefix 为交互式控制动作前缀（如 cmd:/agent approve <taskId> <nonce>）。
+	CardCommandPrefix = "cmd:"
+	cardMaxCommandLen = 200
+)
+
+var validAgentTaskStatuses = map[string]struct{}{
+	AgentTaskStatusRunning:         {},
+	AgentTaskStatusWaitingApproval: {},
+	AgentTaskStatusSucceeded:       {},
+	AgentTaskStatusFailed:          {},
+	AgentTaskStatusCancelled:       {},
+	AgentTaskStatusTimedOut:        {},
+}
 
 var (
 	validCardTemplates = map[string]struct{}{
@@ -79,11 +104,40 @@ type CardMessage struct {
 	Title          string       `json:"title"`
 	Subtitle       string       `json:"subtitle,omitempty"`
 	Badge          string       `json:"badge,omitempty"`
+	TaskID         string       `json:"task_id,omitempty"`
+	Stage          string       `json:"stage,omitempty"`
+	Version        int64        `json:"version,omitempty"`
+	Status         string       `json:"status,omitempty"`
 	Metrics        []CardMetric `json:"metrics,omitempty"`
 	Fields         []CardField  `json:"fields,omitempty"`
 	Actions        []CardAction `json:"actions,omitempty"`
 	Body           string       `json:"body,omitempty"`
 	TrustedDomains []string     `json:"trusted_domains,omitempty"`
+}
+
+// ValidateCardCommand 校验交互式控制动作（必须以 cmd:/agent 开头且仅包含安全字符）。
+func ValidateCardCommand(raw string) error {
+	if !strings.HasPrefix(raw, CardCommandPrefix) {
+		return errors.New("not a command action")
+	}
+	cmd := strings.TrimSpace(strings.TrimPrefix(raw, CardCommandPrefix))
+	if !strings.HasPrefix(cmd, "/agent ") || len(cmd) > cardMaxCommandLen {
+		return fmt.Errorf("invalid agent command %q", raw)
+	}
+	for _, r := range cmd {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == ' ' || r == '/' || r == '_' || r == '-' || r == '.' || r == ':') {
+			return fmt.Errorf("agent command contains forbidden char %q", r)
+		}
+	}
+	return nil
+}
+
+// DeterministicAgentCardMsgID 为 Agent 任务状态卡片生成严格 16 字节确定性 ID（"ag:" + sha256[:13]）。
+func DeterministicAgentCardMsgID(taskID, stage string, version int64) string {
+	key := fmt.Sprintf("%s|%s|%d", strings.TrimSpace(taskID), strings.TrimSpace(stage), version)
+	sum := sha256.Sum256([]byte(key))
+	return "ag:" + hex.EncodeToString(sum[:])[:13]
 }
 
 // Validate 校验卡片模板、色调、数量上限、字段字符与 HTTPS 动作链接约束。
@@ -102,6 +156,20 @@ func (c CardMessage) Validate() error {
 	}
 	if err := validateSingleLine("badge", c.Badge, false); err != nil {
 		return err
+	}
+	if err := validateSingleLine("task_id", c.TaskID, false); err != nil {
+		return err
+	}
+	if err := validateSingleLine("stage", c.Stage, false); err != nil {
+		return err
+	}
+	if c.Version < 0 {
+		return fmt.Errorf("card protocol: version must be non-negative (got %d)", c.Version)
+	}
+	if c.Status != "" {
+		if _, ok := validAgentTaskStatuses[c.Status]; !ok {
+			return fmt.Errorf("card protocol: unsupported task status %q", c.Status)
+		}
 	}
 	if len(c.Metrics) > CardMaxMetrics {
 		return fmt.Errorf("card protocol: metrics exceed max %d (got %d)", CardMaxMetrics, len(c.Metrics))
@@ -135,7 +203,11 @@ func (c CardMessage) Validate() error {
 		if err := validateSingleLine(fmt.Sprintf("actions[%d].url", i), a.URL, true); err != nil {
 			return err
 		}
-		if err := ValidateURL(a.URL, c.TrustedDomains); err != nil {
+		if strings.HasPrefix(a.URL, CardCommandPrefix) {
+			if err := ValidateCardCommand(a.URL); err != nil {
+				return fmt.Errorf("card protocol: actions[%d].url: %w", i, err)
+			}
+		} else if err := ValidateURL(a.URL, c.TrustedDomains); err != nil {
 			return fmt.Errorf("card protocol: actions[%d].url: %w", i, err)
 		}
 	}
@@ -209,6 +281,26 @@ func FormatCardMessage(c CardMessage) (string, error) {
 	if c.Badge != "" {
 		b.WriteString("badge=")
 		b.WriteString(c.Badge)
+		b.WriteByte('\n')
+	}
+	if c.TaskID != "" {
+		b.WriteString("task=")
+		b.WriteString(c.TaskID)
+		b.WriteByte('\n')
+	}
+	if c.Stage != "" {
+		b.WriteString("stage=")
+		b.WriteString(c.Stage)
+		b.WriteByte('\n')
+	}
+	if c.Version > 0 {
+		b.WriteString("ver=")
+		b.WriteString(strconv.FormatInt(c.Version, 10))
+		b.WriteByte('\n')
+	}
+	if c.Status != "" {
+		b.WriteString("status=")
+		b.WriteString(c.Status)
 		b.WriteByte('\n')
 	}
 	for _, m := range c.Metrics {
@@ -291,7 +383,7 @@ func ParseCardMessage(raw string) (CardMessage, error) {
 		key := line[:eq]
 		val := line[eq+1:]
 		switch key {
-		case "title", "subtitle", "badge":
+		case "title", "subtitle", "badge", "task", "stage", "ver", "status":
 			if _, dup := seenSingles[key]; dup {
 				return CardMessage{}, fmt.Errorf("card protocol: duplicate metadata key %q", key)
 			}
@@ -303,6 +395,18 @@ func ParseCardMessage(raw string) (CardMessage, error) {
 				card.Subtitle = val
 			case "badge":
 				card.Badge = val
+			case "task":
+				card.TaskID = val
+			case "stage":
+				card.Stage = val
+			case "ver":
+				n, err := strconv.ParseInt(val, 10, 64)
+				if err != nil || n <= 0 {
+					return CardMessage{}, fmt.Errorf("card protocol: invalid ver %q", val)
+				}
+				card.Version = n
+			case "status":
+				card.Status = val
 			}
 		case "metric":
 			label, metricVal, ok := splitPair(val)

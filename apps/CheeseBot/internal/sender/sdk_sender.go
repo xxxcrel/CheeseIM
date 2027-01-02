@@ -45,6 +45,27 @@ func (s *SDKSender) SendGroupText(_ context.Context, clientMsgID, groupID, text 
 	return err
 }
 
+// SendConversationText 以确定的 clientMsgID 向任意规范会话（单聊 s:... 或群聊 g:...）发送文本消息。
+func (s *SDKSender) SendConversationText(_ context.Context, clientMsgID, conversationID, text string) error {
+	if s == nil || s.im == nil {
+		return fmt.Errorf("sender: client not initialized")
+	}
+	cid := strings.TrimSpace(conversationID)
+	if cid == "" {
+		return fmt.Errorf("sender: conversation_id is required")
+	}
+	_, err := s.im.SendText(clientMsgID, cid, text)
+	return err
+}
+
+// Client 返回底层 SDK 客户端实例，供 Agent Worker 订阅实时入站事件。
+func (s *SDKSender) Client() *client.Client {
+	if s == nil {
+		return nil
+	}
+	return s.im
+}
+
 // Close 关闭底层长连接并清理会话状态。
 func (s *SDKSender) Close() error {
 	if s == nil || s.im == nil {

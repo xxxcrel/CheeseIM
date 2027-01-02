@@ -36,12 +36,36 @@ type ProjectRule struct {
 	AllowedBranches  []string `json:"allowed_branches"`
 }
 
-// AgentConfig 预留 P3 只读 @Agent 门禁配置占位。
+// AgentStageConfig 描述多 Agent 编排群中的单个阶段节点。
+type AgentStageConfig struct {
+	Name         string `json:"name"`
+	Role         string `json:"role"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+}
+
+// AgentConfig 描述 P3 @Agent 只读门禁、个人分享 ACL、Runner 与多阶段编排配置。
 type AgentConfig struct {
-	Enabled         bool     `json:"enabled"`
-	MentionPrefix   string   `json:"mention_prefix"`
-	AllowedGroupIDs []string `json:"allowed_group_ids"`
-	BotUserIDs      []string `json:"bot_user_ids"`
+	Enabled          bool               `json:"enabled"`
+	OwnerUserID      string             `json:"owner_user_id,omitempty"`
+	MentionPrefix    string             `json:"mention_prefix"`
+	AllowedGroupIDs  []string           `json:"allowed_group_ids"`
+	BotUserIDs       []string           `json:"bot_user_ids"`
+	Mode             string             `json:"mode,omitempty"`
+	Runner           string             `json:"runner,omitempty"`
+	APIBaseURL       string             `json:"api_base_url,omitempty"`
+	APIKeyEnv        string             `json:"api_key_env,omitempty"`
+	Model            string             `json:"model,omitempty"`
+	SystemPrompt     string             `json:"system_prompt,omitempty"`
+	CLIBinary        string             `json:"cli_binary,omitempty"`
+	Workdir          string             `json:"workdir,omitempty"`
+	LedgerFile       string             `json:"ledger_file,omitempty"`
+	MaxConcurrent    int                `json:"max_concurrent,omitempty"`
+	RateLimitPerHour int                `json:"rate_limit_per_hour,omitempty"`
+	MaxDurationSec   int                `json:"max_duration_sec,omitempty"`
+	ApprovalTTLSec   int                `json:"approval_ttl_sec,omitempty"`
+	MaxHops          int                `json:"max_hops,omitempty"`
+	Stages           []AgentStageConfig `json:"stages,omitempty"`
 }
 
 // Load 从 JSON 文件加载配置并执行基础校验。

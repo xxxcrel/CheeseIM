@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cheeseim/cheesebot/internal/agent"
 	"github.com/cheeseim/cheesebot/internal/config"
 	"github.com/cheeseim/cheesebot/internal/dedup"
 	"github.com/cheeseim/cheesebot/internal/protocol"
@@ -42,6 +43,10 @@ func main() {
 		err = runSendCI(os.Args[2:], logger)
 	case "send-card":
 		err = runSendCard(os.Args[2:], logger)
+	case "detect-agents":
+		err = runDetectAgents(os.Args[2:])
+	case "agent":
+		err = runAgent(os.Args[2:], logger)
 	case "serve":
 		err = runServe(os.Args[2:], logger)
 	case "-h", "--help", "help":
@@ -58,7 +63,92 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "Usage: cheesebot <send-ci|send-card|serve> [flags]")
+	fmt.Fprintln(os.Stderr, "Usage: cheesebot <send-ci|send-card|detect-agents|agent|serve> [flags]")
+}
+
+func runDetectAgents(args []string) error {
+	fs := flag.NewFlagSet("detect-agents", flag.ContinueOnError)
+	jsonOut := fs.Bool("json", false, "Output JSON format")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	found := agent.DetectLocalAgents()
+	if *jsonOut {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(found)
+	}
+	for _, item := range found {
+		status := "missing"
+		if item.Present {
+			status = item.Path
+		}
+		fmt.Printf("%-10s %-18s %-14s %s\n", item.ID, item.Name, item.Runner, status)
+	}
+	return nil
+}
+
+func runAgent(args []string, logger *slog.Logger) error {
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	configPath := fs.String("c", "cheesebot.json", "Path to cheesebot.json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	cfg.Agent.Enabled = true
+	token, err := cfg.BotToken()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	loginCtx, cancelLogin := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelLogin()
+	snd, err := sender.NewSDKSender(loginCtx, client.Config{
+		APIBaseURL: cfg.IM.APIBaseURL,
+		TCPAddr:    cfg.IM.TCPAddr,
+		DeviceID:   cfg.IM.DeviceID,
+		Platform:   cfg.IM.Platform,
+		Timeout:    15 * time.Second,
+	}, token)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = snd.Close() }()
+
+	return startAgentLoop(ctx, cfg.Agent, snd, logger)
+}
+
+func startAgentLoop(ctx context.Context, agentCfg config.AgentConfig, snd *sender.SDKSender, logger *slog.Logger) error {
+	runner, err := agent.BuildRunnerFromConfig(agentCfg)
+	if err != nil {
+		return err
+	}
+	ledger, err := agent.OpenTaskLedger(agentCfg.LedgerFile)
+	if err != nil {
+		return err
+	}
+	imClient := snd.Client()
+	worker := agent.NewWorker(agentCfg, imClient.CurrentUserID(), ledger, runner, snd, logger)
+	if err := worker.RecoverPending(ctx); err != nil {
+		logger.Warn("agent startup recovery warning", "err", err)
+	}
+	logger.Info("cheeseagent worker online", "bot_user_id", imClient.CurrentUserID(), "runner", runner.Name(), "mention", agentCfg.MentionPrefix)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case ev, ok := <-imClient.Events():
+			if !ok {
+				return nil
+			}
+			worker.HandleEvent(ctx, ev)
+		}
+	}
 }
 
 func runSendCard(args []string, logger *slog.Logger) error {
@@ -304,6 +394,14 @@ func runServe(args []string, logger *slog.Logger) error {
 		return err
 	}
 	defer func() { _ = snd.Close() }()
+
+	if cfg.Agent.Enabled {
+		go func() {
+			if err := startAgentLoop(ctx, cfg.Agent, snd, logger); err != nil {
+				logger.Error("agent loop exited with error", "err", err)
+			}
+		}()
+	}
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,

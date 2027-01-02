@@ -131,3 +131,39 @@ func TestCardValidationAndPresets(t *testing.T) {
 		})
 	}
 }
+
+func TestCardTaskMetadataAndCommandActions(t *testing.T) {
+	card := CardMessage{
+		Template: CardTemplateAlert,
+		Tone:     CardToneAmber,
+		Title:    "等待拥有者审批",
+		Badge:    "待审批",
+		TaskID:   "t_123456",
+		Stage:    "approval",
+		Version:  2,
+		Status:   AgentTaskStatusWaitingApproval,
+		Actions: []CardAction{
+			{Label: "批准执行", URL: "cmd:/agent approve t_123456 n_abcdef"},
+			{Label: "拒绝", URL: "cmd:/agent reject t_123456 n_abcdef"},
+		},
+		Body: "- 请确认",
+	}
+	raw, err := FormatCardMessage(card)
+	if err != nil {
+		t.Fatalf("format card: %v", err)
+	}
+	parsed, err := ParseCardMessage(raw)
+	if err != nil {
+		t.Fatalf("parse card: %v", err)
+	}
+	if parsed.TaskID != "t_123456" || parsed.Stage != "approval" || parsed.Version != 2 || parsed.Status != AgentTaskStatusWaitingApproval {
+		t.Fatalf("unexpected task metadata: %+v", parsed)
+	}
+	if len(parsed.Actions) != 2 || parsed.Actions[0].URL != "cmd:/agent approve t_123456 n_abcdef" {
+		t.Fatalf("unexpected actions: %+v", parsed.Actions)
+	}
+	agID := DeterministicAgentCardMsgID(parsed.TaskID, parsed.Stage, parsed.Version)
+	if len(agID) != 16 || !strings.HasPrefix(agID, "ag:") {
+		t.Fatalf("expected 16-byte ag: id, got %q", agID)
+	}
+}
